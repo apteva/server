@@ -1,0 +1,1089 @@
+{
+  "slug": "phoneuse",
+  "name": "PhoneUse",
+  "description": "PhoneUse (phoneuse.com, Masta Inc) - the mobile execution layer for AI agents: cloud Android phones you buy or rent in the console, driven through one control plane. List devices, take/renew/release leases, watch the screen, tap, swipe, long-press, type, press keys, open apps and rotate (normalized 0-1000 coordinates), start autonomous runs with a goal, install apps from the managed app store, and read usage. Devices are purchased/rented in the console (no API to create devices); no shell/ADB endpoint.",
+  "logo": "https://www.google.com/s2/favicons?domain=phoneuse.com&sz=128",
+  "categories": [
+    "mobile",
+    "devices",
+    "android",
+    "automation",
+    "ai-agents"
+  ],
+  "base_url": "https://mcp.phoneuse.com",
+  "auth": {
+    "types": [
+      "bearer"
+    ],
+    "headers": {
+      "Authorization": "Bearer {{api_key}}"
+    },
+    "credential_fields": [
+      {
+        "name": "api_key",
+        "label": "API Key",
+        "type": "password",
+        "required": true,
+        "description": "PhoneUse org API key (starts with pbk_ or puk_). Sign up at console.phoneuse.com and mint a key there; scopes (devices:read, devices:lease, devices:act, runs:start, apps:read, ...) decide which tools work."
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "health_check",
+      "description": "Unauthenticated liveness probe. status is ok, degraded or incident (with incident.title/url).",
+      "method": "GET",
+      "path": "/healthz",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "get_current_api_key",
+      "description": "Describe the API key making the request: id (apiKeyId, needed for app-install request keys), name, organisation, scopes and expiry.",
+      "method": "GET",
+      "path": "/v1/api-keys/current",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "list_devices",
+      "description": "List every device your credential can address, with status (online/offline). online only means reachable, NOT free: acquire_device is the only way to know if you can take it.",
+      "method": "GET",
+      "path": "/v1/devices",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "get_device",
+      "description": "Read one device: status, platform, tier and capabilities.",
+      "method": "GET",
+      "path": "/v1/devices/{deviceId}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "description": "Device ID, from list_devices."
+          }
+        },
+        "required": [
+          "deviceId"
+        ]
+      }
+    },
+    {
+      "name": "get_device_screenshot",
+      "description": "Current screen as raw image bytes (PNG or JPEG). Needs no lease (watch-only) and returns no frameId; to act on what you see, acquire the device and use the frame-bound flow.",
+      "method": "GET",
+      "path": "/v1/devices/{deviceId}/screenshot",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "description": "Device ID, from list_devices."
+          }
+        },
+        "required": [
+          "deviceId"
+        ]
+      }
+    },
+    {
+      "name": "acquire_device",
+      "description": "Take exclusive use of a device (lease). Returns leaseId; leases expire after 10 minutes, renew with renew_lease and give back with release_device. A refusal deliberately does not say why (held by someone else, quota spent or unreachable). Leased time is metered/billed.",
+      "method": "POST",
+      "path": "/v1/devices/{deviceId}/lease",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "description": "Device ID, from list_devices."
+          }
+        },
+        "required": [
+          "deviceId"
+        ]
+      }
+    },
+    {
+      "name": "renew_lease",
+      "description": "Extend a lease you hold: expiry slides to 10 minutes from now (leaseId unchanged). Must be called before it expires.",
+      "method": "PATCH",
+      "path": "/v1/devices/{deviceId}/lease",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "description": "Device ID, from list_devices."
+          },
+          "leaseId": {
+            "type": "string",
+            "description": "The id acquire_device returned."
+          }
+        },
+        "required": [
+          "deviceId",
+          "leaseId"
+        ]
+      }
+    },
+    {
+      "name": "release_device",
+      "description": "Give a device back by releasing its lease (stops lease metering). Safe to retry. The leaseId is sent in the DELETE body, as the API requires.",
+      "method": "DELETE",
+      "path": "/v1/devices/{deviceId}/lease",
+      "request_transform": {
+        "type": "json_wrap",
+        "fields": [
+          "leaseId"
+        ]
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "description": "Device ID, from list_devices."
+          },
+          "leaseId": {
+            "type": "string",
+            "description": "The id acquire_device returned."
+          }
+        },
+        "required": [
+          "deviceId",
+          "leaseId"
+        ]
+      }
+    },
+    {
+      "name": "list_leases",
+      "description": "Devices your organisation currently holds leases on (without lease ids).",
+      "method": "GET",
+      "path": "/v1/leases",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "get_device_driving",
+      "description": "Who is driving a device right now: your org's live lease holder, the active run, people who acted in the last 60 s and when an agent last acted.",
+      "method": "GET",
+      "path": "/v1/devices/{deviceId}/driving",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "description": "Device ID, from list_devices."
+          }
+        },
+        "required": [
+          "deviceId"
+        ]
+      }
+    },
+    {
+      "name": "tap",
+      "description": "Tap a point on the device. One gesture per request via POST /v1/devices/{deviceId}/actions; returns the receipt (which lease it ran under, committed time, coDriving/others).",
+      "method": "POST",
+      "path": "/v1/devices/{deviceId}/actions",
+      "request_transform": {
+        "type": "json_wrap",
+        "constants": {
+          "action": "tap"
+        },
+        "fields": [
+          "x",
+          "y",
+          "leaseId",
+          "observedFrame",
+          "refuseIfOthersActed",
+          "idempotencyKey"
+        ]
+      },
+      "timeout_ms": 60000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "description": "Device ID, from list_devices."
+          },
+          "x": {
+            "type": "number",
+            "description": "X. Normalized 0-1000 grid, origin top-left of the screen in its current orientation (NOT screenshot pixels).",
+            "minimum": 0,
+            "maximum": 1000
+          },
+          "y": {
+            "type": "number",
+            "description": "Y. Normalized 0-1000 grid, origin top-left of the screen in its current orientation (NOT screenshot pixels).",
+            "minimum": 0,
+            "maximum": 1000
+          },
+          "leaseId": {
+            "type": "string",
+            "description": "Optional lease id from acquire_device. If omitted the gesture runs under the lease your organisation holds on the device, or takes one for you (needs devices:lease scope)."
+          },
+          "observedFrame": {
+            "type": "string",
+            "description": "Optional frame id your decision was based on; the gesture is refused (409 stale_frame) if that frame is no longer current."
+          },
+          "refuseIfOthersActed": {
+            "type": "boolean",
+            "description": "Refuse the gesture if someone else acted on the device after observedFrame (requires observedFrame). Defaults on for API keys that send observedFrame."
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "description": "Your own id for this one gesture (1-128 printable ASCII, not starting with 'agent:'). Reuse the SAME value when retrying the SAME gesture so the recorded outcome is replayed instead of touching the phone twice.",
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "deviceId",
+          "x",
+          "y"
+        ]
+      }
+    },
+    {
+      "name": "long_press",
+      "description": "Press and hold a point. One gesture per request via POST /v1/devices/{deviceId}/actions; returns the receipt (which lease it ran under, committed time, coDriving/others).",
+      "method": "POST",
+      "path": "/v1/devices/{deviceId}/actions",
+      "request_transform": {
+        "type": "json_wrap",
+        "constants": {
+          "action": "long_press"
+        },
+        "fields": [
+          "x",
+          "y",
+          "durationMs",
+          "leaseId",
+          "observedFrame",
+          "refuseIfOthersActed",
+          "idempotencyKey"
+        ]
+      },
+      "timeout_ms": 60000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "description": "Device ID, from list_devices."
+          },
+          "x": {
+            "type": "number",
+            "description": "X. Normalized 0-1000 grid, origin top-left of the screen in its current orientation (NOT screenshot pixels).",
+            "minimum": 0,
+            "maximum": 1000
+          },
+          "y": {
+            "type": "number",
+            "description": "Y. Normalized 0-1000 grid, origin top-left of the screen in its current orientation (NOT screenshot pixels).",
+            "minimum": 0,
+            "maximum": 1000
+          },
+          "durationMs": {
+            "type": "integer",
+            "description": "Hold time in ms, 200-10000 (default 800).",
+            "minimum": 200,
+            "maximum": 10000
+          },
+          "leaseId": {
+            "type": "string",
+            "description": "Optional lease id from acquire_device. If omitted the gesture runs under the lease your organisation holds on the device, or takes one for you (needs devices:lease scope)."
+          },
+          "observedFrame": {
+            "type": "string",
+            "description": "Optional frame id your decision was based on; the gesture is refused (409 stale_frame) if that frame is no longer current."
+          },
+          "refuseIfOthersActed": {
+            "type": "boolean",
+            "description": "Refuse the gesture if someone else acted on the device after observedFrame (requires observedFrame). Defaults on for API keys that send observedFrame."
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "description": "Your own id for this one gesture (1-128 printable ASCII, not starting with 'agent:'). Reuse the SAME value when retrying the SAME gesture so the recorded outcome is replayed instead of touching the phone twice.",
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "deviceId",
+          "x",
+          "y"
+        ]
+      }
+    },
+    {
+      "name": "swipe",
+      "description": "Swipe from one point to another. One gesture per request via POST /v1/devices/{deviceId}/actions; returns the receipt (which lease it ran under, committed time, coDriving/others).",
+      "method": "POST",
+      "path": "/v1/devices/{deviceId}/actions",
+      "request_transform": {
+        "type": "json_wrap",
+        "constants": {
+          "action": "swipe"
+        },
+        "fields": [
+          "fromX",
+          "fromY",
+          "toX",
+          "toY",
+          "durationMs",
+          "leaseId",
+          "observedFrame",
+          "refuseIfOthersActed",
+          "idempotencyKey"
+        ]
+      },
+      "timeout_ms": 60000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "description": "Device ID, from list_devices."
+          },
+          "fromX": {
+            "type": "number",
+            "description": "Start X. Normalized 0-1000 grid, origin top-left of the screen in its current orientation (NOT screenshot pixels).",
+            "minimum": 0,
+            "maximum": 1000
+          },
+          "fromY": {
+            "type": "number",
+            "description": "Start Y.",
+            "minimum": 0,
+            "maximum": 1000
+          },
+          "toX": {
+            "type": "number",
+            "description": "End X.",
+            "minimum": 0,
+            "maximum": 1000
+          },
+          "toY": {
+            "type": "number",
+            "description": "End Y.",
+            "minimum": 0,
+            "maximum": 1000
+          },
+          "durationMs": {
+            "type": "integer",
+            "description": "Gesture duration in ms, 1-10000 (default 300).",
+            "minimum": 1,
+            "maximum": 10000
+          },
+          "leaseId": {
+            "type": "string",
+            "description": "Optional lease id from acquire_device. If omitted the gesture runs under the lease your organisation holds on the device, or takes one for you (needs devices:lease scope)."
+          },
+          "observedFrame": {
+            "type": "string",
+            "description": "Optional frame id your decision was based on; the gesture is refused (409 stale_frame) if that frame is no longer current."
+          },
+          "refuseIfOthersActed": {
+            "type": "boolean",
+            "description": "Refuse the gesture if someone else acted on the device after observedFrame (requires observedFrame). Defaults on for API keys that send observedFrame."
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "description": "Your own id for this one gesture (1-128 printable ASCII, not starting with 'agent:'). Reuse the SAME value when retrying the SAME gesture so the recorded outcome is replayed instead of touching the phone twice.",
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "deviceId",
+          "fromX",
+          "fromY",
+          "toX",
+          "toY"
+        ]
+      }
+    },
+    {
+      "name": "type_text",
+      "description": "Type text into the focused input. One gesture per request via POST /v1/devices/{deviceId}/actions; returns the receipt (which lease it ran under, committed time, coDriving/others).",
+      "method": "POST",
+      "path": "/v1/devices/{deviceId}/actions",
+      "request_transform": {
+        "type": "json_wrap",
+        "constants": {
+          "action": "type_text"
+        },
+        "fields": [
+          "text",
+          "leaseId",
+          "observedFrame",
+          "refuseIfOthersActed",
+          "idempotencyKey"
+        ]
+      },
+      "timeout_ms": 60000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "description": "Device ID, from list_devices."
+          },
+          "text": {
+            "type": "string",
+            "description": "Text, at most 4096 characters.",
+            "maxLength": 4096
+          },
+          "leaseId": {
+            "type": "string",
+            "description": "Optional lease id from acquire_device. If omitted the gesture runs under the lease your organisation holds on the device, or takes one for you (needs devices:lease scope)."
+          },
+          "observedFrame": {
+            "type": "string",
+            "description": "Optional frame id your decision was based on; the gesture is refused (409 stale_frame) if that frame is no longer current."
+          },
+          "refuseIfOthersActed": {
+            "type": "boolean",
+            "description": "Refuse the gesture if someone else acted on the device after observedFrame (requires observedFrame). Defaults on for API keys that send observedFrame."
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "description": "Your own id for this one gesture (1-128 printable ASCII, not starting with 'agent:'). Reuse the SAME value when retrying the SAME gesture so the recorded outcome is replayed instead of touching the phone twice.",
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "deviceId",
+          "text"
+        ]
+      }
+    },
+    {
+      "name": "press_key",
+      "description": "Press a hardware/system key (a device supports a subset; see its capabilities). One gesture per request via POST /v1/devices/{deviceId}/actions; returns the receipt (which lease it ran under, committed time, coDriving/others).",
+      "method": "POST",
+      "path": "/v1/devices/{deviceId}/actions",
+      "request_transform": {
+        "type": "json_wrap",
+        "constants": {
+          "action": "press_key"
+        },
+        "fields": [
+          "key",
+          "leaseId",
+          "observedFrame",
+          "refuseIfOthersActed",
+          "idempotencyKey"
+        ]
+      },
+      "timeout_ms": 60000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "description": "Device ID, from list_devices."
+          },
+          "key": {
+            "type": "string",
+            "description": "Key to press.",
+            "enum": [
+              "home",
+              "back",
+              "enter",
+              "delete",
+              "app_switch",
+              "power",
+              "volume_up",
+              "volume_down"
+            ]
+          },
+          "leaseId": {
+            "type": "string",
+            "description": "Optional lease id from acquire_device. If omitted the gesture runs under the lease your organisation holds on the device, or takes one for you (needs devices:lease scope)."
+          },
+          "observedFrame": {
+            "type": "string",
+            "description": "Optional frame id your decision was based on; the gesture is refused (409 stale_frame) if that frame is no longer current."
+          },
+          "refuseIfOthersActed": {
+            "type": "boolean",
+            "description": "Refuse the gesture if someone else acted on the device after observedFrame (requires observedFrame). Defaults on for API keys that send observedFrame."
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "description": "Your own id for this one gesture (1-128 printable ASCII, not starting with 'agent:'). Reuse the SAME value when retrying the SAME gesture so the recorded outcome is replayed instead of touching the phone twice.",
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "deviceId",
+          "key"
+        ]
+      }
+    },
+    {
+      "name": "open_app",
+      "description": "Open an installed app. One gesture per request via POST /v1/devices/{deviceId}/actions; returns the receipt (which lease it ran under, committed time, coDriving/others).",
+      "method": "POST",
+      "path": "/v1/devices/{deviceId}/actions",
+      "request_transform": {
+        "type": "json_wrap",
+        "constants": {
+          "action": "open_app"
+        },
+        "fields": [
+          "appId",
+          "leaseId",
+          "observedFrame",
+          "refuseIfOthersActed",
+          "idempotencyKey"
+        ]
+      },
+      "timeout_ms": 60000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "description": "Device ID, from list_devices."
+          },
+          "appId": {
+            "type": "string",
+            "description": "OS-level app id: Android package name (or iOS bundle id)."
+          },
+          "leaseId": {
+            "type": "string",
+            "description": "Optional lease id from acquire_device. If omitted the gesture runs under the lease your organisation holds on the device, or takes one for you (needs devices:lease scope)."
+          },
+          "observedFrame": {
+            "type": "string",
+            "description": "Optional frame id your decision was based on; the gesture is refused (409 stale_frame) if that frame is no longer current."
+          },
+          "refuseIfOthersActed": {
+            "type": "boolean",
+            "description": "Refuse the gesture if someone else acted on the device after observedFrame (requires observedFrame). Defaults on for API keys that send observedFrame."
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "description": "Your own id for this one gesture (1-128 printable ASCII, not starting with 'agent:'). Reuse the SAME value when retrying the SAME gesture so the recorded outcome is replayed instead of touching the phone twice.",
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "deviceId",
+          "appId"
+        ]
+      }
+    },
+    {
+      "name": "rotate",
+      "description": "Set the screen orientation; verify fresh geometry afterwards. One gesture per request via POST /v1/devices/{deviceId}/actions; returns the receipt (which lease it ran under, committed time, coDriving/others).",
+      "method": "POST",
+      "path": "/v1/devices/{deviceId}/actions",
+      "request_transform": {
+        "type": "json_wrap",
+        "constants": {
+          "action": "rotate"
+        },
+        "fields": [
+          "orientation",
+          "leaseId",
+          "observedFrame",
+          "refuseIfOthersActed",
+          "idempotencyKey"
+        ]
+      },
+      "timeout_ms": 60000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "description": "Device ID, from list_devices."
+          },
+          "orientation": {
+            "type": "string",
+            "description": "Requested orientation.",
+            "enum": [
+              "portrait",
+              "landscape"
+            ]
+          },
+          "leaseId": {
+            "type": "string",
+            "description": "Optional lease id from acquire_device. If omitted the gesture runs under the lease your organisation holds on the device, or takes one for you (needs devices:lease scope)."
+          },
+          "observedFrame": {
+            "type": "string",
+            "description": "Optional frame id your decision was based on; the gesture is refused (409 stale_frame) if that frame is no longer current."
+          },
+          "refuseIfOthersActed": {
+            "type": "boolean",
+            "description": "Refuse the gesture if someone else acted on the device after observedFrame (requires observedFrame). Defaults on for API keys that send observedFrame."
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "description": "Your own id for this one gesture (1-128 printable ASCII, not starting with 'agent:'). Reuse the SAME value when retrying the SAME gesture so the recorded outcome is replayed instead of touching the phone twice.",
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "deviceId",
+          "orientation"
+        ]
+      }
+    },
+    {
+      "name": "start_run",
+      "description": "Hand a device your organisation already holds (acquire_device first) to an autonomous run with a goal. executor=phoneuse lets PhoneUse drive it; self_hosted (default for API keys) returns a one-time device-surface URL that is a credential for your own worker. Steps are metered.",
+      "method": "POST",
+      "path": "/v1/runs",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "description": "Device ID, from list_devices."
+          },
+          "goal": {
+            "type": "string",
+            "description": "What the run should accomplish, in plain language."
+          },
+          "leaseId": {
+            "type": "string",
+            "description": "Optional; not compared."
+          },
+          "maxSteps": {
+            "type": "integer",
+            "description": "Ceiling on metered steps (capped to the deployment limit).",
+            "minimum": 1
+          },
+          "deadlineMs": {
+            "type": "integer",
+            "description": "Wall-clock budget in ms, at least 1000.",
+            "minimum": 1000
+          },
+          "executor": {
+            "type": "string",
+            "description": "Who drives the run.",
+            "enum": [
+              "phoneuse",
+              "self_hosted"
+            ]
+          }
+        },
+        "required": [
+          "deviceId",
+          "goal"
+        ]
+      }
+    },
+    {
+      "name": "list_runs",
+      "description": "List your organisation's runs, newest first. Page with nextBefore as before.",
+      "method": "GET",
+      "path": "/v1/runs",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "Page size 1-200.",
+            "minimum": 1,
+            "maximum": 200
+          },
+          "before": {
+            "type": "string",
+            "description": "nextBefore cursor from the previous page."
+          },
+          "state": {
+            "type": "string",
+            "description": "Filter by run state.",
+            "enum": [
+              "queued",
+              "running",
+              "needs_user_control",
+              "paused",
+              "succeeded",
+              "failed",
+              "canceled"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "get_run",
+      "description": "Read a run (state, goal, outcome). Optionally long-poll up to waitMs for it to leave sinceState.",
+      "method": "GET",
+      "path": "/v1/runs/{runId}",
+      "timeout_ms": 40000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "description": "Run ID from start_run or list_runs."
+          },
+          "waitMs": {
+            "type": "integer",
+            "description": "Wait up to this many ms (0-25000) for a state change.",
+            "minimum": 0,
+            "maximum": 25000
+          },
+          "sinceState": {
+            "type": "string",
+            "description": "The state you last saw.",
+            "enum": [
+              "queued",
+              "running",
+              "needs_user_control",
+              "paused",
+              "succeeded",
+              "failed",
+              "canceled"
+            ]
+          }
+        },
+        "required": [
+          "runId"
+        ]
+      }
+    },
+    {
+      "name": "pause_run",
+      "description": "Put a run on hold.",
+      "method": "POST",
+      "path": "/v1/runs/{runId}/pause",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "description": "Run ID."
+          }
+        },
+        "required": [
+          "runId"
+        ]
+      }
+    },
+    {
+      "name": "resume_run",
+      "description": "Lift a stop (pause or needs_user_control) and let the run carry on.",
+      "method": "POST",
+      "path": "/v1/runs/{runId}/resume",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "description": "Run ID."
+          },
+          "expectedRecoveryId": {
+            "type": "string",
+            "description": "Optional recovery id (uuid) the run is waiting on."
+          }
+        },
+        "required": [
+          "runId"
+        ]
+      }
+    },
+    {
+      "name": "cancel_run",
+      "description": "Cancel a run.",
+      "method": "POST",
+      "path": "/v1/runs/{runId}/cancel",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "description": "Run ID."
+          }
+        },
+        "required": [
+          "runId"
+        ]
+      }
+    },
+    {
+      "name": "list_installable_apps",
+      "description": "List the managed Android app store catalog (appId + buildId values for install_app). Supplying any query parameter opts into paginated search with nextCursor.",
+      "method": "GET",
+      "path": "/v1/app-store/catalog",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "q": {
+            "type": "string",
+            "description": "App name/description search.",
+            "maxLength": 160
+          },
+          "category": {
+            "type": "string",
+            "description": "Exact visible category.",
+            "maxLength": 40
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Cursor from the previous page."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Page size 1-100 (default 50).",
+            "minimum": 1,
+            "maximum": 100
+          }
+        }
+      }
+    },
+    {
+      "name": "install_app",
+      "description": "Install a catalog app (or your own uploaded APK) on a cloud Android phone. Asynchronous (202): poll get_installation. Refused 409 request_in_progress while the phone has another install or queued app; use enqueue_app_install to wait in line.",
+      "method": "POST",
+      "path": "/v1/app-store/installations",
+      "header_params": {
+        "idempotency_key": "Idempotency-Key"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "idempotency_key": {
+            "type": "string",
+            "description": "Idempotency-Key header, required. Format store.v2.<24 hex>.<lowercase UUID>. The 24 hex chars are the first 24 of sha256(payload) where who = JSON.stringify([orgId, apiKeyId]) (apiKeyId = id from get_current_api_key), payload = JSON.stringify([who, deviceId, scopeId, appId, buildId]). Example: org_example/key_example/device_example/user_0/telegram/v12.10.1 -> store.v2.e22bfe7f226ee0e308ab9fe3.<uuid>. Reuse the same key to recover a lost response."
+          },
+          "appId": {
+            "type": "string",
+            "description": "Catalog app id from list_installable_apps, or a customerAppId (from list_uploaded_apps) for your own APK.",
+            "pattern": "^[a-z0-9._-]{1,36}$"
+          },
+          "buildId": {
+            "type": "string",
+            "description": "Catalog build id from list_installable_apps, or 'customer' for your own uploaded APK.",
+            "pattern": "^[a-z0-9._-]{1,36}$"
+          },
+          "deviceId": {
+            "type": "string",
+            "description": "Target phone (must be owned, online, cloud Android)."
+          },
+          "scopeId": {
+            "type": "string",
+            "description": "Android profile; must be user_0 (primary profile).",
+            "enum": [
+              "user_0"
+            ]
+          }
+        },
+        "required": [
+          "idempotency_key",
+          "appId",
+          "buildId",
+          "deviceId",
+          "scopeId"
+        ]
+      }
+    },
+    {
+      "name": "list_installations",
+      "description": "Read app installation history, optionally for one phone.",
+      "method": "GET",
+      "path": "/v1/app-store/installations",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "description": "Optional phone filter."
+          },
+          "scopeId": {
+            "type": "string",
+            "description": "user_0.",
+            "enum": [
+              "user_0"
+            ]
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Page size 1-100 (default 50).",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "cursor": {
+            "type": "string",
+            "description": "History cursor."
+          }
+        }
+      }
+    },
+    {
+      "name": "get_installation",
+      "description": "Check one app installation's status.",
+      "method": "GET",
+      "path": "/v1/app-store/installations/{installationId}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "installationId": {
+            "type": "string",
+            "description": "Installation id from install_app."
+          }
+        },
+        "required": [
+          "installationId"
+        ]
+      }
+    },
+    {
+      "name": "enqueue_app_install",
+      "description": "Add an app to a phone's install queue (max 10 per phone, 50 per workspace); it starts automatically when the phone is free. Same body and Idempotency-Key rules as install_app.",
+      "method": "POST",
+      "path": "/v1/app-store/queue",
+      "header_params": {
+        "idempotency_key": "Idempotency-Key"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "idempotency_key": {
+            "type": "string",
+            "description": "Idempotency-Key header, required. Format store.v2.<24 hex>.<lowercase UUID>. The 24 hex chars are the first 24 of sha256(payload) where who = JSON.stringify([orgId, apiKeyId]) (apiKeyId = id from get_current_api_key), payload = JSON.stringify([who, deviceId, scopeId, appId, buildId]). Example: org_example/key_example/device_example/user_0/telegram/v12.10.1 -> store.v2.e22bfe7f226ee0e308ab9fe3.<uuid>. Reuse the same key to recover a lost response."
+          },
+          "appId": {
+            "type": "string",
+            "description": "Catalog app id from list_installable_apps, or a customerAppId (from list_uploaded_apps) for your own APK.",
+            "pattern": "^[a-z0-9._-]{1,36}$"
+          },
+          "buildId": {
+            "type": "string",
+            "description": "Catalog build id from list_installable_apps, or 'customer' for your own uploaded APK.",
+            "pattern": "^[a-z0-9._-]{1,36}$"
+          },
+          "deviceId": {
+            "type": "string",
+            "description": "Target phone (must be owned, online, cloud Android)."
+          },
+          "scopeId": {
+            "type": "string",
+            "description": "Android profile; must be user_0 (primary profile).",
+            "enum": [
+              "user_0"
+            ]
+          }
+        },
+        "required": [
+          "idempotency_key",
+          "appId",
+          "buildId",
+          "deviceId",
+          "scopeId"
+        ]
+      }
+    },
+    {
+      "name": "get_install_queue",
+      "description": "Read a phone's install queue and whether another app may join now.",
+      "method": "GET",
+      "path": "/v1/app-store/queue",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "description": "A currently owned phone."
+          },
+          "scopeId": {
+            "type": "string",
+            "description": "user_0.",
+            "enum": [
+              "user_0"
+            ]
+          }
+        },
+        "required": [
+          "deviceId"
+        ]
+      }
+    },
+    {
+      "name": "list_uploaded_apps",
+      "description": "List your workspace's uploaded APKs (customerAppId values; install with appId=customerAppId, buildId=customer). enabled:false if the feature is not open to the workspace.",
+      "method": "GET",
+      "path": "/v1/app-store/customer-apps",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "get_usage",
+      "description": "Settled usage for the current billing period, per device (activeMs, reportedMinutes).",
+      "method": "GET",
+      "path": "/v1/usage",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "list_unclear_actions",
+      "description": "List a phone's actions whose outcome is unclear (could not be confirmed), so you can inspect the device.",
+      "method": "GET",
+      "path": "/v1/devices/{deviceId}/unclear-actions",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "description": "Device ID, from list_devices."
+          }
+        },
+        "required": [
+          "deviceId"
+        ]
+      }
+    },
+    {
+      "name": "confirm_unclear_actions",
+      "description": "Confirm the phone looks right after reviewing unclear actions, clearing them.",
+      "method": "POST",
+      "path": "/v1/devices/{deviceId}/unclear-actions/confirm",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "description": "Device ID, from list_devices."
+          },
+          "refs": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "items": {
+              "type": "string"
+            },
+            "description": "The ref (64 hex chars) of each unclear action you reviewed."
+          }
+        },
+        "required": [
+          "deviceId",
+          "refs"
+        ]
+      }
+    }
+  ]
+}

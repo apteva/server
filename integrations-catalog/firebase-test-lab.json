@@ -1,0 +1,611 @@
+{
+  "slug": "firebase-test-lab",
+  "name": "Firebase Test Lab",
+  "description": "Firebase Test Lab: run Android (instrumentation/Espresso, Robo crawl, game loop) and iOS (XCTest, Robo, game loop) tests on real and virtual devices hosted by Google, via the Cloud Testing API (testing.googleapis.com v1) and read detailed results (steps, test cases, screenshots, perf metrics) via the Cloud Tool Results API (toolresults.googleapis.com v1beta3). Apps and test binaries are referenced by gs:// paths, so upload them to Cloud Storage first. Requires a Google Cloud / Firebase project with the Cloud Testing API and Cloud Tool Results API enabled. Spark plan: 5 physical + 10 virtual test runs per day free; Blaze: billed per device-minute after a daily free allowance.",
+  "logo": "https://www.google.com/s2/favicons?domain=firebase.google.com&sz=128",
+  "categories": [
+    "mobile",
+    "devices",
+    "testing",
+    "automation",
+    "google-cloud",
+    "firebase"
+  ],
+  "base_url": "https://testing.googleapis.com",
+  "auth": {
+    "types": [
+      "oauth2"
+    ],
+    "headers": {
+      "Authorization": "Bearer {{token}}"
+    },
+    "credential_fields": [
+      {
+        "name": "project_id",
+        "label": "Google Cloud project ID",
+        "description": "The Firebase / Google Cloud project ID (alphanumeric id, not the project number) that owns test matrices and results.",
+        "required": true,
+        "type": "text",
+        "source": "user",
+        "exposure": "public"
+      },
+      {
+        "name": "token",
+        "label": "OAuth access token",
+        "type": "password",
+        "source": "oauth",
+        "hidden": true,
+        "required": false
+      },
+      {
+        "name": "refresh_token",
+        "label": "OAuth refresh token",
+        "type": "password",
+        "source": "oauth",
+        "hidden": true,
+        "required": false
+      }
+    ],
+    "oauth2": {
+      "authorize_url": "https://accounts.google.com/o/oauth2/v2/auth",
+      "token_url": "https://oauth2.googleapis.com/token",
+      "scopes": [
+        "https://www.googleapis.com/auth/cloud-platform"
+      ],
+      "client_id_required": true,
+      "pkce": false,
+      "extra_authorize_params": {
+        "access_type": "offline",
+        "prompt": "consent",
+        "include_granted_scopes": "true"
+      }
+    }
+  },
+  "health_check": {
+    "tool": "get_results_settings"
+  },
+  "tools": [
+    {
+      "name": "get_test_environment_catalog",
+      "description": "List supported test environments. ANDROID returns device models (ids like 'oriole', 'MediumPhone.arm'), Android version ids, locales, orientations and per-model form (PHYSICAL/VIRTUAL); IOS returns iOS models, versions and Xcode versions; NETWORK_CONFIGURATION returns network profile ids; PROVIDED_SOFTWARE and DEVICE_IP_BLOCKS return software versions and device IP ranges. Use these ids in create_test_matrix.environmentMatrix.",
+      "method": "GET",
+      "path": "/v1/testEnvironmentCatalog/{environmentType}?projectId={{credential.project_id}}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "environmentType": {
+            "type": "string",
+            "description": "Environment type to list.",
+            "enum": [
+              "ANDROID",
+              "IOS",
+              "NETWORK_CONFIGURATION",
+              "PROVIDED_SOFTWARE",
+              "DEVICE_IP_BLOCKS"
+            ]
+          },
+          "includeViewableModels": {
+            "type": "boolean",
+            "description": "Android only: also include view-only models."
+          }
+        },
+        "required": [
+          "environmentType"
+        ]
+      }
+    },
+    {
+      "name": "get_apk_details",
+      "description": "Read the manifest of an APK or AAB in Cloud Storage (package name, version, min/target SDK, activities, intent filters, uses-permission). Pass gcsPath for an APK, or bundle_gcs_path for an .aab.",
+      "method": "POST",
+      "path": "/v1/applicationDetailService/getApkDetails",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "gcsPath": {
+            "type": "string",
+            "description": "gs:// path of the APK (percent-encoded), sent in the request body."
+          },
+          "bundle_gcs_path": {
+            "type": "string",
+            "description": "gs:// path of an Android App Bundle (.aab); sent as the bundleLocation.gcsPath query parameter."
+          }
+        }
+      },
+      "query_param_aliases": {
+        "bundle_gcs_path": "bundleLocation.gcsPath"
+      }
+    },
+    {
+      "name": "create_test_matrix",
+      "description": "PAID beyond the daily free quota (Spark: 5 physical + 10 virtual test runs/day; Blaze: first 30 physical / 60 virtual device-minutes per day free, then $5/h physical, $1/h virtual): create and start a test matrix that runs one test spec on every device in environmentMatrix. Returns the matrix with testMatrixId and state VALIDATING; poll get_test_matrix until state FINISHED (or ERROR/INVALID/...), then read outcomeSummary, resultStorage.resultsUrl and the Tool Results ids. File references are {gcsPath: \"gs://bucket/path\"} (percent-encoded paths); upload your APK/AAB/IPA/test zip to Cloud Storage first.",
+      "method": "POST",
+      "path": "/v1/projects/{{credential.project_id}}/testMatrices",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "testSpecification": {
+            "type": "object",
+            "description": "How to run the test. Set exactly one of: androidInstrumentationTest {appApk|appBundle, testApk (required), appPackageId, testPackageId, testRunnerClass, testTargets[], orchestratorOption USE_ORCHESTRATOR|DO_NOT_USE_ORCHESTRATOR, shardingOption}; androidRoboTest {appApk|appBundle, appPackageId, appInitialActivity, maxDepth, maxSteps, roboDirectives[], roboScript, startingIntents[]}; androidTestLoop {appApk|appBundle, scenarios[], scenarioLabels[]}; iosXcTest {testsZip (required), xctestrun, xcodeVersion, testSpecialEntitlements}; iosTestLoop {appIpa, scenarios[]}; iosRoboTest {appIpa, appBundleId, roboScript}. Optional: testTimeout (duration string e.g. \"900s\", default 5 min), disableVideoRecording, disablePerformanceMetrics, testSetup (Android: additionalApks, filesToPush, directoriesToPull, environmentVariables, networkProfile, account, dontAutograntPermissions), iosTestSetup.",
+            "properties": {
+              "testTimeout": {
+                "type": "string"
+              },
+              "disableVideoRecording": {
+                "type": "boolean"
+              },
+              "disablePerformanceMetrics": {
+                "type": "boolean"
+              },
+              "androidInstrumentationTest": {
+                "type": "object"
+              },
+              "androidRoboTest": {
+                "type": "object"
+              },
+              "androidTestLoop": {
+                "type": "object"
+              },
+              "iosXcTest": {
+                "type": "object"
+              },
+              "iosTestLoop": {
+                "type": "object"
+              },
+              "iosRoboTest": {
+                "type": "object"
+              },
+              "testSetup": {
+                "type": "object"
+              },
+              "iosTestSetup": {
+                "type": "object"
+              }
+            }
+          },
+          "environmentMatrix": {
+            "type": "object",
+            "description": "Devices to run on. One of: androidDeviceList {androidDevices: [{androidModelId, androidVersionId, locale, orientation}]}; androidMatrix {androidModelIds[], androidVersionIds[], locales[], orientations[]} (cross product); iosDeviceList {iosDevices: [{iosModelId, iosVersionId, locale, orientation}]}. Ids come from get_test_environment_catalog.",
+            "properties": {
+              "androidDeviceList": {
+                "type": "object"
+              },
+              "androidMatrix": {
+                "type": "object"
+              },
+              "iosDeviceList": {
+                "type": "object"
+              }
+            }
+          },
+          "resultStorage": {
+            "type": "object",
+            "description": "Where results go: {googleCloudStorage: {gcsPath: \"gs://bucket/dir/\"} (required, caller needs write access), toolResultsHistory: {projectId, historyId} (optional; omitted = service picks one per app)}.",
+            "properties": {
+              "googleCloudStorage": {
+                "type": "object",
+                "properties": {
+                  "gcsPath": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "gcsPath"
+                ]
+              },
+              "toolResultsHistory": {
+                "type": "object",
+                "properties": {
+                  "projectId": {
+                    "type": "string"
+                  },
+                  "historyId": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "required": [
+              "googleCloudStorage"
+            ]
+          },
+          "flakyTestAttempts": {
+            "type": "integer",
+            "description": "Re-attempts per execution when test cases fail (0-10, default 0)."
+          },
+          "failFast": {
+            "type": "boolean",
+            "description": "true = at most one attempt per execution/shard (infrastructure retries disabled); faster but less reliable."
+          },
+          "clientInfo": {
+            "type": "object",
+            "description": "{name, clientInfoDetails: [{key, value}]} identifying the invoking client."
+          },
+          "requestId": {
+            "type": "string",
+            "description": "Optional unique id (UUID recommended); repeating a create with the same requestId returns the existing matrix instead of starting a duplicate."
+          }
+        },
+        "required": [
+          "testSpecification",
+          "environmentMatrix",
+          "resultStorage"
+        ]
+      },
+      "query_params": [
+        "requestId"
+      ]
+    },
+    {
+      "name": "get_test_matrix",
+      "description": "Get a test matrix: state (VALIDATING, PENDING, RUNNING, FINISHED, ERROR, INVALID, CANCELLED, UNSUPPORTED_ENVIRONMENT, INCOMPATIBLE_ENVIRONMENT, INCOMPATIBLE_ARCHITECTURE), outcomeSummary (SUCCESS, FAILURE, INCONCLUSIVE, SKIPPED; set when FINISHED), invalidMatrixDetails, per-device testExecutions, and resultStorage (resultsUrl, toolResultsHistory/Execution ids for the Tool Results tools).",
+      "method": "GET",
+      "path": "/v1/projects/{{credential.project_id}}/testMatrices/{testMatrixId}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "testMatrixId": {
+            "type": "string",
+            "description": "Test matrix ID from create_test_matrix."
+          }
+        },
+        "required": [
+          "testMatrixId"
+        ]
+      }
+    },
+    {
+      "name": "cancel_test_matrix",
+      "description": "Cancel all unfinished executions of a test matrix. Returns the resulting testState. Device time already used is still billed.",
+      "method": "POST",
+      "path": "/v1/projects/{{credential.project_id}}/testMatrices/{testMatrixId}:cancel",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "testMatrixId": {
+            "type": "string",
+            "description": "Test matrix ID."
+          }
+        },
+        "required": [
+          "testMatrixId"
+        ]
+      }
+    },
+    {
+      "name": "get_results_settings",
+      "description": "Tool Results project settings, including defaultBucket (the Cloud Storage bucket Test Lab uses when you do not pass your own).",
+      "method": "GET",
+      "path": "/projects/{{credential.project_id}}/settings",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      },
+      "base_url": "https://toolresults.googleapis.com/toolresults/v1beta3"
+    },
+    {
+      "name": "list_result_histories",
+      "description": "List Tool Results histories (one per app, usually named after the package/bundle id), newest first.",
+      "method": "GET",
+      "path": "/projects/{{credential.project_id}}/histories",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "filterByName": {
+            "type": "string",
+            "description": "Only histories with exactly this name."
+          },
+          "pageSize": {
+            "type": "integer",
+            "description": "Maximum number of items to return."
+          },
+          "pageToken": {
+            "type": "string",
+            "description": "nextPageToken from the previous response."
+          }
+        }
+      },
+      "base_url": "https://toolresults.googleapis.com/toolresults/v1beta3"
+    },
+    {
+      "name": "get_result_history",
+      "description": "Get a Tool Results history.",
+      "method": "GET",
+      "path": "/projects/{{credential.project_id}}/histories/{historyId}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "historyId": {
+            "type": "string",
+            "description": "Tool Results history ID (from list_result_histories, or resultStorage.toolResultsHistory.historyId of a test matrix)."
+          }
+        },
+        "required": [
+          "historyId"
+        ]
+      },
+      "base_url": "https://toolresults.googleapis.com/toolresults/v1beta3"
+    },
+    {
+      "name": "list_result_executions",
+      "description": "List executions (one per test matrix) in a history, newest first, with state and outcome.",
+      "method": "GET",
+      "path": "/projects/{{credential.project_id}}/histories/{historyId}/executions",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "historyId": {
+            "type": "string",
+            "description": "Tool Results history ID (from list_result_histories, or resultStorage.toolResultsHistory.historyId of a test matrix)."
+          },
+          "pageSize": {
+            "type": "integer",
+            "description": "Maximum number of items to return."
+          },
+          "pageToken": {
+            "type": "string",
+            "description": "nextPageToken from the previous response."
+          }
+        },
+        "required": [
+          "historyId"
+        ]
+      },
+      "base_url": "https://toolresults.googleapis.com/toolresults/v1beta3"
+    },
+    {
+      "name": "get_result_execution",
+      "description": "Get an execution: state, outcome summary (success/failure/inconclusive/skipped), creation/completion times, test matrix id.",
+      "method": "GET",
+      "path": "/projects/{{credential.project_id}}/histories/{historyId}/executions/{executionId}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "historyId": {
+            "type": "string",
+            "description": "Tool Results history ID (from list_result_histories, or resultStorage.toolResultsHistory.historyId of a test matrix)."
+          },
+          "executionId": {
+            "type": "string",
+            "description": "Tool Results execution ID (resultStorage.toolResultsExecution.executionId of a test matrix, or from list_result_executions)."
+          }
+        },
+        "required": [
+          "historyId",
+          "executionId"
+        ]
+      },
+      "base_url": "https://toolresults.googleapis.com/toolresults/v1beta3"
+    },
+    {
+      "name": "list_result_steps",
+      "description": "List steps of an execution (one per device/dimension, plus shards). Each step has outcome, dimension (model, version, locale, orientation), testExecutionStep.testSuiteOverviews (total/failure/error/skipped counts) and toolOutputs (log/video file URIs).",
+      "method": "GET",
+      "path": "/projects/{{credential.project_id}}/histories/{historyId}/executions/{executionId}/steps",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "historyId": {
+            "type": "string",
+            "description": "Tool Results history ID (from list_result_histories, or resultStorage.toolResultsHistory.historyId of a test matrix)."
+          },
+          "executionId": {
+            "type": "string",
+            "description": "Tool Results execution ID (resultStorage.toolResultsExecution.executionId of a test matrix, or from list_result_executions)."
+          },
+          "pageSize": {
+            "type": "integer",
+            "description": "Maximum number of items to return."
+          },
+          "pageToken": {
+            "type": "string",
+            "description": "nextPageToken from the previous response."
+          }
+        },
+        "required": [
+          "historyId",
+          "executionId"
+        ]
+      },
+      "base_url": "https://toolresults.googleapis.com/toolresults/v1beta3"
+    },
+    {
+      "name": "get_result_step",
+      "description": "Get a single step with its outcome, test suite overview, tool outputs and timing.",
+      "method": "GET",
+      "path": "/projects/{{credential.project_id}}/histories/{historyId}/executions/{executionId}/steps/{stepId}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "historyId": {
+            "type": "string",
+            "description": "Tool Results history ID (from list_result_histories, or resultStorage.toolResultsHistory.historyId of a test matrix)."
+          },
+          "executionId": {
+            "type": "string",
+            "description": "Tool Results execution ID (resultStorage.toolResultsExecution.executionId of a test matrix, or from list_result_executions)."
+          },
+          "stepId": {
+            "type": "string",
+            "description": "Tool Results step ID (from list_result_steps; one step per device/dimension)."
+          }
+        },
+        "required": [
+          "historyId",
+          "executionId",
+          "stepId"
+        ]
+      },
+      "base_url": "https://toolresults.googleapis.com/toolresults/v1beta3"
+    },
+    {
+      "name": "list_result_test_cases",
+      "description": "List individual test cases of a step with status (passed, failed, error, skipped, flaky), elapsed time, stack traces and tool outputs.",
+      "method": "GET",
+      "path": "/projects/{{credential.project_id}}/histories/{historyId}/executions/{executionId}/steps/{stepId}/testCases",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "historyId": {
+            "type": "string",
+            "description": "Tool Results history ID (from list_result_histories, or resultStorage.toolResultsHistory.historyId of a test matrix)."
+          },
+          "executionId": {
+            "type": "string",
+            "description": "Tool Results execution ID (resultStorage.toolResultsExecution.executionId of a test matrix, or from list_result_executions)."
+          },
+          "stepId": {
+            "type": "string",
+            "description": "Tool Results step ID (from list_result_steps; one step per device/dimension)."
+          },
+          "pageSize": {
+            "type": "integer",
+            "description": "Maximum number of items to return."
+          },
+          "pageToken": {
+            "type": "string",
+            "description": "nextPageToken from the previous response."
+          }
+        },
+        "required": [
+          "historyId",
+          "executionId",
+          "stepId"
+        ]
+      },
+      "base_url": "https://toolresults.googleapis.com/toolresults/v1beta3"
+    },
+    {
+      "name": "get_result_test_case",
+      "description": "Get one test case's details.",
+      "method": "GET",
+      "path": "/projects/{{credential.project_id}}/histories/{historyId}/executions/{executionId}/steps/{stepId}/testCases/{testCaseId}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "historyId": {
+            "type": "string",
+            "description": "Tool Results history ID (from list_result_histories, or resultStorage.toolResultsHistory.historyId of a test matrix)."
+          },
+          "executionId": {
+            "type": "string",
+            "description": "Tool Results execution ID (resultStorage.toolResultsExecution.executionId of a test matrix, or from list_result_executions)."
+          },
+          "stepId": {
+            "type": "string",
+            "description": "Tool Results step ID (from list_result_steps; one step per device/dimension)."
+          },
+          "testCaseId": {
+            "type": "string",
+            "description": "Test case ID from list_result_test_cases."
+          }
+        },
+        "required": [
+          "historyId",
+          "executionId",
+          "stepId",
+          "testCaseId"
+        ]
+      },
+      "base_url": "https://toolresults.googleapis.com/toolresults/v1beta3"
+    },
+    {
+      "name": "list_result_thumbnails",
+      "description": "List screenshot thumbnails captured during a step (each has a sourceImage file URI in Cloud Storage and a small inline thumbnail).",
+      "method": "GET",
+      "path": "/projects/{{credential.project_id}}/histories/{historyId}/executions/{executionId}/steps/{stepId}/thumbnails",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "historyId": {
+            "type": "string",
+            "description": "Tool Results history ID (from list_result_histories, or resultStorage.toolResultsHistory.historyId of a test matrix)."
+          },
+          "executionId": {
+            "type": "string",
+            "description": "Tool Results execution ID (resultStorage.toolResultsExecution.executionId of a test matrix, or from list_result_executions)."
+          },
+          "stepId": {
+            "type": "string",
+            "description": "Tool Results step ID (from list_result_steps; one step per device/dimension)."
+          },
+          "pageSize": {
+            "type": "integer",
+            "description": "Maximum number of items to return."
+          },
+          "pageToken": {
+            "type": "string",
+            "description": "nextPageToken from the previous response."
+          }
+        },
+        "required": [
+          "historyId",
+          "executionId",
+          "stepId"
+        ]
+      },
+      "base_url": "https://toolresults.googleapis.com/toolresults/v1beta3"
+    },
+    {
+      "name": "get_result_perf_metrics_summary",
+      "description": "Performance metrics summary for a step (available perf metric types such as cpu, memory, network, graphics, plus app start time).",
+      "method": "GET",
+      "path": "/projects/{{credential.project_id}}/histories/{historyId}/executions/{executionId}/steps/{stepId}/perfMetricsSummary",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "historyId": {
+            "type": "string",
+            "description": "Tool Results history ID (from list_result_histories, or resultStorage.toolResultsHistory.historyId of a test matrix)."
+          },
+          "executionId": {
+            "type": "string",
+            "description": "Tool Results execution ID (resultStorage.toolResultsExecution.executionId of a test matrix, or from list_result_executions)."
+          },
+          "stepId": {
+            "type": "string",
+            "description": "Tool Results step ID (from list_result_steps; one step per device/dimension)."
+          }
+        },
+        "required": [
+          "historyId",
+          "executionId",
+          "stepId"
+        ]
+      },
+      "base_url": "https://toolresults.googleapis.com/toolresults/v1beta3"
+    },
+    {
+      "name": "list_result_environments",
+      "description": "List environments (device configurations) of an execution with merged per-environment outcome and shard summaries.",
+      "method": "GET",
+      "path": "/projects/{{credential.project_id}}/histories/{historyId}/executions/{executionId}/environments",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "historyId": {
+            "type": "string",
+            "description": "Tool Results history ID (from list_result_histories, or resultStorage.toolResultsHistory.historyId of a test matrix)."
+          },
+          "executionId": {
+            "type": "string",
+            "description": "Tool Results execution ID (resultStorage.toolResultsExecution.executionId of a test matrix, or from list_result_executions)."
+          },
+          "pageSize": {
+            "type": "integer",
+            "description": "Maximum number of items to return."
+          },
+          "pageToken": {
+            "type": "string",
+            "description": "nextPageToken from the previous response."
+          }
+        },
+        "required": [
+          "historyId",
+          "executionId"
+        ]
+      },
+      "base_url": "https://toolresults.googleapis.com/toolresults/v1beta3"
+    }
+  ]
+}

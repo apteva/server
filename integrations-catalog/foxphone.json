@@ -1,0 +1,219 @@
+{
+  "slug": "foxphone",
+  "name": "FoxPhone",
+  "description": "FoxPhone (foxphone.com) cloud Android phones - public API for listing phones and proxies, batch-resetting phones, binding proxies, and batch-installing catalog or uploaded apps. The public API has no endpoints for creating/starting/stopping phones, screenshots or touch input; those are console-only. Rate limit 60 calls/minute per key.",
+  "logo": "https://www.google.com/s2/favicons?domain=foxphone.com&sz=128",
+  "categories": [
+    "mobile",
+    "devices",
+    "android",
+    "automation"
+  ],
+  "base_url": "https://api.foxphone.com/public_api/v1",
+  "auth": {
+    "types": [
+      "api_key"
+    ],
+    "headers": {
+      "X-API-Key": "{{api_key}}"
+    },
+    "credential_fields": [
+      {
+        "name": "api_key",
+        "label": "API Key",
+        "type": "password",
+        "required": true,
+        "description": "Personal FoxPhone API key: console.foxphone.com > avatar menu > Settings > API Key. One active key per account; regenerating invalidates the old one and the full key is shown only once. Bearer tokens are not accepted."
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "list_phones",
+      "description": "List the account's cloud phones. Each has pod_id (string), name, online_status (0 starting, 1 running, 2 stopped, 3 stopping, 4 restarting, 5 streaming, 6 stream ready), operating_status (0 starting, 1 running, 2 stopped, 3 stopping, 4 restarting, 5 resetting) and proxy_id (0 = none). Payload is under data.",
+      "method": "GET",
+      "path": "/phones",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "page_num": {
+            "type": "integer",
+            "description": "Page number (default 1).",
+            "minimum": 1
+          },
+          "page_size": {
+            "type": "integer",
+            "description": "Page size, max 100 (default 20).",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "search": {
+            "type": "string",
+            "description": "Match a phone name or pod_id."
+          }
+        }
+      }
+    },
+    {
+      "name": "list_proxies",
+      "description": "List the account's proxies: proxy_id, name, proxy_type, proxy_ip, proxy_port (string), check_status (unchecked, success, failed). Credentials are not returned.",
+      "method": "GET",
+      "path": "/proxies",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "page_num": {
+            "type": "integer",
+            "description": "Page number (default 1).",
+            "minimum": 1
+          },
+          "page_size": {
+            "type": "integer",
+            "description": "Page size, max 100 (default 20).",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "search": {
+            "type": "string",
+            "description": "Match a proxy name or ID."
+          }
+        }
+      }
+    },
+    {
+      "name": "reset_phones",
+      "description": "DESTRUCTIVE: batch reset phones, clearing their data (a random available device model is chosen; the previous proxy is restored when possible). Phones must be running and owned. Returns successful_pod_ids (accepted, not completed) and failed_items; a whole-batch precheck failure is 409 BATCH_PRECHECK_FAILED. No idempotency key: do not replay a batch after a timeout without checking.",
+      "method": "POST",
+      "path": "/phones/actions/reset",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "pod_ids": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "items": {
+              "type": "string"
+            },
+            "description": "1-100 phone pod_ids (strings) from list_phones. Match results by pod_id, not order."
+          }
+        },
+        "required": [
+          "pod_ids"
+        ]
+      }
+    },
+    {
+      "name": "bind_proxy",
+      "description": "Bind an existing proxy to phones. The proxy must be valid, unexpired and pass a fresh check. Stopped phones keep it until next start; running phones apply it asynchronously and may restart. Returns successful_pod_ids and failed_items.",
+      "method": "POST",
+      "path": "/proxies/{proxy_id}/bind",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "proxy_id": {
+            "type": "integer",
+            "description": "Positive proxy_id from list_proxies.",
+            "minimum": 1
+          },
+          "pod_ids": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "items": {
+              "type": "string"
+            },
+            "description": "1-100 phone pod_ids (strings) from list_phones. Match results by pod_id, not order."
+          }
+        },
+        "required": [
+          "proxy_id",
+          "pod_ids"
+        ]
+      }
+    },
+    {
+      "name": "list_apps",
+      "description": "List installable apps and their versions (official catalog or your own uploads), grouped by package_name with versions sorted by version_code descending. Not the list of apps installed on a phone.",
+      "method": "GET",
+      "path": "/apps",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "official for the official catalog, user for apps you uploaded.",
+            "enum": [
+              "official",
+              "user"
+            ]
+          },
+          "app_name": {
+            "type": "string",
+            "description": "Filter by app name."
+          },
+          "app_type": {
+            "type": "integer",
+            "description": "Optional app type filter."
+          },
+          "page_num": {
+            "type": "integer",
+            "description": "Page number (default 1).",
+            "minimum": 1
+          },
+          "page_size": {
+            "type": "integer",
+            "description": "Page size, max 100 (default 20).",
+            "minimum": 1,
+            "maximum": 100
+          }
+        },
+        "required": [
+          "source"
+        ]
+      }
+    },
+    {
+      "name": "install_app",
+      "description": "Batch-install one app version on running phones you own. Use package_name + version_code from list_apps. Returns data.items with pod_id and job_id; this only confirms submission and there is no install-result endpoint. APK download URLs are not supported.",
+      "method": "POST",
+      "path": "/phones/actions/install-app",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "official or user (recommended; omitted searches user apps then official).",
+            "enum": [
+              "official",
+              "user"
+            ]
+          },
+          "package_name": {
+            "type": "string",
+            "description": "Package name from list_apps."
+          },
+          "version_code": {
+            "type": "integer",
+            "description": "Positive version_code from list_apps.",
+            "minimum": 1
+          },
+          "pod_ids": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "items": {
+              "type": "string"
+            },
+            "description": "1-100 phone pod_ids (strings) from list_phones. Match results by pod_id, not order."
+          }
+        },
+        "required": [
+          "package_name",
+          "version_code",
+          "pod_ids"
+        ]
+      }
+    }
+  ]
+}

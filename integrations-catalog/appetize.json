@@ -1,0 +1,1437 @@
+{
+  "slug": "appetize",
+  "name": "Appetize",
+  "description": "Appetize.io runs iOS simulators and Android emulators in the browser. This REST API manages uploaded apps and builds (upload by URL or file, update, delete, tag, group), lists available devices/OS versions, and reports sessions and usage. Live device control (tap, swipe, type, keypress, screenshot, adb shell, deep links, location) is NOT available over REST: it is only exposed through the Appetize JavaScript SDK / Playwright test runner on a running embed session. Authenticates with an API token in the X-API-KEY header.",
+  "logo": "https://www.google.com/s2/favicons?domain=appetize.io&sz=128",
+  "categories": [
+    "mobile",
+    "devices",
+    "testing",
+    "emulators"
+  ],
+  "base_url": "https://api.appetize.io",
+  "auth": {
+    "types": [
+      "api_key"
+    ],
+    "headers": {
+      "X-API-KEY": "{{api_key}}"
+    },
+    "credential_fields": [
+      {
+        "name": "api_key",
+        "label": "API Token",
+        "type": "password",
+        "required": true,
+        "description": "Appetize API token. An organization admin creates it at https://appetize.io/organization/api-token (Organization > API Tokens > Generate API Token); it is shown only once."
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "list_apps_v1",
+      "description": "List apps in the account (v1 API, paginated). Returns {hasMore, nextKey, data[]} where each app has publicKey, platform, bundle, name, appVersionName, versionCode, created, updated. Pass the returned nextKey to fetch the next page.",
+      "method": "GET",
+      "path": "/v1/apps",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "nextKey": {
+            "type": "string",
+            "description": "Pagination cursor from a previous response's nextKey."
+          }
+        }
+      }
+    },
+    {
+      "name": "list_all_apps_v1",
+      "description": "List every app in the account in one unpaginated response ({data[]}). Can be slow on large accounts; prefer list_apps_v1.",
+      "method": "GET",
+      "path": "/v1/apps/all",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "get_app_v1",
+      "description": "Get one app (v1 API) by publicKey. Also accepts an app-group key (starts with 'ag_').",
+      "method": "GET",
+      "path": "/v1/apps/{publicKey}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "publicKey": {
+            "type": "string",
+            "description": "The app's publicKey (returned as `publicKey` by create_app / list_apps_v1)."
+          }
+        },
+        "required": [
+          "publicKey"
+        ]
+      }
+    },
+    {
+      "name": "create_app",
+      "description": "Create a new Appetize app from a publicly reachable package URL (v1 API). Returns {publicKey, platform, versionCode, created, updated}; the publicKey is what you embed/stream (https://appetize.io/app/<publicKey>) and pass to update_app/delete_app_v1. Counts toward your plan's app limits.",
+      "method": "POST",
+      "path": "/v1/apps",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "platform": {
+            "type": "string",
+            "description": "Platform: 'ios' or 'android'.",
+            "enum": [
+              "ios",
+              "android"
+            ]
+          },
+          "url": {
+            "type": "string",
+            "description": "Publicly accessible URL of the app package: .zip / .tar.gz (iOS simulator .app bundle) or .apk (Android)."
+          },
+          "fileType": {
+            "type": "string",
+            "description": "File type the url points to. Default zip for iOS, apk for Android.",
+            "enum": [
+              "zip",
+              "tar.gz",
+              "apk"
+            ]
+          },
+          "note": {
+            "type": "string",
+            "description": "Free-form note shown on the Appetize dashboard."
+          },
+          "timeout": {
+            "type": "integer",
+            "enum": [
+              30,
+              60,
+              90,
+              120,
+              180,
+              300,
+              600,
+              1800,
+              3600,
+              7200
+            ],
+            "description": "Seconds of user inactivity before a session ends. Default 120 (or account default)."
+          },
+          "timeLimit": {
+            "type": "integer",
+            "description": "Maximum session length in seconds."
+          },
+          "maxConcurrent": {
+            "type": "integer",
+            "description": "Maximum number of concurrent sessions for this app."
+          },
+          "referrerHostnamesRestricted": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Hostnames allowed to embed the app. Unset = any hostname."
+          },
+          "disabled": {
+            "type": "boolean",
+            "description": "Disable streaming for this app."
+          },
+          "disableHome": {
+            "type": "boolean",
+            "description": "Disable the iOS simulator home button where available."
+          },
+          "useLastFrame": {
+            "type": "boolean",
+            "description": "Show the last screen image after the session ends."
+          },
+          "buttonText": {
+            "type": "string",
+            "description": "Text prompting the user to start a session. Default 'Tap to play'."
+          },
+          "postSessionButtonText": {
+            "type": "string",
+            "description": "Text prompting the user to restart a session. Default 'Tap to play'."
+          },
+          "launchUrl": {
+            "type": "string",
+            "description": "Deep link opened when the app launches."
+          },
+          "appPermissions": {
+            "type": "object",
+            "description": "Per-action access permissions.",
+            "properties": {
+              "run": {
+                "type": "string",
+                "enum": [
+                  "authenticated",
+                  "public"
+                ],
+                "description": "Who can run the app. 'authenticated' = signed-in org members only, 'public' = anyone with the link. (The API also accepts JSON null to reset to the account default.)"
+              },
+              "networkProxy": {
+                "type": "string",
+                "enum": [
+                  "authenticated",
+                  "public"
+                ],
+                "description": "Who can use a network proxy when running the app. 'authenticated' = signed-in org members only, 'public' = anyone with the link. (The API also accepts JSON null to reset to the account default.)"
+              },
+              "networkIntercept": {
+                "type": "string",
+                "enum": [
+                  "authenticated",
+                  "public"
+                ],
+                "description": "Who can use Appetize's intercepting proxy. 'authenticated' = signed-in org members only, 'public' = anyone with the link. (The API also accepts JSON null to reset to the account default.)"
+              },
+              "debugLog": {
+                "type": "string",
+                "enum": [
+                  "authenticated",
+                  "public"
+                ],
+                "description": "Who can view NSLog/Logger/Logcat debug logs. 'authenticated' = signed-in org members only, 'public' = anyone with the link. (The API also accepts JSON null to reset to the account default.)"
+              },
+              "adbConnect": {
+                "type": "string",
+                "enum": [
+                  "authenticated",
+                  "public"
+                ],
+                "description": "Who can connect ADB to the hosted Android emulator. 'authenticated' = signed-in org members only, 'public' = anyone with the link. (The API also accepts JSON null to reset to the account default.)"
+              },
+              "androidPackageManager": {
+                "type": "string",
+                "enum": [
+                  "authenticated",
+                  "public"
+                ],
+                "description": "Who can install additional APKs while the app runs. 'authenticated' = signed-in org members only, 'public' = anyone with the link. (The API also accepts JSON null to reset to the account default.)"
+              }
+            }
+          }
+        },
+        "required": [
+          "platform"
+        ]
+      }
+    },
+    {
+      "name": "upload_app_file",
+      "description": "Create a new app by uploading the package bytes directly (multipart/form-data, v1 API). Use instead of create_app when the package is not hosted at a public URL. Returns {publicKey, platform, versionCode, ...}.",
+      "method": "POST",
+      "path": "/v1/apps",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "The app package to upload (base64 string, data URL, or file/blob envelope): .zip/.tar.gz of an iOS simulator .app, or an .apk."
+          },
+          "platform": {
+            "type": "string",
+            "description": "Platform: 'ios' or 'android'.",
+            "enum": [
+              "ios",
+              "android"
+            ]
+          },
+          "note": {
+            "type": "string",
+            "description": "Free-form note shown on the Appetize dashboard."
+          },
+          "timeout": {
+            "type": "integer",
+            "enum": [
+              30,
+              60,
+              90,
+              120,
+              180,
+              300,
+              600,
+              1800,
+              3600,
+              7200
+            ],
+            "description": "Seconds of user inactivity before a session ends. Default 120 (or account default)."
+          },
+          "timeLimit": {
+            "type": "integer",
+            "description": "Maximum session length in seconds."
+          },
+          "maxConcurrent": {
+            "type": "integer",
+            "description": "Maximum number of concurrent sessions for this app."
+          },
+          "disabled": {
+            "type": "boolean",
+            "description": "Disable streaming for this app."
+          },
+          "disableHome": {
+            "type": "boolean",
+            "description": "Disable the iOS simulator home button where available."
+          },
+          "useLastFrame": {
+            "type": "boolean",
+            "description": "Show the last screen image after the session ends."
+          },
+          "buttonText": {
+            "type": "string",
+            "description": "Text prompting the user to start a session. Default 'Tap to play'."
+          },
+          "postSessionButtonText": {
+            "type": "string",
+            "description": "Text prompting the user to restart a session. Default 'Tap to play'."
+          },
+          "launchUrl": {
+            "type": "string",
+            "description": "Deep link opened when the app launches."
+          }
+        },
+        "required": [
+          "file",
+          "platform"
+        ]
+      },
+      "multipart_form": {
+        "file_fields": {
+          "file": "file"
+        },
+        "field_names": [
+          "platform",
+          "note",
+          "timeout",
+          "timeLimit",
+          "maxConcurrent",
+          "disabled",
+          "disableHome",
+          "useLastFrame",
+          "buttonText",
+          "postSessionButtonText",
+          "launchUrl"
+        ]
+      },
+      "timeout_ms": 300000
+    },
+    {
+      "name": "update_app",
+      "description": "Update an existing app (v1 API): replace its package via url and/or change settings. Only provided fields change. versionCode increments when a new package is supplied.",
+      "method": "POST",
+      "path": "/v1/apps/{publicKey}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "publicKey": {
+            "type": "string",
+            "description": "The app's publicKey (returned as `publicKey` by create_app / list_apps_v1)."
+          },
+          "platform": {
+            "type": "string",
+            "description": "Platform: 'ios' or 'android'.",
+            "enum": [
+              "ios",
+              "android"
+            ]
+          },
+          "url": {
+            "type": "string",
+            "description": "Publicly accessible URL of the app package: .zip / .tar.gz (iOS simulator .app bundle) or .apk (Android)."
+          },
+          "fileType": {
+            "type": "string",
+            "description": "File type the url points to. Default zip for iOS, apk for Android.",
+            "enum": [
+              "zip",
+              "tar.gz",
+              "apk"
+            ]
+          },
+          "note": {
+            "type": "string",
+            "description": "Free-form note shown on the Appetize dashboard."
+          },
+          "timeout": {
+            "type": "integer",
+            "enum": [
+              30,
+              60,
+              90,
+              120,
+              180,
+              300,
+              600,
+              1800,
+              3600,
+              7200
+            ],
+            "description": "Seconds of user inactivity before a session ends. Default 120 (or account default)."
+          },
+          "timeLimit": {
+            "type": "integer",
+            "description": "Maximum session length in seconds."
+          },
+          "maxConcurrent": {
+            "type": "integer",
+            "description": "Maximum number of concurrent sessions for this app."
+          },
+          "referrerHostnamesRestricted": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Hostnames allowed to embed the app. Unset = any hostname."
+          },
+          "disabled": {
+            "type": "boolean",
+            "description": "Disable streaming for this app."
+          },
+          "disableHome": {
+            "type": "boolean",
+            "description": "Disable the iOS simulator home button where available."
+          },
+          "useLastFrame": {
+            "type": "boolean",
+            "description": "Show the last screen image after the session ends."
+          },
+          "buttonText": {
+            "type": "string",
+            "description": "Text prompting the user to start a session. Default 'Tap to play'."
+          },
+          "postSessionButtonText": {
+            "type": "string",
+            "description": "Text prompting the user to restart a session. Default 'Tap to play'."
+          },
+          "launchUrl": {
+            "type": "string",
+            "description": "Deep link opened when the app launches."
+          },
+          "appPermissions": {
+            "type": "object",
+            "description": "Per-action access permissions.",
+            "properties": {
+              "run": {
+                "type": "string",
+                "enum": [
+                  "authenticated",
+                  "public"
+                ],
+                "description": "Who can run the app. 'authenticated' = signed-in org members only, 'public' = anyone with the link. (The API also accepts JSON null to reset to the account default.)"
+              },
+              "networkProxy": {
+                "type": "string",
+                "enum": [
+                  "authenticated",
+                  "public"
+                ],
+                "description": "Who can use a network proxy when running the app. 'authenticated' = signed-in org members only, 'public' = anyone with the link. (The API also accepts JSON null to reset to the account default.)"
+              },
+              "networkIntercept": {
+                "type": "string",
+                "enum": [
+                  "authenticated",
+                  "public"
+                ],
+                "description": "Who can use Appetize's intercepting proxy. 'authenticated' = signed-in org members only, 'public' = anyone with the link. (The API also accepts JSON null to reset to the account default.)"
+              },
+              "debugLog": {
+                "type": "string",
+                "enum": [
+                  "authenticated",
+                  "public"
+                ],
+                "description": "Who can view NSLog/Logger/Logcat debug logs. 'authenticated' = signed-in org members only, 'public' = anyone with the link. (The API also accepts JSON null to reset to the account default.)"
+              },
+              "adbConnect": {
+                "type": "string",
+                "enum": [
+                  "authenticated",
+                  "public"
+                ],
+                "description": "Who can connect ADB to the hosted Android emulator. 'authenticated' = signed-in org members only, 'public' = anyone with the link. (The API also accepts JSON null to reset to the account default.)"
+              },
+              "androidPackageManager": {
+                "type": "string",
+                "enum": [
+                  "authenticated",
+                  "public"
+                ],
+                "description": "Who can install additional APKs while the app runs. 'authenticated' = signed-in org members only, 'public' = anyone with the link. (The API also accepts JSON null to reset to the account default.)"
+              }
+            }
+          }
+        },
+        "required": [
+          "publicKey"
+        ]
+      }
+    },
+    {
+      "name": "update_app_file",
+      "description": "Replace an existing app's package by direct multipart upload (v1 API). Other fields optional; pass an empty string to clear a field.",
+      "method": "POST",
+      "path": "/v1/apps/{publicKey}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "publicKey": {
+            "type": "string",
+            "description": "The app's publicKey (returned as `publicKey` by create_app / list_apps_v1)."
+          },
+          "file": {
+            "type": "string",
+            "description": "The app package to upload (base64 string, data URL, or file/blob envelope): .zip/.tar.gz of an iOS simulator .app, or an .apk."
+          },
+          "platform": {
+            "type": "string",
+            "description": "Platform: 'ios' or 'android'.",
+            "enum": [
+              "ios",
+              "android"
+            ]
+          },
+          "note": {
+            "type": "string",
+            "description": "Free-form note shown on the Appetize dashboard."
+          },
+          "timeout": {
+            "type": "integer",
+            "enum": [
+              30,
+              60,
+              90,
+              120,
+              180,
+              300,
+              600,
+              1800,
+              3600,
+              7200
+            ],
+            "description": "Seconds of user inactivity before a session ends. Default 120 (or account default)."
+          },
+          "timeLimit": {
+            "type": "integer",
+            "description": "Maximum session length in seconds."
+          },
+          "maxConcurrent": {
+            "type": "integer",
+            "description": "Maximum number of concurrent sessions for this app."
+          },
+          "disabled": {
+            "type": "boolean",
+            "description": "Disable streaming for this app."
+          },
+          "disableHome": {
+            "type": "boolean",
+            "description": "Disable the iOS simulator home button where available."
+          },
+          "useLastFrame": {
+            "type": "boolean",
+            "description": "Show the last screen image after the session ends."
+          },
+          "buttonText": {
+            "type": "string",
+            "description": "Text prompting the user to start a session. Default 'Tap to play'."
+          },
+          "postSessionButtonText": {
+            "type": "string",
+            "description": "Text prompting the user to restart a session. Default 'Tap to play'."
+          },
+          "launchUrl": {
+            "type": "string",
+            "description": "Deep link opened when the app launches."
+          }
+        },
+        "required": [
+          "publicKey",
+          "file"
+        ]
+      },
+      "multipart_form": {
+        "file_fields": {
+          "file": "file"
+        },
+        "field_names": [
+          "platform",
+          "note",
+          "timeout",
+          "timeLimit",
+          "maxConcurrent",
+          "disabled",
+          "disableHome",
+          "useLastFrame",
+          "buttonText",
+          "postSessionButtonText",
+          "launchUrl"
+        ]
+      },
+      "timeout_ms": 300000
+    },
+    {
+      "name": "delete_app_v1",
+      "description": "Permanently delete an app by publicKey (v1 API). Destructive: existing embed/stream links stop working.",
+      "method": "DELETE",
+      "path": "/v1/apps/{publicKey}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "publicKey": {
+            "type": "string",
+            "description": "The app's publicKey (returned as `publicKey` by create_app / list_apps_v1)."
+          }
+        },
+        "required": [
+          "publicKey"
+        ]
+      }
+    },
+    {
+      "name": "get_usage_summary_v1",
+      "description": "Monthly usage summary per app (v1 API): {hasMore, nextKey, data[{month, publicKey, numSessions, minutes}]}.",
+      "method": "GET",
+      "path": "/v1/usageSummary",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "startMonth": {
+            "type": "string",
+            "description": "First month to include, YYYY-MM (e.g. 2026-07)."
+          },
+          "nextKey": {
+            "type": "string",
+            "description": "Pagination cursor from a previous response."
+          }
+        }
+      }
+    },
+    {
+      "name": "list_devices",
+      "description": "List available devices and their OS versions ({id, name, platform, osVersions[]}). Use `id` and an osVersion when choosing a device for a session/embed URL. No auth needed.",
+      "method": "GET",
+      "path": "/v2/service/devices",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "list_apps",
+      "description": "List apps (v2 API) with metadata and latestBuild. Returns {total, nextPage, apps[]}.",
+      "method": "GET",
+      "path": "/v2/apps",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "page": {
+            "type": "integer",
+            "description": "Page number."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Results per page."
+          },
+          "search": {
+            "type": "string",
+            "description": "Search term, e.g. 'My App'."
+          },
+          "platform": {
+            "type": "string",
+            "description": "Platform: 'ios' or 'android'.",
+            "enum": [
+              "ios",
+              "android"
+            ]
+          },
+          "appId": {
+            "type": "string",
+            "description": "App identifier: Android package name or iOS bundle identifier (e.g. com.example.app)."
+          },
+          "versionName": {
+            "type": "string",
+            "description": "Version name filter, e.g. 1.0.0 (CFBundleShortVersionString / versionName)."
+          },
+          "buildNumber": {
+            "type": "integer",
+            "description": "Build number filter (CFBundleVersion / versionCode)."
+          },
+          "note": {
+            "type": "string",
+            "description": "Note filter."
+          },
+          "tags": {
+            "type": "string",
+            "description": "Comma-separated tags, e.g. 'tag1,tag2'."
+          },
+          "disabled": {
+            "type": "boolean",
+            "description": "Filter by disabled status."
+          }
+        }
+      }
+    },
+    {
+      "name": "get_app",
+      "description": "Get an app (v2 API) by platform and appId (bundle id / package name).",
+      "method": "GET",
+      "path": "/v2/apps/{platform}/{appId}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "platform": {
+            "type": "string",
+            "description": "Platform: 'ios' or 'android'.",
+            "enum": [
+              "ios",
+              "android"
+            ]
+          },
+          "appId": {
+            "type": "string",
+            "description": "App identifier: Android package name or iOS bundle identifier (e.g. com.example.app)."
+          }
+        },
+        "required": [
+          "platform",
+          "appId"
+        ]
+      }
+    },
+    {
+      "name": "delete_app",
+      "description": "Delete an app (v2 API) and ALL of its builds. Destructive and irreversible.",
+      "method": "DELETE",
+      "path": "/v2/apps/{platform}/{appId}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "platform": {
+            "type": "string",
+            "description": "Platform: 'ios' or 'android'.",
+            "enum": [
+              "ios",
+              "android"
+            ]
+          },
+          "appId": {
+            "type": "string",
+            "description": "App identifier: Android package name or iOS bundle identifier (e.g. com.example.app)."
+          }
+        },
+        "required": [
+          "platform",
+          "appId"
+        ]
+      }
+    },
+    {
+      "name": "list_app_versions",
+      "description": "List version names of an app. Returns {total, nextPage, versions[]}. Default page size 1000.",
+      "method": "GET",
+      "path": "/v2/apps/{platform}/{appId}/versions",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "platform": {
+            "type": "string",
+            "description": "Platform: 'ios' or 'android'.",
+            "enum": [
+              "ios",
+              "android"
+            ]
+          },
+          "appId": {
+            "type": "string",
+            "description": "App identifier: Android package name or iOS bundle identifier (e.g. com.example.app)."
+          },
+          "page": {
+            "type": "integer",
+            "description": "Page number."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Items per page."
+          }
+        },
+        "required": [
+          "platform",
+          "appId"
+        ]
+      }
+    },
+    {
+      "name": "list_app_tags",
+      "description": "List tags used by an app's builds. Returns {total, nextPage, tags[]}.",
+      "method": "GET",
+      "path": "/v2/apps/{platform}/{appId}/tags",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "platform": {
+            "type": "string",
+            "description": "Platform: 'ios' or 'android'.",
+            "enum": [
+              "ios",
+              "android"
+            ]
+          },
+          "appId": {
+            "type": "string",
+            "description": "App identifier: Android package name or iOS bundle identifier (e.g. com.example.app)."
+          },
+          "page": {
+            "type": "integer",
+            "description": "Page number."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Items per page."
+          }
+        },
+        "required": [
+          "platform",
+          "appId"
+        ]
+      }
+    },
+    {
+      "name": "list_app_builds",
+      "description": "List builds of one app with metadata. Returns {total, nextPage, builds[]}. Default page size 100.",
+      "method": "GET",
+      "path": "/v2/apps/{platform}/{appId}/builds",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "platform": {
+            "type": "string",
+            "description": "Platform: 'ios' or 'android'.",
+            "enum": [
+              "ios",
+              "android"
+            ]
+          },
+          "appId": {
+            "type": "string",
+            "description": "App identifier: Android package name or iOS bundle identifier (e.g. com.example.app)."
+          },
+          "versionName": {
+            "type": "string",
+            "description": "Version name filter, e.g. 1.0.0."
+          },
+          "buildNumber": {
+            "type": "string",
+            "description": "Build number filter (versionCode / CFBundleVersion)."
+          },
+          "tags": {
+            "type": "string",
+            "description": "Comma-separated tags."
+          },
+          "latest": {
+            "type": "boolean",
+            "description": "Return only the latest build when several match."
+          },
+          "page": {
+            "type": "integer",
+            "description": "Page index."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Items per page."
+          }
+        },
+        "required": [
+          "platform",
+          "appId"
+        ]
+      }
+    },
+    {
+      "name": "list_builds",
+      "description": "List builds across all apps. Returns {total, nextPage, builds[]}.",
+      "method": "GET",
+      "path": "/v2/builds",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "appId": {
+            "type": "string",
+            "description": "App identifier: Android package name or iOS bundle identifier (e.g. com.example.app)."
+          },
+          "buildId": {
+            "type": "string",
+            "description": "Build ID (returned as `id` by upload_build / list_builds)."
+          },
+          "platform": {
+            "type": "string",
+            "description": "Platform: 'ios' or 'android'.",
+            "enum": [
+              "ios",
+              "android"
+            ]
+          },
+          "buildNumber": {
+            "type": "integer",
+            "description": "Build number (versionCode / CFBundleVersion)."
+          },
+          "versionName": {
+            "type": "string",
+            "description": "Version name, e.g. 1.0.0."
+          },
+          "tags": {
+            "type": "string",
+            "description": "Comma-separated tags."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Page size, 1-200 (default 100).",
+            "minimum": 1,
+            "maximum": 200
+          },
+          "pageNumber": {
+            "type": "integer",
+            "description": "Page number, starting at 1.",
+            "minimum": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "get_build",
+      "description": "Get a build by ID, including appId, platform, versionName, buildNumber, tags, note and platform metadata.",
+      "method": "GET",
+      "path": "/v2/builds/{buildId}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "buildId": {
+            "type": "string",
+            "description": "Build ID (returned as `id` by upload_build / list_builds)."
+          }
+        },
+        "required": [
+          "buildId"
+        ]
+      }
+    },
+    {
+      "name": "upload_build",
+      "description": "Upload a new build from a public URL (v2 API). Returns {id, created, tags, note, ...}; appId and other metadata are filled in asynchronously after processing.",
+      "method": "POST",
+      "path": "/v2/builds",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Publicly accessible URL of the app package: .zip / .tar.gz (iOS simulator .app bundle) or .apk (Android)."
+          },
+          "platform": {
+            "type": "string",
+            "description": "Platform: 'ios' or 'android'.",
+            "enum": [
+              "ios",
+              "android"
+            ]
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Up to 20 tags, each up to 20 characters."
+          }
+        },
+        "required": [
+          "url",
+          "platform"
+        ]
+      }
+    },
+    {
+      "name": "upload_build_file",
+      "description": "Upload a new build by sending the package bytes as multipart/form-data (v2 API). Returns {id, created, ...}.",
+      "method": "POST",
+      "path": "/v2/builds",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "The app package to upload (base64 string, data URL, or file/blob envelope): .zip/.tar.gz of an iOS simulator .app, or an .apk."
+          },
+          "platform": {
+            "type": "string",
+            "description": "Platform: 'ios' or 'android'.",
+            "enum": [
+              "ios",
+              "android"
+            ]
+          },
+          "tags": {
+            "type": "string",
+            "description": "Tags as a string-encoded array, e.g. \"['latest','beta']\". Up to 20 tags, 20 chars each."
+          }
+        },
+        "required": [
+          "file",
+          "platform"
+        ]
+      },
+      "multipart_form": {
+        "file_fields": {
+          "file": "file"
+        },
+        "field_names": [
+          "platform",
+          "tags"
+        ]
+      },
+      "timeout_ms": 300000
+    },
+    {
+      "name": "update_build",
+      "description": "Update a build's tags/note, or replace its package from a public URL.",
+      "method": "PATCH",
+      "path": "/v2/builds/{buildId}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "buildId": {
+            "type": "string",
+            "description": "Build ID (returned as `id` by upload_build / list_builds)."
+          },
+          "url": {
+            "type": "string",
+            "description": "Publicly accessible URL of the app package: .zip / .tar.gz (iOS simulator .app bundle) or .apk (Android)."
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Replacement tag list (up to 20 tags, 20 chars each)."
+          },
+          "note": {
+            "type": "string",
+            "description": "Note shown on the dashboard."
+          }
+        },
+        "required": [
+          "buildId"
+        ]
+      }
+    },
+    {
+      "name": "delete_build",
+      "description": "Delete a build by ID. Destructive.",
+      "method": "DELETE",
+      "path": "/v2/builds/{buildId}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "buildId": {
+            "type": "string",
+            "description": "Build ID (returned as `id` by upload_build / list_builds)."
+          }
+        },
+        "required": [
+          "buildId"
+        ]
+      }
+    },
+    {
+      "name": "list_tags",
+      "description": "List all tags currently assigned to any build. Returns {total, nextPage, tags[]}.",
+      "method": "GET",
+      "path": "/v2/tags",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "pageNumber": {
+            "type": "integer",
+            "description": "Page index."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Items per page."
+          },
+          "search": {
+            "type": "string",
+            "description": "Search term."
+          },
+          "platform": {
+            "type": "string",
+            "description": "Platform: 'ios' or 'android'.",
+            "enum": [
+              "ios",
+              "android"
+            ]
+          },
+          "appId": {
+            "type": "string",
+            "description": "App identifier: Android package name or iOS bundle identifier (e.g. com.example.app)."
+          },
+          "buildId": {
+            "type": "string",
+            "description": "Build ID (returned as `id` by upload_build / list_builds)."
+          },
+          "buildNumber": {
+            "type": "string",
+            "description": "Build number."
+          },
+          "versionName": {
+            "type": "string",
+            "description": "Version name."
+          }
+        }
+      }
+    },
+    {
+      "name": "list_app_groups",
+      "description": "List app groups (named sets of builds that can be launched together). Returns {total, nextPage, groups[]}.",
+      "method": "GET",
+      "path": "/v2/app-groups",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "page": {
+            "type": "integer",
+            "description": "Page number."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Results per page."
+          },
+          "search": {
+            "type": "string",
+            "description": "Search term."
+          },
+          "platform": {
+            "type": "string",
+            "description": "Platform: 'ios' or 'android'.",
+            "enum": [
+              "ios",
+              "android"
+            ]
+          },
+          "created": {
+            "type": "string",
+            "description": "Created date-time filter (ISO 8601)."
+          },
+          "updated": {
+            "type": "string",
+            "description": "Updated date-time filter (ISO 8601)."
+          }
+        }
+      }
+    },
+    {
+      "name": "create_app_group",
+      "description": "Create an app group. Returns the group with id and resolvedBuilds.",
+      "method": "POST",
+      "path": "/v2/app-groups",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Group name."
+          },
+          "platform": {
+            "type": "string",
+            "description": "Platform: 'ios' or 'android'.",
+            "enum": [
+              "ios",
+              "android"
+            ]
+          },
+          "apps": {
+            "type": "array",
+            "description": "Build queries selecting the apps/builds in the group. Each item identifies a build by any of buildId, appId, versionName, buildNumber, tags.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "buildId": {
+                  "type": "string",
+                  "description": "Build ID."
+                },
+                "appId": {
+                  "type": "string",
+                  "description": "App identifier: Android package name or iOS bundle identifier (e.g. com.example.app)."
+                },
+                "versionName": {
+                  "type": "string",
+                  "description": "Version name."
+                },
+                "buildNumber": {
+                  "type": "string",
+                  "description": "Build number."
+                },
+                "tags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Tags to match."
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "platform",
+          "apps"
+        ]
+      }
+    },
+    {
+      "name": "get_app_group",
+      "description": "Get an app group by ID, including resolvedBuilds.",
+      "method": "GET",
+      "path": "/v2/app-groups/{appGroupId}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "appGroupId": {
+            "type": "string",
+            "description": "App group ID (returned as `id` by create_app_group / list_app_groups)."
+          }
+        },
+        "required": [
+          "appGroupId"
+        ]
+      }
+    },
+    {
+      "name": "update_app_group",
+      "description": "Replace an app group's name/platform/apps.",
+      "method": "PATCH",
+      "path": "/v2/app-groups/{appGroupId}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "appGroupId": {
+            "type": "string",
+            "description": "App group ID (returned as `id` by create_app_group / list_app_groups)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Group name."
+          },
+          "platform": {
+            "type": "string",
+            "description": "Platform: 'ios' or 'android'.",
+            "enum": [
+              "ios",
+              "android"
+            ]
+          },
+          "apps": {
+            "type": "array",
+            "description": "Build queries selecting the apps/builds in the group. Each item identifies a build by any of buildId, appId, versionName, buildNumber, tags.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "buildId": {
+                  "type": "string",
+                  "description": "Build ID."
+                },
+                "appId": {
+                  "type": "string",
+                  "description": "App identifier: Android package name or iOS bundle identifier (e.g. com.example.app)."
+                },
+                "versionName": {
+                  "type": "string",
+                  "description": "Version name."
+                },
+                "buildNumber": {
+                  "type": "string",
+                  "description": "Build number."
+                },
+                "tags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Tags to match."
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "appGroupId",
+          "platform",
+          "apps"
+        ]
+      }
+    },
+    {
+      "name": "delete_app_group",
+      "description": "Delete an app group. Destructive (builds are kept).",
+      "method": "DELETE",
+      "path": "/v2/app-groups/{appGroupId}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "appGroupId": {
+            "type": "string",
+            "description": "App group ID (returned as `id` by create_app_group / list_app_groups)."
+          }
+        },
+        "required": [
+          "appGroupId"
+        ]
+      }
+    },
+    {
+      "name": "list_sessions",
+      "description": "List past streaming sessions (session logs) with filters. Returns {total, nextPage, results[]}. startDate is required by the API.",
+      "method": "GET",
+      "path": "/v2/sessions",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "startDate": {
+            "type": "string",
+            "description": "Start date YYYY-MM-DD (UTC, inclusive)."
+          },
+          "endDate": {
+            "type": "string",
+            "description": "End date YYYY-MM-DD (UTC, inclusive). Default today."
+          },
+          "page": {
+            "type": "integer",
+            "description": "Page number."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Results per page (default 50)."
+          },
+          "search": {
+            "type": "string",
+            "description": "Free-text search: build id, app id, app name, etc."
+          },
+          "targetId": {
+            "type": "string",
+            "description": "Only sessions for this target ID."
+          },
+          "appId": {
+            "type": "string",
+            "description": "App identifier: Android package name or iOS bundle identifier (e.g. com.example.app)."
+          },
+          "bundle": {
+            "type": "string",
+            "description": "Only sessions for this bundle."
+          },
+          "buildTags": {
+            "type": "string",
+            "description": "Only builds with these tags."
+          },
+          "buildVersionName": {
+            "type": "string",
+            "description": "Only builds with this version name."
+          },
+          "device": {
+            "type": "string",
+            "description": "Only sessions on this device id (see list_devices)."
+          },
+          "platform": {
+            "type": "string",
+            "description": "Platform: 'ios' or 'android'.",
+            "enum": [
+              "ios",
+              "android"
+            ]
+          },
+          "osVersion": {
+            "type": "string",
+            "description": "OS version, specific or major only."
+          },
+          "users": {
+            "type": "string",
+            "description": "Only sessions from these users (admin only; otherwise always yourself)."
+          },
+          "sessionToken": {
+            "type": "string",
+            "description": "Find one session by its token."
+          },
+          "sort": {
+            "type": "string",
+            "description": "Sort field (default startTime).",
+            "enum": [
+              "targetId",
+              "appId",
+              "bundle",
+              "buildVersionName",
+              "device",
+              "platform",
+              "osVersion",
+              "users",
+              "sessionToken",
+              "startTime"
+            ]
+          },
+          "order": {
+            "type": "string",
+            "description": "Sort order (default desc).",
+            "enum": [
+              "asc",
+              "desc"
+            ]
+          }
+        },
+        "required": [
+          "startDate"
+        ]
+      }
+    },
+    {
+      "name": "get_usage_summary",
+      "description": "Usage report (v2): session counts and minutes grouped by date range. Returns {data[{startDate, endDate, numSessions, minutes, buildId?, platform?, ...}]}.",
+      "method": "GET",
+      "path": "/v2/reports/usage/summary",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "groupByDate": {
+            "type": "string",
+            "description": "Grouping: 'day', 'week', 'month', 'all', or '<N>d' for a custom number of days (e.g. '14d')."
+          },
+          "dateAnchor": {
+            "type": "string",
+            "description": "UTC date (YYYY-MM-DD) anchoring custom '<N>d' grouping; only with a custom groupByDate."
+          },
+          "buildId": {
+            "type": "string",
+            "description": "Limit to one build ID (default all)."
+          },
+          "startDate": {
+            "type": "string",
+            "description": "Start date YYYY-MM-DD (default 12 months ago)."
+          },
+          "endDate": {
+            "type": "string",
+            "description": "End date YYYY-MM-DD (default today)."
+          }
+        },
+        "required": [
+          "groupByDate"
+        ]
+      }
+    },
+    {
+      "name": "get_account_report",
+      "description": "Account report, e.g. {numUsers}.",
+      "method": "GET",
+      "path": "/v2/reports/accounts",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    }
+  ]
+}

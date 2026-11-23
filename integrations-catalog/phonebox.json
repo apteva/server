@@ -1,0 +1,1737 @@
+{
+  "slug": "phonebox",
+  "name": "Phonebox",
+  "description": "Phonebox (phonebox.dev, Steelworks Software) - persistent cloud Android phones for AI agents. Create, start, park and delete phones; read the screen as UI elements or screenshots; tap, swipe, scroll, type, press keys, open apps and URLs; install apps from the library, your own APK or a URL; move files; set location, locale and timezone; record the screen and share live-view links. Billed per second while a phone runs; parked phones are free. No shell/ADB endpoint and no phone numbers/SMS.",
+  "logo": "https://www.google.com/s2/favicons?domain=phonebox.dev&sz=128",
+  "categories": [
+    "mobile",
+    "devices",
+    "android",
+    "automation",
+    "ai-agents"
+  ],
+  "base_url": "https://phonebox.dev",
+  "auth": {
+    "types": [
+      "bearer"
+    ],
+    "headers": {
+      "Authorization": "Bearer {{api_key}}"
+    },
+    "credential_fields": [
+      {
+        "name": "api_key",
+        "label": "API Key",
+        "type": "password",
+        "required": true,
+        "description": "Phonebox project API key (pbx_ followed by 43 characters). Create one in the Phonebox dashboard (phonebox.dev/app). Keys carry scopes phones:read, phones:control, phones:create and phones:delete; give the scopes the tools you use need."
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "create_phone",
+      "description": "Create a new cloud Android phone and (by default) wait until it is ready. BILLED: a running phone is charged per second (1-minute minimum) from project credits until it parks; parked phones are free. Always send an idempotency_key so a retried create cannot make a second phone. Returns the phone object with its id (ph_...) and status.",
+      "method": "POST",
+      "path": "/v1/phones",
+      "header_params": {
+        "idempotency_key": "Idempotency-Key"
+      },
+      "timeout_ms": 65000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "idempotency_key": {
+            "type": "string",
+            "description": "Idempotency-Key header (8-128 chars, [A-Za-z0-9][A-Za-z0-9_.:-]*). The same key and body return the same phone for 24 hours; a different body with the same key is 409 idempotency_conflict."
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name, 1-80 characters.",
+            "maxLength": 80
+          },
+          "country": {
+            "type": "string",
+            "description": "ISO country code the phone's network presence is placed in.",
+            "enum": [
+              "AR",
+              "AU",
+              "AT",
+              "BE",
+              "BR",
+              "CA",
+              "CL",
+              "CO",
+              "CZ",
+              "DK",
+              "EG",
+              "FI",
+              "FR",
+              "DE",
+              "GR",
+              "HK",
+              "IN",
+              "ID",
+              "IE",
+              "IL",
+              "IT",
+              "JP",
+              "KE",
+              "MY",
+              "MX",
+              "NL",
+              "NZ",
+              "NG",
+              "NO",
+              "PH",
+              "PL",
+              "PT",
+              "RO",
+              "SA",
+              "SG",
+              "ZA",
+              "KR",
+              "ES",
+              "SE",
+              "CH",
+              "TW",
+              "TH",
+              "TR",
+              "UA",
+              "AE",
+              "GB",
+              "US",
+              "VN"
+            ]
+          },
+          "metadata": {
+            "type": "object",
+            "description": "Your own string labels (key: 1-40 chars [A-Za-z0-9_:-], value up to 256 chars), e.g. {\"customer\": \"acme\"}.",
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 256
+            }
+          },
+          "idle_timeout": {
+            "type": "integer",
+            "description": "Seconds without API activity before the phone parks itself (60-3600). Default 300 (five minutes).",
+            "minimum": 60,
+            "maximum": 3600
+          },
+          "max_duration": {
+            "type": "integer",
+            "description": "Hard cap on one running session in seconds (60-10800); the phone parks when it is reached.",
+            "minimum": 60,
+            "maximum": 10800
+          },
+          "wait": {
+            "type": "boolean",
+            "description": "Wait (up to ~50 s) for the phone to reach its target state before answering. Default true."
+          }
+        }
+      }
+    },
+    {
+      "name": "list_phones",
+      "description": "List phones in the project, newest first. Without status, deleted and failed phones are excluded. Paginated: pass next_cursor back as cursor.",
+      "method": "GET",
+      "path": "/v1/phones",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "description": "Only phones in this status.",
+            "enum": [
+              "creating",
+              "starting",
+              "ready",
+              "parking",
+              "parked",
+              "unavailable",
+              "failed",
+              "deleted"
+            ]
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Page size 1-100 (default 50).",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "cursor": {
+            "type": "string",
+            "description": "next_cursor from the previous page."
+          }
+        }
+      }
+    },
+    {
+      "name": "get_phone",
+      "description": "Get one phone (status, name, country, metadata, timeouts). Optionally long-poll until it is ready or parked with wait + timeout.",
+      "method": "GET",
+      "path": "/v1/phones/{id}",
+      "timeout_ms": 65000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "wait": {
+            "type": "string",
+            "description": "Block until the phone reaches this status.",
+            "enum": [
+              "ready",
+              "parked"
+            ]
+          },
+          "timeout": {
+            "type": "integer",
+            "description": "Max seconds to wait, 1-55 (default 50).",
+            "minimum": 1,
+            "maximum": 55
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "update_phone",
+      "description": "Rename a phone or replace its metadata labels.",
+      "method": "PATCH",
+      "path": "/v1/phones/{id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "name": {
+            "type": "string",
+            "description": "New display name, 1-80 characters.",
+            "maxLength": 80
+          },
+          "metadata": {
+            "type": "object",
+            "description": "Your own string labels (key: 1-40 chars [A-Za-z0-9_:-], value up to 256 chars), e.g. {\"customer\": \"acme\"}.",
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 256
+            }
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "delete_phone",
+      "description": "DESTRUCTIVE: permanently delete a phone with all its apps, data and files. Cannot be undone.",
+      "method": "DELETE",
+      "path": "/v1/phones/{id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "start_phone",
+      "description": "Start (resume) a parked phone and by default wait until it is ready. BILLED per second while running. Optionally override idle_timeout / max_duration for this session.",
+      "method": "POST",
+      "path": "/v1/phones/{id}/start",
+      "timeout_ms": 65000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "idle_timeout": {
+            "type": "integer",
+            "description": "Seconds without API activity before the phone parks itself (60-3600). Default 300 (five minutes).",
+            "minimum": 60,
+            "maximum": 3600
+          },
+          "max_duration": {
+            "type": "integer",
+            "description": "Hard cap on one running session in seconds (60-10800); the phone parks when it is reached.",
+            "minimum": 60,
+            "maximum": 10800
+          },
+          "wait": {
+            "type": "boolean",
+            "description": "Wait (up to ~50 s) for the phone to reach its target state before answering. Default true."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "park_phone",
+      "description": "Park (stop) a running phone. Its apps and data are kept and billing stops; start_phone resumes it.",
+      "method": "POST",
+      "path": "/v1/phones/{id}/park",
+      "timeout_ms": 65000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "wait": {
+            "type": "boolean",
+            "description": "Wait (up to ~50 s) for the phone to reach its target state before answering. Default true."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "heartbeat_phone",
+      "description": "Keep a running phone awake: resets its idle timer without doing anything on the device. Use during long pauses between actions.",
+      "method": "POST",
+      "path": "/v1/phones/{id}/heartbeat",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "list_phone_sessions",
+      "description": "List a phone's running sessions (each start-to-park period, used for billing), newest first. Paginated with limit/cursor.",
+      "method": "GET",
+      "path": "/v1/phones/{id}/sessions",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Page size 1-100 (default 50).",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "cursor": {
+            "type": "string",
+            "description": "next_cursor from the previous page."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "observe_screen",
+      "description": "Read the current screen as a list of UI elements with numbered refs and a snapshot_id (use ref + snapshot_id as an action target). Optionally include a screenshot. format=text returns a compact plain-text tree instead of JSON.",
+      "method": "GET",
+      "path": "/v1/phones/{id}/observe",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "screenshot": {
+            "type": "string",
+            "description": "Also return a screenshot: none (default), jpeg or png.",
+            "enum": [
+              "none",
+              "jpeg",
+              "png"
+            ]
+          },
+          "max_width": {
+            "type": "integer",
+            "description": "Scale the screenshot to at most this width in pixels (160-2000).",
+            "minimum": 160,
+            "maximum": 2000
+          },
+          "format": {
+            "type": "string",
+            "description": "json (default) or text.",
+            "enum": [
+              "json",
+              "text"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "take_screenshot",
+      "description": "Capture the phone's screen as an image (PNG by default, or JPEG).",
+      "method": "GET",
+      "path": "/v1/phones/{id}/screenshot",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "format": {
+            "type": "string",
+            "description": "png (default) or jpeg.",
+            "enum": [
+              "png",
+              "jpeg"
+            ]
+          },
+          "max_width": {
+            "type": "integer",
+            "description": "Scale to at most this width in pixels (160-2000).",
+            "minimum": 160,
+            "maximum": 2000
+          },
+          "quality": {
+            "type": "integer",
+            "description": "JPEG quality 30-95 (default 70).",
+            "minimum": 30,
+            "maximum": 95
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "run_actions",
+      "description": "Run a batch of 1-20 UI actions in order, stopping at the first failure. Each item is an object with a type: tap|double_tap|long_press {target, duration_ms?}; swipe {from:{x,y}, to:{x,y}, duration_ms?}; scroll {direction: up|down|left|right, target?, amount 0.1-1?}; type {text, clear?, submit?}; key {key: enter|delete|tab|escape|space|up|down|left|right|page_up|page_down|move_home|move_end|menu|search|volume_up|volume_down or an Android keycode 0-400}; back; home; recents; notifications; open_app {package, activity?}; close_app {package, clear_data?}; open_url {url, package?}; wait {ms}; wait_for {target, gone?, timeout_ms?}. Targets: {x,y} | {ref, snapshot_id} | {text, nth?} | {id} | {desc}. Durations are milliseconds.",
+      "method": "POST",
+      "path": "/v1/phones/{id}/actions",
+      "timeout_ms": 120000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "actions": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "description": "Ordered list of action objects (see tool description).",
+            "items": {
+              "type": "object"
+            }
+          },
+          "observe": {
+            "type": "string",
+            "description": "What to observe after the batch: none, ui (element list with snapshot_id, default), screenshot (720 px JPEG), or both.",
+            "enum": [
+              "none",
+              "ui",
+              "screenshot",
+              "both"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "actions"
+        ]
+      }
+    },
+    {
+      "name": "tap",
+      "description": "Tap (or double-tap / long-press) a target on the screen. Runs through POST /v1/phones/{id}/actions as a one-action batch; the phone must be ready (start_phone). Returns results[] (ok, ms, resolved point) and, unless observe is none, an observation with a fresh snapshot_id and element list. A 502 action_outcome_unknown is never safe to retry blindly: observe first.",
+      "method": "POST",
+      "path": "/v1/phones/{id}/actions",
+      "request_transform": {
+        "type": "json_wrap",
+        "target": "actions",
+        "as_array": true,
+        "fields": [
+          "type",
+          "target",
+          "duration_ms"
+        ],
+        "include_fields": {
+          "observe": "observe"
+        }
+      },
+      "timeout_ms": 60000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "type": {
+            "type": "string",
+            "description": "tap (default choice), double_tap or long_press.",
+            "enum": [
+              "tap",
+              "double_tap",
+              "long_press"
+            ]
+          },
+          "target": {
+            "type": "object",
+            "description": "What to act on. Exactly one form: a point {\"x\": 540, \"y\": 950} in device pixels (0-10000); an element ref {\"ref\": 3, \"snapshot_id\": \"snp_...\"} from observe_screen (snapshot under 15 min old, element unchanged); visible text {\"text\": \"Sign in\", \"nth\": 2} (nth optional, 1-50); a resource id {\"id\": \"sign_in\"}; or a content description {\"desc\": \"Back\"}.",
+            "properties": {
+              "x": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              },
+              "ref": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000
+              },
+              "snapshot_id": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string",
+                "maxLength": 500
+              },
+              "nth": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 300
+              },
+              "desc": {
+                "type": "string",
+                "maxLength": 500
+              }
+            }
+          },
+          "duration_ms": {
+            "type": "integer",
+            "description": "long_press only: hold time in ms, 300-5000 (default 800).",
+            "minimum": 300,
+            "maximum": 5000
+          },
+          "observe": {
+            "type": "string",
+            "description": "What to observe after the batch: none, ui (element list with snapshot_id, default), screenshot (720 px JPEG), or both.",
+            "enum": [
+              "none",
+              "ui",
+              "screenshot",
+              "both"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "target"
+        ]
+      }
+    },
+    {
+      "name": "swipe",
+      "description": "Swipe from one point to another (device pixels). Runs through POST /v1/phones/{id}/actions as a one-action batch; the phone must be ready (start_phone). Returns results[] (ok, ms, resolved point) and, unless observe is none, an observation with a fresh snapshot_id and element list. A 502 action_outcome_unknown is never safe to retry blindly: observe first.",
+      "method": "POST",
+      "path": "/v1/phones/{id}/actions",
+      "request_transform": {
+        "type": "json_wrap",
+        "target": "actions",
+        "as_array": true,
+        "constants": {
+          "type": "swipe"
+        },
+        "fields": [
+          "from",
+          "to",
+          "duration_ms"
+        ],
+        "include_fields": {
+          "observe": "observe"
+        }
+      },
+      "timeout_ms": 60000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "from": {
+            "type": "object",
+            "description": "Point in device pixels.",
+            "properties": {
+              "x": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              }
+            },
+            "required": [
+              "x",
+              "y"
+            ]
+          },
+          "to": {
+            "type": "object",
+            "description": "Point in device pixels.",
+            "properties": {
+              "x": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              }
+            },
+            "required": [
+              "x",
+              "y"
+            ]
+          },
+          "duration_ms": {
+            "type": "integer",
+            "description": "Gesture duration in ms, 50-5000 (default 300).",
+            "minimum": 50,
+            "maximum": 5000
+          },
+          "observe": {
+            "type": "string",
+            "description": "What to observe after the batch: none, ui (element list with snapshot_id, default), screenshot (720 px JPEG), or both.",
+            "enum": [
+              "none",
+              "ui",
+              "screenshot",
+              "both"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "from",
+          "to"
+        ]
+      }
+    },
+    {
+      "name": "scroll",
+      "description": "Scroll the screen (or a scrollable target) in a direction. Runs through POST /v1/phones/{id}/actions as a one-action batch; the phone must be ready (start_phone). Returns results[] (ok, ms, resolved point) and, unless observe is none, an observation with a fresh snapshot_id and element list. A 502 action_outcome_unknown is never safe to retry blindly: observe first.",
+      "method": "POST",
+      "path": "/v1/phones/{id}/actions",
+      "request_transform": {
+        "type": "json_wrap",
+        "target": "actions",
+        "as_array": true,
+        "constants": {
+          "type": "scroll"
+        },
+        "fields": [
+          "direction",
+          "target",
+          "amount"
+        ],
+        "include_fields": {
+          "observe": "observe"
+        }
+      },
+      "timeout_ms": 60000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "direction": {
+            "type": "string",
+            "description": "Scroll direction.",
+            "enum": [
+              "up",
+              "down",
+              "left",
+              "right"
+            ]
+          },
+          "target": {
+            "type": "object",
+            "description": "What to act on. Exactly one form: a point {\"x\": 540, \"y\": 950} in device pixels (0-10000); an element ref {\"ref\": 3, \"snapshot_id\": \"snp_...\"} from observe_screen (snapshot under 15 min old, element unchanged); visible text {\"text\": \"Sign in\", \"nth\": 2} (nth optional, 1-50); a resource id {\"id\": \"sign_in\"}; or a content description {\"desc\": \"Back\"}.",
+            "properties": {
+              "x": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              },
+              "y": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              },
+              "ref": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000
+              },
+              "snapshot_id": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string",
+                "maxLength": 500
+              },
+              "nth": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 300
+              },
+              "desc": {
+                "type": "string",
+                "maxLength": 500
+              }
+            }
+          },
+          "amount": {
+            "type": "number",
+            "description": "Fraction of the scrollable area, 0.1-1 (default 0.6).",
+            "minimum": 0.1,
+            "maximum": 1
+          },
+          "observe": {
+            "type": "string",
+            "description": "What to observe after the batch: none, ui (element list with snapshot_id, default), screenshot (720 px JPEG), or both.",
+            "enum": [
+              "none",
+              "ui",
+              "screenshot",
+              "both"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "direction"
+        ]
+      }
+    },
+    {
+      "name": "type_text",
+      "description": "Type text into the focused input field. Runs through POST /v1/phones/{id}/actions as a one-action batch; the phone must be ready (start_phone). Returns results[] (ok, ms, resolved point) and, unless observe is none, an observation with a fresh snapshot_id and element list. A 502 action_outcome_unknown is never safe to retry blindly: observe first.",
+      "method": "POST",
+      "path": "/v1/phones/{id}/actions",
+      "request_transform": {
+        "type": "json_wrap",
+        "target": "actions",
+        "as_array": true,
+        "constants": {
+          "type": "type"
+        },
+        "fields": [
+          "text",
+          "clear",
+          "submit"
+        ],
+        "include_fields": {
+          "observe": "observe"
+        }
+      },
+      "timeout_ms": 60000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "text": {
+            "type": "string",
+            "description": "Text to type, 1-5000 characters.",
+            "maxLength": 5000
+          },
+          "clear": {
+            "type": "boolean",
+            "description": "Clear the field first (default false)."
+          },
+          "submit": {
+            "type": "boolean",
+            "description": "Press enter/submit after typing (default false)."
+          },
+          "observe": {
+            "type": "string",
+            "description": "What to observe after the batch: none, ui (element list with snapshot_id, default), screenshot (720 px JPEG), or both.",
+            "enum": [
+              "none",
+              "ui",
+              "screenshot",
+              "both"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "text"
+        ]
+      }
+    },
+    {
+      "name": "press_key",
+      "description": "Press a key: a named key or a raw Android keycode (integer 0-400). Runs through POST /v1/phones/{id}/actions as a one-action batch; the phone must be ready (start_phone). Returns results[] (ok, ms, resolved point) and, unless observe is none, an observation with a fresh snapshot_id and element list. A 502 action_outcome_unknown is never safe to retry blindly: observe first.",
+      "method": "POST",
+      "path": "/v1/phones/{id}/actions",
+      "request_transform": {
+        "type": "json_wrap",
+        "target": "actions",
+        "as_array": true,
+        "constants": {
+          "type": "key"
+        },
+        "fields": [
+          "key"
+        ],
+        "include_fields": {
+          "observe": "observe"
+        }
+      },
+      "timeout_ms": 60000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "key": {
+            "description": "Key name (enter, delete, tab, escape, space, up, down, left, right, page_up, page_down, move_home, move_end, menu, search, volume_up, volume_down) or an Android keycode integer 0-400.",
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "enter",
+                  "delete",
+                  "tab",
+                  "escape",
+                  "space",
+                  "up",
+                  "down",
+                  "left",
+                  "right",
+                  "page_up",
+                  "page_down",
+                  "move_home",
+                  "move_end",
+                  "menu",
+                  "search",
+                  "volume_up",
+                  "volume_down"
+                ]
+              },
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 400
+              }
+            ]
+          },
+          "observe": {
+            "type": "string",
+            "description": "What to observe after the batch: none, ui (element list with snapshot_id, default), screenshot (720 px JPEG), or both.",
+            "enum": [
+              "none",
+              "ui",
+              "screenshot",
+              "both"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "key"
+        ]
+      }
+    },
+    {
+      "name": "system_navigation",
+      "description": "Press a system navigation control: back, home, recents (app switcher) or notifications (open the shade). Runs through POST /v1/phones/{id}/actions as a one-action batch; the phone must be ready (start_phone). Returns results[] (ok, ms, resolved point) and, unless observe is none, an observation with a fresh snapshot_id and element list. A 502 action_outcome_unknown is never safe to retry blindly: observe first.",
+      "method": "POST",
+      "path": "/v1/phones/{id}/actions",
+      "request_transform": {
+        "type": "json_wrap",
+        "target": "actions",
+        "as_array": true,
+        "fields": [
+          "type"
+        ],
+        "include_fields": {
+          "observe": "observe"
+        }
+      },
+      "timeout_ms": 60000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "type": {
+            "type": "string",
+            "description": "Navigation control.",
+            "enum": [
+              "back",
+              "home",
+              "recents",
+              "notifications"
+            ]
+          },
+          "observe": {
+            "type": "string",
+            "description": "What to observe after the batch: none, ui (element list with snapshot_id, default), screenshot (720 px JPEG), or both.",
+            "enum": [
+              "none",
+              "ui",
+              "screenshot",
+              "both"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "type"
+        ]
+      }
+    },
+    {
+      "name": "open_app",
+      "description": "Launch an installed app by package name (optionally a specific activity). Runs through POST /v1/phones/{id}/actions as a one-action batch; the phone must be ready (start_phone). Returns results[] (ok, ms, resolved point) and, unless observe is none, an observation with a fresh snapshot_id and element list. A 502 action_outcome_unknown is never safe to retry blindly: observe first.",
+      "method": "POST",
+      "path": "/v1/phones/{id}/actions",
+      "request_transform": {
+        "type": "json_wrap",
+        "target": "actions",
+        "as_array": true,
+        "constants": {
+          "type": "open_app"
+        },
+        "fields": [
+          "package",
+          "activity"
+        ],
+        "include_fields": {
+          "observe": "observe"
+        }
+      },
+      "timeout_ms": 60000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "package": {
+            "type": "string",
+            "description": "Android package name, e.g. org.wikipedia.",
+            "maxLength": 255
+          },
+          "activity": {
+            "type": "string",
+            "description": "Optional activity class to launch.",
+            "maxLength": 300
+          },
+          "observe": {
+            "type": "string",
+            "description": "What to observe after the batch: none, ui (element list with snapshot_id, default), screenshot (720 px JPEG), or both.",
+            "enum": [
+              "none",
+              "ui",
+              "screenshot",
+              "both"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "package"
+        ]
+      }
+    },
+    {
+      "name": "open_url",
+      "description": "Open a URL or deep link on the phone, optionally in a specific app package. Runs through POST /v1/phones/{id}/actions as a one-action batch; the phone must be ready (start_phone). Returns results[] (ok, ms, resolved point) and, unless observe is none, an observation with a fresh snapshot_id and element list. A 502 action_outcome_unknown is never safe to retry blindly: observe first.",
+      "method": "POST",
+      "path": "/v1/phones/{id}/actions",
+      "request_transform": {
+        "type": "json_wrap",
+        "target": "actions",
+        "as_array": true,
+        "constants": {
+          "type": "open_url"
+        },
+        "fields": [
+          "url",
+          "package"
+        ],
+        "include_fields": {
+          "observe": "observe"
+        }
+      },
+      "timeout_ms": 60000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "url": {
+            "type": "string",
+            "description": "URL or deep link (3-2000 chars).",
+            "maxLength": 2000
+          },
+          "package": {
+            "type": "string",
+            "description": "Android package name, e.g. org.wikipedia.",
+            "maxLength": 255
+          },
+          "observe": {
+            "type": "string",
+            "description": "What to observe after the batch: none, ui (element list with snapshot_id, default), screenshot (720 px JPEG), or both.",
+            "enum": [
+              "none",
+              "ui",
+              "screenshot",
+              "both"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "url"
+        ]
+      }
+    },
+    {
+      "name": "search_app_library",
+      "description": "Search Phonebox's app library (apps that can be installed by package name with install_app). Omit query to list the library. Paginated with cursor.",
+      "method": "GET",
+      "path": "/v1/apps/library",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Part of a package or app name, e.g. WhatsApp.",
+            "maxLength": 100
+          },
+          "cursor": {
+            "type": "string",
+            "description": "next_cursor from the previous page."
+          }
+        }
+      }
+    },
+    {
+      "name": "list_apps",
+      "description": "List the apps installed on a phone.",
+      "method": "GET",
+      "path": "/v1/phones/{id}/apps",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "install_app",
+      "description": "Install an app on a running phone. Give exactly one source: package (from search_app_library), upload (upl_... id of a ready APK upload, see create_apk_upload), or url (https link to an APK the phone downloads itself). Track progress with list_app_installs.",
+      "method": "POST",
+      "path": "/v1/phones/{id}/apps",
+      "timeout_ms": 120000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "package": {
+            "type": "string",
+            "description": "Package name of an app in the Phonebox app library.",
+            "maxLength": 255
+          },
+          "upload": {
+            "type": "string",
+            "description": "ID of your own APK upload (upl_...) whose status is ready."
+          },
+          "url": {
+            "type": "string",
+            "description": "https link to an APK file.",
+            "maxLength": 2048
+          },
+          "replace": {
+            "type": "boolean",
+            "description": "With upload: uninstall the existing app first (DELETES its data). Needed for a build signed with another key or an older version_code."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "list_app_installs",
+      "description": "List a phone's recent app install attempts and their status.",
+      "method": "GET",
+      "path": "/v1/phones/{id}/apps/installs",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "uninstall_app",
+      "description": "DESTRUCTIVE: uninstall an app (and its data) from a phone.",
+      "method": "DELETE",
+      "path": "/v1/phones/{id}/apps/{package}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "package": {
+            "type": "string",
+            "description": "Android package name, e.g. org.wikipedia.",
+            "maxLength": 255
+          }
+        },
+        "required": [
+          "id",
+          "package"
+        ]
+      }
+    },
+    {
+      "name": "create_apk_upload",
+      "description": "Start uploading your own APK. Returns an upload id (upl_...), a one-off URL and upload_headers: POST the APK bytes to that URL (outside this tool) within an hour, then call complete_apk_upload with the storageId it answers. Limits: 500 MiB per file and per project, 50 new uploads/day; the project needs credits.",
+      "method": "POST",
+      "path": "/v1/apps/uploads",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "list_apk_uploads",
+      "description": "List the project's APK uploads. Paginated with limit/cursor.",
+      "method": "GET",
+      "path": "/v1/apps/uploads",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "Page size 1-100 (default 50).",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "cursor": {
+            "type": "string",
+            "description": "next_cursor from the previous page."
+          }
+        }
+      }
+    },
+    {
+      "name": "get_apk_upload",
+      "description": "Get an APK upload's status (processing, ready, failed). With wait=ready, long-polls until processed.",
+      "method": "GET",
+      "path": "/v1/apps/uploads/{id}",
+      "timeout_ms": 65000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Upload ID (upl_...)."
+          },
+          "wait": {
+            "type": "string",
+            "description": "ready: wait until processed or failed.",
+            "enum": [
+              "ready"
+            ]
+          },
+          "timeout": {
+            "type": "integer",
+            "description": "Max seconds to wait, 1-55 (default 50).",
+            "minimum": 1,
+            "maximum": 55
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "complete_apk_upload",
+      "description": "Finish an APK upload after POSTing its bytes to the upload URL: pass the storageId the upload URL answered with. The upload is then processed; poll get_apk_upload with wait=ready.",
+      "method": "POST",
+      "path": "/v1/apps/uploads/{id}/complete",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Upload ID (upl_...)."
+          },
+          "storage_id": {
+            "type": "string",
+            "description": "The storageId returned by the upload URL.",
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "id",
+          "storage_id"
+        ]
+      }
+    },
+    {
+      "name": "delete_apk_upload",
+      "description": "DESTRUCTIVE: delete an APK upload.",
+      "method": "DELETE",
+      "path": "/v1/apps/uploads/{id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Upload ID (upl_...)."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "list_files",
+      "description": "List files and folders under a path on the phone's shared storage (default /sdcard).",
+      "method": "GET",
+      "path": "/v1/phones/{id}/files",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "path": {
+            "type": "string",
+            "description": "Absolute path under /sdcard (or /storage/emulated/0), with no . or .. segments, e.g. /sdcard/Download/report.pdf.",
+            "maxLength": 1024
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "upload_file",
+      "description": "Upload a file (raw bytes, max 4 MB) to a path on the phone's shared storage, replacing any existing file.",
+      "method": "PUT",
+      "path": "/v1/phones/{id}/files",
+      "query_params": [
+        "path"
+      ],
+      "body_binary_param": "content",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "path": {
+            "type": "string",
+            "description": "Absolute path under /sdcard (or /storage/emulated/0), with no . or .. segments, e.g. /sdcard/Download/report.pdf.",
+            "maxLength": 1024
+          },
+          "content": {
+            "type": "string",
+            "description": "The file bytes: a blobref:// handle / binary file envelope from an upstream tool."
+          }
+        },
+        "required": [
+          "id",
+          "path",
+          "content"
+        ]
+      }
+    },
+    {
+      "name": "download_file",
+      "description": "Download a file from the phone's shared storage as raw bytes.",
+      "method": "GET",
+      "path": "/v1/phones/{id}/files/content",
+      "response_type": "binary",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "path": {
+            "type": "string",
+            "description": "Absolute path under /sdcard (or /storage/emulated/0), with no . or .. segments, e.g. /sdcard/Download/report.pdf.",
+            "maxLength": 1024
+          }
+        },
+        "required": [
+          "id",
+          "path"
+        ]
+      }
+    },
+    {
+      "name": "delete_file",
+      "description": "DESTRUCTIVE: delete a file from the phone's shared storage.",
+      "method": "DELETE",
+      "path": "/v1/phones/{id}/files",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "path": {
+            "type": "string",
+            "description": "Absolute path under /sdcard (or /storage/emulated/0), with no . or .. segments, e.g. /sdcard/Download/report.pdf.",
+            "maxLength": 1024
+          }
+        },
+        "required": [
+          "id",
+          "path"
+        ]
+      }
+    },
+    {
+      "name": "get_device_info",
+      "description": "Get device details for a phone (model, Android version, screen size and similar).",
+      "method": "GET",
+      "path": "/v1/phones/{id}/device",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "get_clipboard",
+      "description": "Read the phone's clipboard text.",
+      "method": "GET",
+      "path": "/v1/phones/{id}/clipboard",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "set_clipboard",
+      "description": "Replace the phone's clipboard text (1-10,000 characters; empty text cannot clear it).",
+      "method": "PUT",
+      "path": "/v1/phones/{id}/clipboard",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "text": {
+            "type": "string",
+            "description": "Clipboard text.",
+            "maxLength": 10000
+          }
+        },
+        "required": [
+          "id",
+          "text"
+        ]
+      }
+    },
+    {
+      "name": "set_location",
+      "description": "Set the phone's GPS location (and by default its timezone to match).",
+      "method": "PUT",
+      "path": "/v1/phones/{id}/location",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "lat": {
+            "type": "number",
+            "description": "Latitude -90..90.",
+            "minimum": -90,
+            "maximum": 90
+          },
+          "lng": {
+            "type": "number",
+            "description": "Longitude -180..180.",
+            "minimum": -180,
+            "maximum": 180
+          },
+          "timezone_from_location": {
+            "type": "boolean",
+            "description": "Also set the timezone for this location (default true)."
+          }
+        },
+        "required": [
+          "id",
+          "lat",
+          "lng"
+        ]
+      }
+    },
+    {
+      "name": "reset_location",
+      "description": "Reset the phone's location to its default.",
+      "method": "DELETE",
+      "path": "/v1/phones/{id}/location",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "set_locale",
+      "description": "Set the phone's system language/locale, e.g. en-US, fr-FR, zh-Hant-TW.",
+      "method": "PUT",
+      "path": "/v1/phones/{id}/locale",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "locale": {
+            "type": "string",
+            "description": "BCP-47 style locale (language[-Script][-REGION])."
+          }
+        },
+        "required": [
+          "id",
+          "locale"
+        ]
+      }
+    },
+    {
+      "name": "set_timezone",
+      "description": "Set the phone's timezone to an IANA zone, e.g. Europe/Berlin.",
+      "method": "PUT",
+      "path": "/v1/phones/{id}/timezone",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "timezone": {
+            "type": "string",
+            "description": "IANA time zone name, spelled exactly."
+          }
+        },
+        "required": [
+          "id",
+          "timezone"
+        ]
+      }
+    },
+    {
+      "name": "reboot_phone",
+      "description": "Reboot the phone's Android OS (at most once per 10 minutes per phone).",
+      "method": "POST",
+      "path": "/v1/phones/{id}/reboot",
+      "timeout_ms": 120000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "reset_phone",
+      "description": "DESTRUCTIVE: wipe the phone to a clean state (installed apps and data, files, signed-in accounts, clipboard). Keeps its id; billed as running time until ready again. Never retried by Phonebox; max once per minute.",
+      "method": "POST",
+      "path": "/v1/phones/{id}/reset",
+      "timeout_ms": 120000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "start_recording",
+      "description": "Start a screen recording on a running phone. Returns a recording id (rid) for stop_recording / download_recording.",
+      "method": "POST",
+      "path": "/v1/phones/{id}/recordings",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "name": {
+            "type": "string",
+            "description": "Optional label, up to 80 characters.",
+            "maxLength": 80
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "list_recordings",
+      "description": "List a phone's screen recordings.",
+      "method": "GET",
+      "path": "/v1/phones/{id}/recordings",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "stop_recording",
+      "description": "Stop an in-progress screen recording.",
+      "method": "POST",
+      "path": "/v1/phones/{id}/recordings/{rid}/stop",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "rid": {
+            "type": "string",
+            "description": "Recording ID from start_recording or list_recordings."
+          }
+        },
+        "required": [
+          "id",
+          "rid"
+        ]
+      }
+    },
+    {
+      "name": "download_recording",
+      "description": "Download a finished screen recording's video bytes.",
+      "method": "GET",
+      "path": "/v1/phones/{id}/recordings/{rid}/video",
+      "response_type": "binary",
+      "timeout_ms": 120000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "rid": {
+            "type": "string",
+            "description": "Recording ID."
+          }
+        },
+        "required": [
+          "id",
+          "rid"
+        ]
+      }
+    },
+    {
+      "name": "delete_recording",
+      "description": "DESTRUCTIVE: delete a screen recording.",
+      "method": "DELETE",
+      "path": "/v1/phones/{id}/recordings/{rid}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "rid": {
+            "type": "string",
+            "description": "Recording ID."
+          }
+        },
+        "required": [
+          "id",
+          "rid"
+        ]
+      }
+    },
+    {
+      "name": "create_live_view_link",
+      "description": "Create a shareable link to watch (and control) the phone live in a browser. Anyone with the link can view it until it expires.",
+      "method": "POST",
+      "path": "/v1/phones/{id}/live",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Phone ID (e.g. ph_7kx2m6q4v3ta), from create_phone or list_phones."
+          },
+          "expires_in": {
+            "type": "integer",
+            "description": "Link lifetime in seconds, 60-86400 (default 3600).",
+            "minimum": 60,
+            "maximum": 86400
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "get_account",
+      "description": "Get the project/account: credit balance (six-decimal USD string), spending limit and usage.",
+      "method": "GET",
+      "path": "/v1/account",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    }
+  ]
+}

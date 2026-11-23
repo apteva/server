@@ -1,0 +1,1256 @@
+{
+  "slug": "bitbar",
+  "name": "BitBar",
+  "description": "SmartBear BitBar real-device testing cloud: upload apps and test packages, start automated test runs on device groups or specific devices, track runs and device sessions, retrieve output files and screenshots, and manage projects and device groups. HTTP Basic auth with the BitBar API key as username.",
+  "logo": "https://www.google.com/s2/favicons?domain=bitbar.com&sz=128",
+  "categories": [
+    "mobile",
+    "devices",
+    "testing",
+    "automation"
+  ],
+  "base_url": "https://cloud.bitbar.com/api",
+  "auth": {
+    "types": [
+      "basic"
+    ],
+    "headers": {
+      "Authorization": "Basic {{basic_auth}}",
+      "Content-Type": "application/json",
+      "Accept": "application/json"
+    },
+    "credential_fields": [
+      {
+        "name": "api_key",
+        "label": "API Key",
+        "description": "BitBar API key: in BitBar open My Account, then the API tile in the My Integrations panel. Sent as the HTTP Basic username with an empty password.",
+        "required": true,
+        "type": "password"
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "get_me",
+      "description": "Get the authenticated BitBar user's data (user and account information). Useful to verify the API key.",
+      "method": "GET",
+      "path": "/me",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "get_account_concurrency",
+      "description": "Get running/waiting device sessions and concurrency limits of an account. Admin users and account owners only.",
+      "method": "GET",
+      "path": "/v2/accounts/{accountId}/concurrency-status",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "accountId": {
+            "type": "integer",
+            "description": "Account ID (from get_me)."
+          }
+        },
+        "required": [
+          "accountId"
+        ]
+      }
+    },
+    {
+      "name": "list_available_frameworks",
+      "description": "List the test frameworks available to you; each framework's id is the frameworkId for start_test_run.",
+      "method": "GET",
+      "path": "/me/available-frameworks",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "description": "Number of records to skip."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Maximum number of records to return (default 20)."
+          },
+          "sort": {
+            "type": "string",
+            "description": "Sort expression: field_a (ascending) or field_d (descending); combine with ':' e.g. 'createTime_d'."
+          },
+          "filter": {
+            "type": "string",
+            "description": "Filter expression field_operand_value, several joined with ';', e.g. 'state_eq_running' or 'name_notlike_logs.txt'."
+          },
+          "search": {
+            "type": "string",
+            "description": "Free-text search."
+          }
+        }
+      }
+    },
+    {
+      "name": "list_devices",
+      "description": "List BitBar cloud devices (id, displayName, osType, softwareVersion, online, locked, creditsPrice). Device IDs feed start_test_run deviceIds and device groups.",
+      "method": "GET",
+      "path": "/devices",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "description": "Number of records to skip."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Maximum number of records to return (default 20)."
+          },
+          "sort": {
+            "type": "string",
+            "description": "Sort expression: field_a (ascending) or field_d (descending); combine with ':' e.g. 'createTime_d'."
+          },
+          "filter": {
+            "type": "string",
+            "description": "Filter expression field_operand_value, several joined with ';', e.g. 'state_eq_running' or 'name_notlike_logs.txt'."
+          },
+          "search": {
+            "type": "string",
+            "description": "Free-text search."
+          }
+        }
+      }
+    },
+    {
+      "name": "get_device",
+      "description": "Get one device by ID.",
+      "method": "GET",
+      "path": "/devices/{id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "Device ID."
+          },
+          "withProperties": {
+            "type": "boolean",
+            "description": "true to include additional device properties."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "get_device_properties",
+      "description": "List a device's properties/labels (camera, device groups, etc.).",
+      "method": "GET",
+      "path": "/devices/{id}/properties",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "Device ID."
+          },
+          "offset": {
+            "type": "integer",
+            "description": "Number of records to skip."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Maximum number of records to return (default 20)."
+          },
+          "sort": {
+            "type": "string",
+            "description": "Sort expression: field_a (ascending) or field_d (descending); combine with ':' e.g. 'createTime_d'."
+          },
+          "filter": {
+            "type": "string",
+            "description": "Filter expression field_operand_value, several joined with ';', e.g. 'state_eq_running' or 'name_notlike_logs.txt'."
+          },
+          "search": {
+            "type": "string",
+            "description": "Free-text search."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "list_device_filters",
+      "description": "List all device filter groups and filters (selectors), e.g. 'android-devices', 'ios-devices', 'trial-devices'. Filter IDs act as selectors for dynamic device groups.",
+      "method": "GET",
+      "path": "/devices/filters",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "description": "Number of records to skip."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Maximum number of records to return (default 20)."
+          },
+          "sort": {
+            "type": "string",
+            "description": "Sort expression: field_a (ascending) or field_d (descending); combine with ':' e.g. 'createTime_d'."
+          },
+          "filter": {
+            "type": "string",
+            "description": "Filter expression field_operand_value, several joined with ';', e.g. 'state_eq_running' or 'name_notlike_logs.txt'."
+          },
+          "search": {
+            "type": "string",
+            "description": "Free-text search."
+          }
+        }
+      }
+    },
+    {
+      "name": "list_device_groups",
+      "description": "List your device groups. A device group id is the deviceGroupId for start_test_run.",
+      "method": "GET",
+      "path": "/me/device-groups",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "description": "Number of records to skip."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Maximum number of records to return (default 20)."
+          },
+          "sort": {
+            "type": "string",
+            "description": "Sort expression: field_a (ascending) or field_d (descending); combine with ':' e.g. 'createTime_d'."
+          },
+          "filter": {
+            "type": "string",
+            "description": "Filter expression field_operand_value, several joined with ';', e.g. 'state_eq_running' or 'name_notlike_logs.txt'."
+          },
+          "search": {
+            "type": "string",
+            "description": "Free-text search."
+          }
+        }
+      }
+    },
+    {
+      "name": "get_device_group",
+      "description": "Get a device group.",
+      "method": "GET",
+      "path": "/me/device-groups/{id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "Device group ID (from list_device_groups)."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "create_device_group",
+      "description": "Create a device group.",
+      "method": "POST",
+      "path": "/me/device-groups",
+      "headers": {
+        "Content-Type": "application/x-www-form-urlencoded"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "displayName": {
+            "type": "string",
+            "description": "Device group name."
+          },
+          "osType": {
+            "type": "string",
+            "description": "OS type of the group, e.g. ANDROID or IOS (default ANDROID)."
+          }
+        },
+        "required": [
+          "displayName"
+        ]
+      }
+    },
+    {
+      "name": "update_device_group",
+      "description": "Rename a device group or change its OS type. All fields optional.",
+      "method": "POST",
+      "path": "/me/device-groups/{id}",
+      "headers": {
+        "Content-Type": "application/x-www-form-urlencoded"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "Device group ID (from list_device_groups)."
+          },
+          "displayName": {
+            "type": "string",
+            "description": "New name."
+          },
+          "osType": {
+            "type": "string",
+            "description": "New OS type, e.g. ANDROID or IOS."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "delete_device_group",
+      "description": "Delete a device group.",
+      "method": "DELETE",
+      "path": "/me/device-groups/{id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "Device group ID (from list_device_groups)."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "list_device_group_devices",
+      "description": "List the devices in a device group (STATIC, DYNAMIC or HYBRID membership).",
+      "method": "GET",
+      "path": "/me/device-groups/{id}/devices",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "Device group ID (from list_device_groups)."
+          },
+          "offset": {
+            "type": "integer",
+            "description": "Number of records to skip."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Maximum number of records to return (default 20)."
+          },
+          "sort": {
+            "type": "string",
+            "description": "Sort expression: field_a (ascending) or field_d (descending); combine with ':' e.g. 'createTime_d'."
+          },
+          "filter": {
+            "type": "string",
+            "description": "Filter expression field_operand_value, several joined with ';', e.g. 'state_eq_running' or 'name_notlike_logs.txt'."
+          },
+          "search": {
+            "type": "string",
+            "description": "Free-text search."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "add_device_to_group",
+      "description": "Statically add a device to a device group.",
+      "method": "POST",
+      "path": "/me/device-groups/{id}/devices",
+      "headers": {
+        "Content-Type": "application/x-www-form-urlencoded"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "Device group ID (from list_device_groups)."
+          },
+          "deviceId": {
+            "type": "integer",
+            "description": "Device ID to add (from list_devices)."
+          }
+        },
+        "required": [
+          "id",
+          "deviceId"
+        ]
+      }
+    },
+    {
+      "name": "remove_device_from_group",
+      "description": "Remove a statically added device from a device group.",
+      "method": "DELETE",
+      "path": "/me/device-groups/{id}/devices/{deviceId}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "Device group ID (from list_device_groups)."
+          },
+          "deviceId": {
+            "type": "integer",
+            "description": "Device ID to remove."
+          }
+        },
+        "required": [
+          "id",
+          "deviceId"
+        ]
+      }
+    },
+    {
+      "name": "remove_selector_from_group",
+      "description": "Remove a selector (device filter) from a device group.",
+      "method": "DELETE",
+      "path": "/me/device-groups/{id}/selectors/{selectorId}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "Device group ID (from list_device_groups)."
+          },
+          "selectorId": {
+            "type": "integer",
+            "description": "Selector (device filter) ID."
+          }
+        },
+        "required": [
+          "id",
+          "selectorId"
+        ]
+      }
+    },
+    {
+      "name": "list_files",
+      "description": "List files you uploaded (apps, test packages, data files).",
+      "method": "GET",
+      "path": "/me/files",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "description": "Number of records to skip."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Maximum number of records to return (default 20)."
+          },
+          "sort": {
+            "type": "string",
+            "description": "Sort expression: field_a (ascending) or field_d (descending); combine with ':' e.g. 'createTime_d'."
+          },
+          "filter": {
+            "type": "string",
+            "description": "Filter expression field_operand_value, several joined with ';', e.g. 'state_eq_running' or 'name_notlike_logs.txt'."
+          },
+          "search": {
+            "type": "string",
+            "description": "Free-text search."
+          }
+        }
+      }
+    },
+    {
+      "name": "get_file",
+      "description": "Get an uploaded file's metadata.",
+      "method": "GET",
+      "path": "/me/files/{id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "File ID."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "upload_file",
+      "description": "Upload an app (.apk/.ipa), test package or data file. Returns the file id to reference in start_test_run files.",
+      "method": "POST",
+      "path": "/me/files",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "File content (base64 string, data URL, or file/blob reference)."
+          },
+          "filename": {
+            "type": "string",
+            "description": "File name including extension (e.g. 'app-debug.apk'); used as the multipart filename and shown in BitBar."
+          }
+        },
+        "required": [
+          "file"
+        ]
+      },
+      "multipart_form": {
+        "file_fields": {
+          "file": "file"
+        }
+      },
+      "timeout_ms": 300000
+    },
+    {
+      "name": "update_file_content",
+      "description": "Replace the content of an uploaded file.",
+      "method": "POST",
+      "path": "/me/files/{id}/file",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "File ID."
+          },
+          "file": {
+            "type": "string",
+            "description": "File content (base64 string, data URL, or file/blob reference)."
+          },
+          "filename": {
+            "type": "string",
+            "description": "File name including extension (e.g. 'app-debug.apk'); used as the multipart filename and shown in BitBar."
+          }
+        },
+        "required": [
+          "id",
+          "file"
+        ]
+      },
+      "multipart_form": {
+        "file_fields": {
+          "file": "file"
+        }
+      },
+      "timeout_ms": 300000
+    },
+    {
+      "name": "rename_file",
+      "description": "Rename an uploaded file.",
+      "method": "POST",
+      "path": "/me/files/{id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "File ID."
+          },
+          "name": {
+            "type": "string",
+            "description": "New file name."
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ]
+      },
+      "query_params": [
+        "name"
+      ],
+      "body_none": true
+    },
+    {
+      "name": "delete_file",
+      "description": "Delete an uploaded file.",
+      "method": "DELETE",
+      "path": "/me/files/{id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "File ID."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "list_projects",
+      "description": "List your projects.",
+      "method": "GET",
+      "path": "/me/projects",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "description": "Number of records to skip."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Maximum number of records to return (default 20)."
+          },
+          "sort": {
+            "type": "string",
+            "description": "Sort expression: field_a (ascending) or field_d (descending); combine with ':' e.g. 'createTime_d'."
+          },
+          "filter": {
+            "type": "string",
+            "description": "Filter expression field_operand_value, several joined with ';', e.g. 'state_eq_running' or 'name_notlike_logs.txt'."
+          },
+          "search": {
+            "type": "string",
+            "description": "Free-text search."
+          }
+        }
+      }
+    },
+    {
+      "name": "get_project",
+      "description": "Get a project.",
+      "method": "GET",
+      "path": "/me/projects/{projectId}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "integer",
+            "description": "Project ID (from list_projects or create_project)."
+          }
+        },
+        "required": [
+          "projectId"
+        ]
+      }
+    },
+    {
+      "name": "create_project",
+      "description": "Create a project. The name is generated automatically when omitted.",
+      "method": "POST",
+      "path": "/me/projects",
+      "headers": {
+        "Content-Type": "application/x-www-form-urlencoded"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Project name."
+          }
+        }
+      }
+    },
+    {
+      "name": "update_project",
+      "description": "Update a project's name, description or archiving settings. All fields optional.",
+      "method": "POST",
+      "path": "/me/projects/{projectId}",
+      "headers": {
+        "Content-Type": "application/x-www-form-urlencoded"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "integer",
+            "description": "Project ID (from list_projects or create_project)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Project name."
+          },
+          "description": {
+            "type": "string",
+            "description": "Project description."
+          },
+          "archivingStrategy": {
+            "type": "string",
+            "description": "Archiving strategy for old test runs."
+          },
+          "archivingItemCount": {
+            "type": "integer",
+            "description": "Archiving item count used by the archiving strategy."
+          }
+        },
+        "required": [
+          "projectId"
+        ]
+      }
+    },
+    {
+      "name": "delete_project",
+      "description": "Delete a project and its test runs.",
+      "method": "DELETE",
+      "path": "/me/projects/{projectId}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "integer",
+            "description": "Project ID (from list_projects or create_project)."
+          }
+        },
+        "required": [
+          "projectId"
+        ]
+      }
+    },
+    {
+      "name": "start_test_run",
+      "description": "Start an automated test run on real devices (uses device minutes/concurrency). Required: osType, frameworkId, files (as the framework needs) and deviceGroupId or deviceIds. Returns the run (id, projectId, state); poll get_test_run.",
+      "method": "POST",
+      "path": "/me/runs",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "osType": {
+            "type": "string",
+            "description": "OS type of the devices: ANDROID, IOS, DESKTOP, and so on."
+          },
+          "frameworkId": {
+            "type": "integer",
+            "description": "Framework ID (from list_available_frameworks)."
+          },
+          "files": {
+            "type": "array",
+            "description": "Files for the run: app, test package, data files.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "integer",
+                  "description": "File ID (from upload_file)."
+                },
+                "action": {
+                  "type": "string",
+                  "description": "Optional action for the file.",
+                  "enum": [
+                    "COPY_TO_DEVICE",
+                    "INSTALL",
+                    "RUN_TEST"
+                  ]
+                }
+              },
+              "required": [
+                "id"
+              ]
+            }
+          },
+          "deviceGroupId": {
+            "type": "integer",
+            "description": "Device group to run on (from list_device_groups)."
+          },
+          "deviceIds": {
+            "type": "array",
+            "description": "Specific device IDs; takes priority over deviceGroupId.",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "projectId": {
+            "type": "integer",
+            "description": "Project to create the run in; a new project is created when omitted."
+          },
+          "projectName": {
+            "type": "string",
+            "description": "Name for the new project when projectId is omitted."
+          },
+          "testRunName": {
+            "type": "string",
+            "description": "Name of the test run."
+          },
+          "testRunId": {
+            "type": "integer",
+            "description": "Attach new device sessions to this existing test run."
+          },
+          "testRunParameters": {
+            "type": "array",
+            "description": "Additional parameters passed to the run.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "scheduler": {
+            "type": "string",
+            "description": "PARALLEL (all sessions at once), SERIAL (one at a time), SINGLE (first available device only), ALL_INSTANCES (admins).",
+            "enum": [
+              "PARALLEL",
+              "SERIAL",
+              "SINGLE",
+              "ALL_INSTANCES"
+            ]
+          },
+          "timeout": {
+            "type": "integer",
+            "description": "Timeout after which partial results can be expected (see get_run_config for the maximum)."
+          },
+          "maxAutoRetriesCount": {
+            "type": "integer",
+            "description": "How many times to rerun on failure."
+          },
+          "deviceLanguageCode": {
+            "type": "string",
+            "description": "Device language code (default US)."
+          },
+          "hookURL": {
+            "type": "string",
+            "description": "Public URL POSTed when the run finishes."
+          },
+          "videoRecordingEnabled": {
+            "type": "boolean",
+            "description": "Record video (default true)."
+          },
+          "screenshotDir": {
+            "type": "string",
+            "description": "Screenshot directory on device (default /sdcard/test-screenshots)."
+          },
+          "instrumentationRunner": {
+            "type": "string",
+            "description": "Android Instrumentation runner class (default android.test.InstrumentationTestRunner)."
+          },
+          "limitationType": {
+            "type": "string",
+            "description": "Android Instrumentation: limit tests by PACKAGE or CLASS.",
+            "enum": [
+              "PACKAGE",
+              "CLASS"
+            ]
+          },
+          "limitationValue": {
+            "type": "string",
+            "description": "Android Instrumentation: package or class name for limitationType."
+          },
+          "withAnnotation": {
+            "type": "string",
+            "description": "Android Instrumentation: only tests with these annotations."
+          },
+          "withoutAnnotation": {
+            "type": "string",
+            "description": "Android Instrumentation: skip tests with these annotations."
+          },
+          "launchApp": {
+            "type": "boolean",
+            "description": "UI Automator: whether to launch the app."
+          },
+          "uiAutomatorTestClasses": {
+            "type": "string",
+            "description": "UI Automator test classes."
+          },
+          "applicationUsername": {
+            "type": "string",
+            "description": "AppCrawler only: login username for the app."
+          },
+          "applicationPassword": {
+            "type": "string",
+            "description": "AppCrawler only: login password for the app."
+          }
+        },
+        "required": [
+          "osType",
+          "frameworkId"
+        ]
+      }
+    },
+    {
+      "name": "get_run_config",
+      "description": "Get test run configuration limits such as maxTestTimeout {unit, value}.",
+      "method": "GET",
+      "path": "/v2/runs/config",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "list_test_runs",
+      "description": "List the test runs of a project.",
+      "method": "GET",
+      "path": "/me/projects/{projectId}/runs",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "integer",
+            "description": "Project ID (from list_projects or create_project)."
+          },
+          "offset": {
+            "type": "integer",
+            "description": "Number of records to skip."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Maximum number of records to return (default 20)."
+          },
+          "sort": {
+            "type": "string",
+            "description": "Sort expression: field_a (ascending) or field_d (descending); combine with ':' e.g. 'createTime_d'."
+          },
+          "filter": {
+            "type": "string",
+            "description": "Filter expression field_operand_value, several joined with ';', e.g. 'state_eq_running' or 'name_notlike_logs.txt'."
+          },
+          "search": {
+            "type": "string",
+            "description": "Free-text search."
+          }
+        },
+        "required": [
+          "projectId"
+        ]
+      }
+    },
+    {
+      "name": "get_test_run",
+      "description": "Get a test run and its current state.",
+      "method": "GET",
+      "path": "/me/projects/{projectId}/runs/{runId}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "integer",
+            "description": "Project ID (from list_projects or create_project)."
+          },
+          "runId": {
+            "type": "integer",
+            "description": "Test run ID (from start_test_run or list_test_runs)."
+          }
+        },
+        "required": [
+          "projectId",
+          "runId"
+        ]
+      }
+    },
+    {
+      "name": "update_test_run",
+      "description": "Rename a test run.",
+      "method": "POST",
+      "path": "/me/projects/{projectId}/runs/{runId}",
+      "headers": {
+        "Content-Type": "application/x-www-form-urlencoded"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "integer",
+            "description": "Project ID (from list_projects or create_project)."
+          },
+          "runId": {
+            "type": "integer",
+            "description": "Test run ID (from start_test_run or list_test_runs)."
+          },
+          "displayName": {
+            "type": "string",
+            "description": "New display name."
+          }
+        },
+        "required": [
+          "projectId",
+          "runId",
+          "displayName"
+        ]
+      }
+    },
+    {
+      "name": "abort_test_run",
+      "description": "Abort a running test run; tests are interrupted and partial results kept.",
+      "method": "POST",
+      "path": "/me/projects/{projectId}/runs/{runId}/abort",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "integer",
+            "description": "Project ID (from list_projects or create_project)."
+          },
+          "runId": {
+            "type": "integer",
+            "description": "Test run ID (from start_test_run or list_test_runs)."
+          }
+        },
+        "required": [
+          "projectId",
+          "runId"
+        ]
+      },
+      "body_none": true
+    },
+    {
+      "name": "retry_test_run",
+      "description": "Retry a test run: interrupts running tests, removes current results and starts again (device sessions get new IDs). Uses device minutes.",
+      "method": "POST",
+      "path": "/me/projects/{projectId}/runs/{runId}/retry",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "integer",
+            "description": "Project ID (from list_projects or create_project)."
+          },
+          "runId": {
+            "type": "integer",
+            "description": "Test run ID (from start_test_run or list_test_runs)."
+          }
+        },
+        "required": [
+          "projectId",
+          "runId"
+        ]
+      },
+      "body_none": true
+    },
+    {
+      "name": "delete_test_run",
+      "description": "Delete a test run and its results.",
+      "method": "DELETE",
+      "path": "/me/projects/{projectId}/runs/{runId}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "integer",
+            "description": "Project ID (from list_projects or create_project)."
+          },
+          "runId": {
+            "type": "integer",
+            "description": "Test run ID (from start_test_run or list_test_runs)."
+          }
+        },
+        "required": [
+          "projectId",
+          "runId"
+        ]
+      }
+    },
+    {
+      "name": "list_device_sessions",
+      "description": "List the device sessions (one per device) of a test run with their state and results.",
+      "method": "GET",
+      "path": "/me/projects/{projectId}/runs/{runId}/device-sessions",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "integer",
+            "description": "Project ID (from list_projects or create_project)."
+          },
+          "runId": {
+            "type": "integer",
+            "description": "Test run ID (from start_test_run or list_test_runs)."
+          },
+          "offset": {
+            "type": "integer",
+            "description": "Number of records to skip."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Maximum number of records to return (default 20)."
+          },
+          "sort": {
+            "type": "string",
+            "description": "Sort expression: field_a (ascending) or field_d (descending); combine with ':' e.g. 'createTime_d'."
+          },
+          "filter": {
+            "type": "string",
+            "description": "Filter expression field_operand_value, several joined with ';', e.g. 'state_eq_running' or 'name_notlike_logs.txt'."
+          },
+          "search": {
+            "type": "string",
+            "description": "Free-text search."
+          }
+        },
+        "required": [
+          "projectId",
+          "runId"
+        ]
+      }
+    },
+    {
+      "name": "get_device_session",
+      "description": "Get one device session of a test run.",
+      "method": "GET",
+      "path": "/me/projects/{projectId}/runs/{runId}/device-sessions/{deviceSessionId}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "integer",
+            "description": "Project ID (from list_projects or create_project)."
+          },
+          "runId": {
+            "type": "integer",
+            "description": "Test run ID (from start_test_run or list_test_runs)."
+          },
+          "deviceSessionId": {
+            "type": "integer",
+            "description": "Device session ID (from list_device_sessions)."
+          }
+        },
+        "required": [
+          "projectId",
+          "runId",
+          "deviceSessionId"
+        ]
+      }
+    },
+    {
+      "name": "retry_device_session",
+      "description": "Retry one device session: current results are removed and the session restarts with a new ID.",
+      "method": "POST",
+      "path": "/me/projects/{projectId}/runs/{runId}/device-sessions/{deviceSessionId}/retry",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "integer",
+            "description": "Project ID (from list_projects or create_project)."
+          },
+          "runId": {
+            "type": "integer",
+            "description": "Test run ID (from start_test_run or list_test_runs)."
+          },
+          "deviceSessionId": {
+            "type": "integer",
+            "description": "Device session ID (from list_device_sessions)."
+          }
+        },
+        "required": [
+          "projectId",
+          "runId",
+          "deviceSessionId"
+        ]
+      },
+      "body_none": true
+    },
+    {
+      "name": "list_device_session_files",
+      "description": "List a device session's output files (logs, videos, screenshots, reports) with directUrl download links.",
+      "method": "GET",
+      "path": "/me/projects/{projectId}/runs/{runId}/device-sessions/{deviceSessionId}/output-file-set/files",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "integer",
+            "description": "Project ID (from list_projects or create_project)."
+          },
+          "runId": {
+            "type": "integer",
+            "description": "Test run ID (from start_test_run or list_test_runs)."
+          },
+          "deviceSessionId": {
+            "type": "integer",
+            "description": "Device session ID (from list_device_sessions)."
+          },
+          "offset": {
+            "type": "integer",
+            "description": "Number of records to skip."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Maximum number of records to return (default 20)."
+          },
+          "sort": {
+            "type": "string",
+            "description": "Sort expression: field_a (ascending) or field_d (descending); combine with ':' e.g. 'createTime_d'."
+          },
+          "filter": {
+            "type": "string",
+            "description": "Filter expression field_operand_value, several joined with ';', e.g. 'state_eq_running' or 'name_notlike_logs.txt'."
+          },
+          "search": {
+            "type": "string",
+            "description": "Free-text search."
+          }
+        },
+        "required": [
+          "projectId",
+          "runId",
+          "deviceSessionId"
+        ]
+      }
+    },
+    {
+      "name": "list_device_session_screenshots",
+      "description": "List the screenshots taken in a device session.",
+      "method": "GET",
+      "path": "/me/projects/{projectId}/runs/{runId}/device-sessions/{deviceSessionId}/screenshots",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "integer",
+            "description": "Project ID (from list_projects or create_project)."
+          },
+          "runId": {
+            "type": "integer",
+            "description": "Test run ID (from start_test_run or list_test_runs)."
+          },
+          "deviceSessionId": {
+            "type": "integer",
+            "description": "Device session ID (from list_device_sessions)."
+          },
+          "offset": {
+            "type": "integer",
+            "description": "Number of records to skip."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Maximum number of records to return (default 20)."
+          },
+          "sort": {
+            "type": "string",
+            "description": "Sort expression: field_a (ascending) or field_d (descending); combine with ':' e.g. 'createTime_d'."
+          },
+          "filter": {
+            "type": "string",
+            "description": "Filter expression field_operand_value, several joined with ';', e.g. 'state_eq_running' or 'name_notlike_logs.txt'."
+          },
+          "search": {
+            "type": "string",
+            "description": "Free-text search."
+          }
+        },
+        "required": [
+          "projectId",
+          "runId",
+          "deviceSessionId"
+        ]
+      }
+    }
+  ]
+}

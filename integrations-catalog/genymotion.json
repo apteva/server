@@ -1,0 +1,697 @@
+{
+  "slug": "genymotion",
+  "name": "Genymotion SaaS",
+  "description": "Genymotion SaaS (Genymotion Cloud) runs virtual Android devices in the cloud. This API lists device recipes, hardware profiles and OS images, starts/stops/saves disposable instances, returns instance connection endpoints (ADB/WebRTC websocket URLs, access tokens) and usage reports. Instances are billed per minute while running. Device input, shell and app install go over ADB (connect with `gmsaas instances adbconnect <uuid>`), not this REST API. Authenticates with an API token in the x-api-token header.",
+  "logo": "https://www.google.com/s2/favicons?domain=genymotion.com&sz=128",
+  "categories": [
+    "mobile",
+    "devices",
+    "testing",
+    "emulators",
+    "android"
+  ],
+  "base_url": "https://api.geny.io/cloud",
+  "auth": {
+    "types": [
+      "api_key"
+    ],
+    "headers": {
+      "x-api-token": "{{api_key}}"
+    },
+    "credential_fields": [
+      {
+        "name": "api_key",
+        "label": "API Token",
+        "type": "password",
+        "required": true,
+        "description": "Genymotion SaaS API token. Create it in the Genymotion SaaS portal (https://cloud.geny.io) under API > Create; the value is shown only once."
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "list_recipes",
+      "description": "List device recipes (official Genymotion devices plus your own/shared ones). A recipe = hardware profile + OS image; its uuid is what start_instance needs. Returns {count, results[{uuid, name, hardware_profile, os_image{os_version{os_version, sdk_version}}, is_official, status, ...}]}.",
+      "method": "GET",
+      "path": "/v3/recipes/",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "Recipe source filter (default all): 'official' = Genymotion-provided; 'shared' = created by you or shared with you; 'all' = both.",
+            "enum": [
+              "all",
+              "official",
+              "shared"
+            ]
+          },
+          "search": {
+            "type": "string",
+            "description": "Search on name or uuid, e.g. 'Pixel' or 'Android 14'."
+          },
+          "page": {
+            "type": "integer",
+            "description": "Page number to fetch."
+          },
+          "page_size": {
+            "type": "integer",
+            "description": "Items per page (default 30)."
+          }
+        }
+      }
+    },
+    {
+      "name": "create_recipe",
+      "description": "Create a custom recipe from a hardware profile and an OS image.",
+      "method": "POST",
+      "path": "/v1/recipes",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Recipe name."
+          },
+          "hardware_profile_uuid": {
+            "type": "string",
+            "description": "Hardware profile UUID (from list_hardware_profiles)."
+          },
+          "os_image_uuid": {
+            "type": "string",
+            "description": "OS image UUID (from list_os_images)."
+          },
+          "parent_recipe_uuid": {
+            "type": "string",
+            "description": "Optional parent recipe UUID."
+          },
+          "description": {
+            "type": "string",
+            "description": "Recipe description."
+          }
+        },
+        "required": [
+          "name",
+          "hardware_profile_uuid",
+          "os_image_uuid"
+        ]
+      }
+    },
+    {
+      "name": "update_recipe",
+      "description": "Update a custom recipe's name, description, hardware profile or OS image.",
+      "method": "PUT",
+      "path": "/v2/recipes/{uuid}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "uuid": {
+            "type": "string",
+            "description": "Recipe UUID (from list_recipes `results[].uuid`)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Recipe name."
+          },
+          "description": {
+            "type": "string",
+            "description": "Recipe description."
+          },
+          "hardware_profile_uuid": {
+            "type": "string",
+            "description": "Hardware profile UUID (from list_hardware_profiles)."
+          },
+          "os_image_uuid": {
+            "type": "string",
+            "description": "OS image UUID (from list_os_images)."
+          }
+        },
+        "required": [
+          "uuid"
+        ]
+      }
+    },
+    {
+      "name": "delete_recipe",
+      "description": "Delete a custom recipe. Destructive. (The API's optional body flags to also delete the hardware profile / OS image are not sent; delete those separately with delete_hardware_profile / delete_os_image.)",
+      "method": "DELETE",
+      "path": "/v1/recipes/{uuid}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "uuid": {
+            "type": "string",
+            "description": "Recipe UUID (from list_recipes `results[].uuid`)."
+          }
+        },
+        "required": [
+          "uuid"
+        ]
+      }
+    },
+    {
+      "name": "start_instance",
+      "description": "Start a new disposable virtual Android device from a recipe. BILLED per minute of runtime until stopped or a timeout fires. Returns the instance (state CREATING); poll get_instance until state is ONLINE. All changes inside a disposable instance are lost when it stops (use save_instance first to keep them).",
+      "method": "POST",
+      "path": "/v1/recipes/{uuid}/start-disposable",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "uuid": {
+            "type": "string",
+            "description": "Recipe UUID (from list_recipes `results[].uuid`)."
+          },
+          "instance_name": {
+            "type": "string",
+            "description": "Instance name, unique per user."
+          },
+          "rename_on_conflict": {
+            "type": "boolean",
+            "description": "If the name already exists, let the platform append a unique suffix instead of failing (default false)."
+          },
+          "timeouts": {
+            "type": "object",
+            "description": "Auto-stop timeouts. Omit a field to use the organization default; 0 disables it.",
+            "properties": {
+              "global": {
+                "type": "integer",
+                "description": "Stop the instance after this duration no matter what, counted from first ONLINE. 0-28800. The API spec does not state the unit (28800 = 8 h if seconds).",
+                "minimum": 0,
+                "maximum": 28800
+              },
+              "inactivity": {
+                "type": "integer",
+                "description": "Stop the instance after this duration with no web-player connection. 0-28800. The API spec does not state the unit (28800 = 8 h if seconds).",
+                "minimum": 0,
+                "maximum": 28800
+              }
+            }
+          }
+        },
+        "required": [
+          "uuid",
+          "instance_name"
+        ]
+      }
+    },
+    {
+      "name": "list_instances",
+      "description": "List your currently available instances (paginated). Returns {count, next, previous, results[{uuid, name, state, recipe_uuid, adb_url, webrtc_url, file_upload_url, ...}]}. Instance states: CREATING, OFFLINE, STARTING, BOOTING, ONLINE, SAVING, SAVED, STOPPING, DELETING, RECYCLED, ERROR, REVOKED, EXPIRED.",
+      "method": "GET",
+      "path": "/v2/instances",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "description": "Filter by instance state, e.g. ONLINE."
+          },
+          "ordering": {
+            "type": "string",
+            "description": "Sort field with optional +/- prefix: name, created_at, updated_at, owner, state (e.g. '-created_at')."
+          },
+          "organization_uuid": {
+            "type": "string",
+            "description": "Organization UUID filter (organization managers only)."
+          },
+          "page": {
+            "type": "integer",
+            "description": "Page to query."
+          },
+          "page_size": {
+            "type": "integer",
+            "description": "Items per page."
+          }
+        }
+      }
+    },
+    {
+      "name": "get_instance",
+      "description": "Get one instance by UUID: state, hardware profile, OS image, timeouts, and connection endpoints (adb_url = ADB websocket URL, webrtc_url = display stream websocket, file_upload_url, streamer_fqdn). Plain `adb connect` is done with the gmsaas CLI (`gmsaas instances adbconnect <uuid>`), which tunnels to adb_url; this REST API has no tap/shell/screenshot endpoints.",
+      "method": "GET",
+      "path": "/v1/instances/{uuid}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "uuid": {
+            "type": "string",
+            "description": "Instance UUID (from start_instance or list_instances `results[].uuid`)."
+          }
+        },
+        "required": [
+          "uuid"
+        ]
+      }
+    },
+    {
+      "name": "stop_instance",
+      "description": "Stop a disposable instance; it is destroyed right after stopping and unsaved changes are lost. Returns the instance in STOPPING state (or continues SAVING/DELETING if already there). Stops billing.",
+      "method": "POST",
+      "path": "/v1/instances/{uuid}/stop-disposable",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "uuid": {
+            "type": "string",
+            "description": "Instance UUID (from start_instance or list_instances `results[].uuid`)."
+          }
+        },
+        "required": [
+          "uuid"
+        ]
+      }
+    },
+    {
+      "name": "save_instance",
+      "description": "Persist a running instance's disk state into a recipe/OS image so it can be reused later. SAVE updates your custom recipe in place (owner only); SAVE_AS (default) creates a new recipe and OS image. Saved images may incur storage charges.",
+      "method": "POST",
+      "path": "/v1/instances/{uuid}/save",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "uuid": {
+            "type": "string",
+            "description": "Instance UUID (from start_instance or list_instances `results[].uuid`)."
+          },
+          "action": {
+            "type": "string",
+            "description": "SAVE (update in place) or SAVE_AS (new recipe, default).",
+            "enum": [
+              "SAVE",
+              "SAVE_AS"
+            ]
+          },
+          "new_recipe_name": {
+            "type": "string",
+            "description": "Name of the new recipe (SAVE_AS)."
+          },
+          "new_os_image_name": {
+            "type": "string",
+            "description": "Name of the new OS image (SAVE_AS, or SAVE when the current image is official)."
+          }
+        },
+        "required": [
+          "uuid"
+        ]
+      }
+    },
+    {
+      "name": "get_instance_access_token",
+      "description": "Get a short-lived access token for connecting to an instance's streams (web player / WebRTC / ADB websocket). Returns {access_token}.",
+      "method": "POST",
+      "path": "/v1/instances/access-token",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "instance_uuid": {
+            "type": "string",
+            "description": "Instance UUID; required for arm64 instances."
+          }
+        }
+      }
+    },
+    {
+      "name": "list_hardware_profiles",
+      "description": "List hardware profiles (official and your own). Returns {count, results[{uuid, name, form_factor, cpu_count, ram_size, display_settings, ...}]}.",
+      "method": "GET",
+      "path": "/v1/hardware-profiles/",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "Source filter (default all).",
+            "enum": [
+              "all",
+              "official",
+              "owner"
+            ]
+          },
+          "search": {
+            "type": "string",
+            "description": "Search on name."
+          },
+          "page": {
+            "type": "integer",
+            "description": "Page number to fetch."
+          },
+          "page_size": {
+            "type": "integer",
+            "description": "Items per page (default 30)."
+          }
+        }
+      }
+    },
+    {
+      "name": "get_hardware_profile",
+      "description": "Get a hardware profile by UUID.",
+      "method": "GET",
+      "path": "/v1/hardware-profiles/{uuid}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "uuid": {
+            "type": "string",
+            "description": "Hardware profile UUID (from list_hardware_profiles)."
+          }
+        },
+        "required": [
+          "uuid"
+        ]
+      }
+    },
+    {
+      "name": "create_hardware_profile",
+      "description": "Create a custom hardware profile (screen, CPU, RAM, form factor) to combine with an OS image in create_recipe.",
+      "method": "POST",
+      "path": "/v1/hardware-profiles/",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Hardware profile name."
+          },
+          "form_factor": {
+            "type": "string",
+            "description": "Form factor.",
+            "enum": [
+              "PHONE",
+              "TABLET",
+              "AUTOMOTIVE"
+            ]
+          },
+          "cpu_count": {
+            "type": "integer",
+            "enum": [
+              1,
+              2,
+              4,
+              8
+            ],
+            "description": "vCPU count."
+          },
+          "ram_size": {
+            "type": "integer",
+            "enum": [
+              1024,
+              2048,
+              3072,
+              4096,
+              6144,
+              8192
+            ],
+            "description": "RAM size in MB."
+          },
+          "display_settings": {
+            "type": "object",
+            "description": "Display configuration.",
+            "properties": {
+              "displays": {
+                "type": "array",
+                "description": "Displays (usually one).",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "width": {
+                      "type": "integer",
+                      "description": "Width in px (240-7680).",
+                      "minimum": 240,
+                      "maximum": 7680
+                    },
+                    "height": {
+                      "type": "integer",
+                      "description": "Height in px (240-7680).",
+                      "minimum": 240,
+                      "maximum": 7680
+                    },
+                    "density": {
+                      "type": "integer",
+                      "description": "Density in dpi (80-820).",
+                      "minimum": 80,
+                      "maximum": 820
+                    },
+                    "physical_size": {
+                      "type": "number",
+                      "minimum": 1,
+                      "maximum": 300,
+                      "description": "Diagonal size in inches (1-300)."
+                    }
+                  }
+                }
+              },
+              "hw_navigation_keys": {
+                "type": "boolean",
+                "description": "Device has hardware navigation keys (default false)."
+              }
+            }
+          },
+          "release_date": {
+            "type": "string",
+            "description": "Release date label."
+          },
+          "parent_hardware_profile_uuid": {
+            "type": "string",
+            "description": "Optional parent hardware profile UUID."
+          }
+        },
+        "required": [
+          "name",
+          "display_settings"
+        ]
+      }
+    },
+    {
+      "name": "update_hardware_profile",
+      "description": "Update a custom hardware profile.",
+      "method": "PUT",
+      "path": "/v1/hardware-profiles/{uuid}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "uuid": {
+            "type": "string",
+            "description": "Hardware profile UUID (from list_hardware_profiles)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Hardware profile name."
+          },
+          "form_factor": {
+            "type": "string",
+            "description": "Form factor.",
+            "enum": [
+              "PHONE",
+              "TABLET",
+              "AUTOMOTIVE"
+            ]
+          },
+          "cpu_count": {
+            "type": "integer",
+            "enum": [
+              1,
+              2,
+              4,
+              8
+            ],
+            "description": "vCPU count."
+          },
+          "ram_size": {
+            "type": "integer",
+            "enum": [
+              1024,
+              2048,
+              3072,
+              4096,
+              6144,
+              8192
+            ],
+            "description": "RAM size in MB."
+          },
+          "display_settings": {
+            "type": "object",
+            "description": "Display configuration.",
+            "properties": {
+              "displays": {
+                "type": "array",
+                "description": "Displays (usually one).",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "width": {
+                      "type": "integer",
+                      "description": "Width in px (240-7680).",
+                      "minimum": 240,
+                      "maximum": 7680
+                    },
+                    "height": {
+                      "type": "integer",
+                      "description": "Height in px (240-7680).",
+                      "minimum": 240,
+                      "maximum": 7680
+                    },
+                    "density": {
+                      "type": "integer",
+                      "description": "Density in dpi (80-820).",
+                      "minimum": 80,
+                      "maximum": 820
+                    },
+                    "physical_size": {
+                      "type": "number",
+                      "minimum": 1,
+                      "maximum": 300,
+                      "description": "Diagonal size in inches (1-300)."
+                    }
+                  }
+                }
+              },
+              "hw_navigation_keys": {
+                "type": "boolean",
+                "description": "Device has hardware navigation keys (default false)."
+              }
+            }
+          },
+          "release_date": {
+            "type": "string",
+            "description": "Release date label."
+          }
+        },
+        "required": [
+          "uuid"
+        ]
+      }
+    },
+    {
+      "name": "delete_hardware_profile",
+      "description": "Delete a custom hardware profile. Destructive.",
+      "method": "DELETE",
+      "path": "/v1/hardware-profiles/{uuid}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "uuid": {
+            "type": "string",
+            "description": "Hardware profile UUID (from list_hardware_profiles)."
+          }
+        },
+        "required": [
+          "uuid"
+        ]
+      }
+    },
+    {
+      "name": "list_os_images",
+      "description": "List Android OS images (official and your own). Returns {count, results[{uuid, name, os_version{os_version, sdk_version}, arch, status, is_official, is_beta, ...}]}.",
+      "method": "GET",
+      "path": "/v1/os-images/",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "Source filter (default all).",
+            "enum": [
+              "all",
+              "official",
+              "owner"
+            ]
+          },
+          "search": {
+            "type": "string",
+            "description": "Search on name."
+          },
+          "page": {
+            "type": "integer",
+            "description": "Page number to fetch."
+          },
+          "page_size": {
+            "type": "integer",
+            "description": "Items per page (default 30)."
+          }
+        }
+      }
+    },
+    {
+      "name": "get_os_image",
+      "description": "Get an OS image by UUID.",
+      "method": "GET",
+      "path": "/v1/os-images/{uuid}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "uuid": {
+            "type": "string",
+            "description": "OS image UUID (from list_os_images)."
+          }
+        },
+        "required": [
+          "uuid"
+        ]
+      }
+    },
+    {
+      "name": "duplicate_os_image",
+      "description": "Duplicate an OS image under a new name (creates a custom image you own).",
+      "method": "POST",
+      "path": "/v1/os-images/{uuid}/duplicate/",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "uuid": {
+            "type": "string",
+            "description": "OS image UUID (from list_os_images)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Name of the new OS image."
+          }
+        },
+        "required": [
+          "uuid",
+          "name"
+        ]
+      }
+    },
+    {
+      "name": "delete_os_image",
+      "description": "Delete a custom OS image. Destructive.",
+      "method": "DELETE",
+      "path": "/v1/os-images/{uuid}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "uuid": {
+            "type": "string",
+            "description": "OS image UUID (from list_os_images)."
+          }
+        },
+        "required": [
+          "uuid"
+        ]
+      }
+    },
+    {
+      "name": "get_usage_report",
+      "description": "Organization usage report per user for a period (organization managers only): {count, results[{user_uuid, email, instance_count, duration_seconds}]}.",
+      "method": "GET",
+      "path": "/v1/reporting/usage",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "from_date": {
+            "type": "string",
+            "description": "Start of the period (ISO 8601 date-time)."
+          },
+          "to_date": {
+            "type": "string",
+            "description": "End of the period (ISO 8601 date-time)."
+          }
+        },
+        "required": [
+          "from_date",
+          "to_date"
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,233 @@
+{
+  "slug": "testgrid",
+  "name": "TestGrid",
+  "description": "TestGrid real-device and browser test cloud. List devices and their status, reboot devices, run ADB commands (including pulling files), trigger codeless/Appium/XCTest/Selenium CI build runs, and manage runtime configuration values. Each TestGrid account has its own tenant host (<subdomain>.testgrid.io).",
+  "logo": "https://www.google.com/s2/favicons?domain=testgrid.io&sz=128",
+  "categories": [
+    "mobile",
+    "devices",
+    "testing",
+    "automation"
+  ],
+  "base_url": "https://{{credential.subdomain}}.testgrid.io",
+  "auth": {
+    "types": [
+      "api_key"
+    ],
+    "body_params": {
+      "user_token": "{{user_token}}"
+    },
+    "credential_fields": [
+      {
+        "name": "user_token",
+        "label": "User Token",
+        "description": "User token from TestGrid Admin Panel > My Account (Profile), shown at the bottom of the profile screen.",
+        "type": "password"
+      },
+      {
+        "name": "subdomain",
+        "label": "TestGrid Subdomain",
+        "description": "Your tenant subdomain: the part before .testgrid.io in your TestGrid URL (e.g. \"public\" for public.testgrid.io).",
+        "type": "text",
+        "exposure": "public"
+      }
+    ]
+  },
+  "health_check": {
+    "tool": "list_devices",
+    "input": {}
+  },
+  "tools": [
+    {
+      "name": "list_devices",
+      "description": "List all Android and iOS devices available to the user, with platform/version, connectivity, reservation and execution status, s_device code (used as s_device by run_ci_build) and Appium settings (automation_name, appium_url). Response: { success, devices: { ios: [...], android: [...] } }.",
+      "method": "POST",
+      "path": "/api/get-user-devices",
+      "multipart_form": {
+        "field_names": []
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "restart_device",
+      "description": "Reboot a device in the TestGrid device cloud. The device is unavailable while it restarts.",
+      "method": "POST",
+      "path": "/devicecloud/api/restartDevice",
+      "multipart_form": {
+        "field_names": [
+          "device_id"
+        ]
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "string",
+            "description": "TestGrid device_id from list_devices (e.g. \"34\")."
+          }
+        },
+        "required": [
+          "device_id"
+        ]
+      }
+    },
+    {
+      "name": "execute_adb_command",
+      "description": "Run a native ADB command on an Android device and return its output. The command omits the leading \"adb\": e.g. \"shell getprop ro.product.model\", \"shell rm -r /sdcard/...\" (destructive), or \"pull /sdcard/file.tar.gz TGFileName=file.tar.gz\" which returns a download URL in file_url. Response: { success, message, output, file_url }.",
+      "method": "POST",
+      "path": "/api/execute-shell-adb-native/{device_id}",
+      "multipart_form": {
+        "field_names": [
+          "command"
+        ]
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "type": "integer",
+            "description": "TestGrid device_id from list_devices."
+          },
+          "command": {
+            "type": "string",
+            "description": "ADB command without the leading \"adb\", e.g. \"shell am start -n com.android.chrome/com.google.android.apps.chrome.Main\"."
+          }
+        },
+        "required": [
+          "device_id",
+          "command"
+        ]
+      }
+    },
+    {
+      "name": "run_ci_build",
+      "description": "Trigger a codeless/automation build run (CI API) for a test-case version on a device or browser. Get application_token, version_token and version_module_id from Codeless > Versions > \"i\" (info) button in the TestGrid UI. Provide bundle_identifier or app_build_id for mobile runs, test_website_url for web runs. Consumes plan execution capacity.",
+      "method": "POST",
+      "path": "/ci/app_build_run",
+      "multipart_form": {
+        "field_names": [
+          "application_token",
+          "version_token",
+          "version_module_id",
+          "s_device",
+          "process_type",
+          "bundle_identifier",
+          "app_build_id",
+          "test_website_url",
+          "selected_testcase_id",
+          "tags"
+        ]
+      },
+      "timeout_ms": 120000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "application_token": {
+            "type": "string",
+            "description": "Application token from the version info panel."
+          },
+          "version_token": {
+            "type": "string",
+            "description": "Version token from the version info panel."
+          },
+          "version_module_id": {
+            "type": "string",
+            "description": "Version module id from the version info panel."
+          },
+          "s_device": {
+            "type": "string",
+            "description": "Device code (s_device from list_devices) to run on."
+          },
+          "process_type": {
+            "type": "string",
+            "enum": [
+              "oaa",
+              "oia",
+              "oix",
+              "ow"
+            ],
+            "description": "Run type: oaa = Appium Android, oia = Appium iOS, oix = XCTest iOS, ow = Selenium web."
+          },
+          "bundle_identifier": {
+            "type": "string",
+            "description": "Bundle id / package of an app already on the device (mobile runs)."
+          },
+          "app_build_id": {
+            "type": "string",
+            "description": "Id of an app build already uploaded to TestGrid (mobile runs)."
+          },
+          "test_website_url": {
+            "type": "string",
+            "description": "Website URL to test (process_type ow)."
+          },
+          "selected_testcase_id": {
+            "type": "string",
+            "description": "Optional: restrict the run to specific test case id(s)."
+          },
+          "tags": {
+            "type": "string",
+            "description": "Optional: run only test cases with this tag."
+          }
+        },
+        "required": [
+          "application_token",
+          "version_token",
+          "version_module_id",
+          "s_device",
+          "process_type"
+        ]
+      }
+    },
+    {
+      "name": "save_config",
+      "description": "Save or update a user-specific configuration key/value (runtime variable usable in Codeless tests via get_config).",
+      "method": "POST",
+      "path": "/api/save-config",
+      "headers": {
+        "Content-Type": "application/x-www-form-urlencoded"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Configuration key, e.g. environment."
+          },
+          "value": {
+            "type": "string",
+            "description": "Value to store."
+          }
+        },
+        "required": [
+          "key",
+          "value"
+        ]
+      }
+    },
+    {
+      "name": "get_config",
+      "description": "Read a user-specific configuration value previously stored with save_config. Response: { success, key, value }.",
+      "method": "POST",
+      "path": "/api/get-config",
+      "headers": {
+        "Content-Type": "application/x-www-form-urlencoded"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Configuration key to read."
+          }
+        },
+        "required": [
+          "key"
+        ]
+      }
+    }
+  ]
+}

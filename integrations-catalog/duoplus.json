@@ -1,0 +1,1234 @@
+{
+  "slug": "duoplus",
+  "name": "DuoPlus",
+  "description": "DuoPlus cloud phones (cloud Android devices for multi-account work): list, power on/off, restart, buy and renew phones, run ADB shell commands, toggle ADB, reset devices, install/launch/uninstall apps, and drive the screen (UI tree + screenshot, tap, swipe, type, keys, open app) through the DuoPlus AI automation gateway. Authenticates with the DuoPlus API key (DuoPlus-API-Key header on the platform OpenAPI, Bearer on the gateway). Platform OpenAPI is limited to 1 QPS per endpoint; response code 200 means success.",
+  "logo": "https://www.google.com/s2/favicons?domain=duoplus.net&sz=128",
+  "categories": [
+    "mobile",
+    "devices",
+    "automation",
+    "cloud-phone"
+  ],
+  "base_url": "https://openapi.duoplus.net",
+  "auth": {
+    "types": [
+      "api_key"
+    ],
+    "headers": {
+      "DuoPlus-API-Key": "{{api_key}}",
+      "Lang": "en",
+      "Content-Type": "application/json"
+    },
+    "credential_fields": [
+      {
+        "name": "api_key",
+        "label": "API Key",
+        "type": "password",
+        "required": true,
+        "description": "DuoPlus API key from the console: Automation -> API (https://my.duoplus.net/api). The same key is used as the Bearer token for the automation gateway."
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "list_phones",
+      "description": "List cloud phones (POST /api/v1/cloudPhone/list), max 100 per page. Returns data.list[] with id, name, status (0 not configured, 1 powered on, 2 powered off, 3 expired, 4 renewal overdue, 10 powering on, 11 configuring, 12 configuration failed), adb_status, adb (address), adb_password, os, ip, region, http_status, created_at, expired_at; plus page, pagesize, total, total_page. The ip and region values are needed by the gateway_* automation tools.",
+      "method": "POST",
+      "path": "/api/v1/cloudPhone/list",
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          200
+        ],
+        "message_path": "message"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "image_id": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Filter by cloud phone IDs."
+          },
+          "name": {
+            "type": "string",
+            "description": "Filter by name (names may not be unique)."
+          },
+          "group_id": {
+            "type": "string",
+            "description": "Filter by group ID."
+          },
+          "remark": {
+            "type": "string",
+            "description": "Filter by remark."
+          },
+          "ips": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Filter by IPs."
+          },
+          "link_status": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "description": "Filter by status codes (0,1,2,3,4,10,11,12; see description)."
+          },
+          "proxy_id": {
+            "type": "string",
+            "description": "Filter by proxy ID."
+          },
+          "share_status": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "description": "0 not configured, 1 shared, 2 not shared."
+          },
+          "start_phone_type": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "description": "Startup mode: 1 prioritize subscription startup, 2 subscription startup, 3 temporary startup."
+          },
+          "adb_status": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "description": "ADB: 0 disabled, 1 enabled."
+          },
+          "renewal_status": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "description": "Auto-renewal: 0 no, 1 yes."
+          },
+          "sort_by": {
+            "type": "string",
+            "enum": [
+              "name",
+              "created_at",
+              "expired_at",
+              "os"
+            ],
+            "description": "Sort field."
+          },
+          "order": {
+            "type": "string",
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "description": "Sort order."
+          },
+          "user_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Connected member IDs."
+          },
+          "tag_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tag IDs."
+          },
+          "region_id": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "OS/region IDs from the cloud phone resource list."
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Page number (default 1)."
+          },
+          "pagesize": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Items per page (default 10, max 100)."
+          }
+        }
+      }
+    },
+    {
+      "name": "get_phone_status",
+      "description": "Get the status of cloud phones (POST /api/v1/cloudPhone/status).",
+      "method": "POST",
+      "path": "/api/v1/cloudPhone/status",
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          200
+        ],
+        "message_path": "message"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "image_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Cloud phone IDs."
+          }
+        },
+        "required": [
+          "image_ids"
+        ]
+      }
+    },
+    {
+      "name": "get_phone_details",
+      "description": "Get details of one cloud phone (POST /api/v1/cloudPhone/info). Note: the docs' parameter table names this field image_ids (string) while the official request example uses image_id; this tool follows the request example.",
+      "method": "POST",
+      "path": "/api/v1/cloudPhone/info",
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          200
+        ],
+        "message_path": "message"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "image_id": {
+            "type": "string",
+            "description": "Cloud phone ID (the `id` field from list_phones)."
+          }
+        },
+        "required": [
+          "image_id"
+        ]
+      }
+    },
+    {
+      "name": "power_on_phones",
+      "description": "Batch power on up to 100 cloud phones (POST /api/v1/cloudPhone/powerOn). Asynchronous; poll get_phone_status. BILLABLE: with temporary (pay-as-you-go) computing power, billing starts at power-on and continues until power_off_phones is called.",
+      "method": "POST",
+      "path": "/api/v1/cloudPhone/powerOn",
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          200
+        ],
+        "message_path": "message"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "image_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Cloud phone IDs (max 100)."
+          }
+        },
+        "required": [
+          "image_ids"
+        ]
+      }
+    },
+    {
+      "name": "power_off_phones",
+      "description": "Batch power off up to 20 cloud phones (POST /api/v1/cloudPhone/powerOff). Stops temporary-startup billing.",
+      "method": "POST",
+      "path": "/api/v1/cloudPhone/powerOff",
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          200
+        ],
+        "message_path": "message"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "image_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Cloud phone IDs (max 20)."
+          }
+        },
+        "required": [
+          "image_ids"
+        ]
+      }
+    },
+    {
+      "name": "restart_phones",
+      "description": "Batch restart up to 20 cloud phones (POST /api/v1/cloudPhone/restart). Asynchronous; poll get_phone_status.",
+      "method": "POST",
+      "path": "/api/v1/cloudPhone/restart",
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          200
+        ],
+        "message_path": "message"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "image_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Cloud phone IDs (max 20)."
+          }
+        },
+        "required": [
+          "image_ids"
+        ]
+      }
+    },
+    {
+      "name": "execute_adb_command",
+      "description": "Run a shell command on one or more cloud phones (POST /api/v1/cloudPhone/command), up to 20 phones. Do not include the 'adb shell' prefix. Only commands finishing within ~10 seconds are supported; append '> /dev/null 2>&1 &' to background longer ones. Can drive input, e.g. 'input tap 500 800', 'input swipe 500 1500 500 500', 'input text hello', 'input keyevent 4', 'screencap -p /sdcard/s.png', or 'DuoPlusDumpUI /sdcard/uidump.xml' (UI dump). Provide image_ids or image_id.",
+      "method": "POST",
+      "path": "/api/v1/cloudPhone/command",
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          200
+        ],
+        "message_path": "message"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "image_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Cloud phone IDs (max 20); required if image_id is absent."
+          },
+          "image_id": {
+            "type": "string",
+            "description": "Single cloud phone ID; required if image_ids is absent."
+          },
+          "command": {
+            "type": "string",
+            "description": "Command to run, without 'adb shell'."
+          }
+        },
+        "required": [
+          "command"
+        ]
+      },
+      "timeout_ms": 30000
+    },
+    {
+      "name": "enable_adb",
+      "description": "Batch enable ADB on cloud phones (POST /api/v1/cloudPhone/openAdb). The ADB address and password then appear in list_phones (adb, adb_password).",
+      "method": "POST",
+      "path": "/api/v1/cloudPhone/openAdb",
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          200
+        ],
+        "message_path": "message"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "image_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Cloud phone IDs."
+          }
+        },
+        "required": [
+          "image_ids"
+        ]
+      }
+    },
+    {
+      "name": "disable_adb",
+      "description": "Batch disable ADB on cloud phones (POST /api/v1/cloudPhone/closeAdb).",
+      "method": "POST",
+      "path": "/api/v1/cloudPhone/closeAdb",
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          200
+        ],
+        "message_path": "message"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "image_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Cloud phone IDs."
+          }
+        },
+        "required": [
+          "image_ids"
+        ]
+      }
+    },
+    {
+      "name": "reset_and_regenerate_device",
+      "description": "DESTRUCTIVE: reset a cloud phone and regenerate its device fingerprint (POST /api/v1/cloudPhone/newPhone); by default reinstalls the system, wiping apps and data. The phone must be powered on. Optionally change proxy, model, GPS, locale, SIM, resolution and network mode.",
+      "method": "POST",
+      "path": "/api/v1/cloudPhone/newPhone",
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          200
+        ],
+        "message_path": "message"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "image_id": {
+            "type": "string",
+            "description": "Cloud phone ID (the `id` field from list_phones)."
+          },
+          "proxy_id": {
+            "type": "string",
+            "description": "Proxy ID to switch to."
+          },
+          "dns": {
+            "type": "integer",
+            "enum": [
+              1,
+              2
+            ],
+            "description": "DNS: 1 enabled (default), 2 disabled."
+          },
+          "model": {
+            "type": "string",
+            "description": "Phone model from list_phone_models."
+          },
+          "gps": {
+            "type": "object",
+            "description": "GPS: {type: 1 proxy-IP based (default) | 2 custom, longitude, latitude} (strings).",
+            "properties": {
+              "type": {
+                "type": "integer",
+                "enum": [
+                  1,
+                  2
+                ]
+              },
+              "longitude": {
+                "type": "string"
+              },
+              "latitude": {
+                "type": "string"
+              }
+            }
+          },
+          "locale": {
+            "type": "object",
+            "description": "Timezone/language: {type: 1 proxy-IP based | 2 custom, timezone, language}.",
+            "properties": {
+              "type": {
+                "type": "integer",
+                "enum": [
+                  1,
+                  2
+                ]
+              },
+              "timezone": {
+                "type": "string"
+              },
+              "language": {
+                "type": "string"
+              }
+            }
+          },
+          "sim": {
+            "type": "object",
+            "description": "SIM: {type: 1 proxy-IP based | 2 custom region | 3 disabled | 4 custom number | 5 cloud number, country (ISO alpha-2, for type 2), phone_number (starting with +, for type 4/5)}.",
+            "properties": {
+              "type": {
+                "type": "integer",
+                "enum": [
+                  1,
+                  2,
+                  3,
+                  4,
+                  5
+                ]
+              },
+              "country": {
+                "type": "string"
+              },
+              "phone_number": {
+                "type": "string"
+              }
+            }
+          },
+          "data_type": {
+            "type": "integer",
+            "enum": [
+              1,
+              2,
+              3
+            ],
+            "description": "1 reinstall system (default); 2 or 3 clear app data (as documented)."
+          },
+          "dpi_name": {
+            "type": "string",
+            "description": "Resolution, e.g. '720x1280(320dpi)' (see docs appendix)."
+          },
+          "network_mode": {
+            "type": "integer",
+            "enum": [
+              1,
+              2
+            ],
+            "description": "1 Wi-Fi (default), 2 mobile network (not on Android 10/11/12 Region B)."
+          },
+          "keep_gp": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ],
+            "description": "0 clear Google Play (default), 1 keep."
+          }
+        },
+        "required": [
+          "image_id"
+        ]
+      }
+    },
+    {
+      "name": "delete_configuration",
+      "description": "DESTRUCTIVE and irreversible: delete cloud phone configuration, permanently erasing all hardware/software info and settings and returning the phones to an unconfigured state (POST /api/v1/cloudPhone/deleteConfiguration). Phones must be powered off.",
+      "method": "POST",
+      "path": "/api/v1/cloudPhone/deleteConfiguration",
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          200
+        ],
+        "message_path": "message"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "image_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Cloud phone IDs (must be powered off)."
+          }
+        },
+        "required": [
+          "image_ids"
+        ]
+      }
+    },
+    {
+      "name": "buy_phones",
+      "description": "PAID: purchase new cloud phones charged to the team balance (POST /api/v1/cloudPhone/purchase).",
+      "method": "POST",
+      "path": "/api/v1/cloudPhone/purchase",
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          200
+        ],
+        "message_path": "message"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "quantity": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Number of phones to buy."
+          },
+          "duration": {
+            "type": "string",
+            "enum": [
+              "7",
+              "30",
+              "90",
+              "180",
+              "360"
+            ],
+            "description": "Subscription days (default 30)."
+          },
+          "os": {
+            "type": "string",
+            "enum": [
+              "10",
+              "12A",
+              "11",
+              "15",
+              "12B",
+              "15pro"
+            ],
+            "description": "Android version: 10, 11, 12A (Android 12 Region A), 12B (Region B), 15, 15pro."
+          },
+          "coupon_code": {
+            "type": "string",
+            "description": "Coupon code."
+          },
+          "renewal_status": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ],
+            "description": "Auto-renewal: 0 no, 1 yes (default 1)."
+          }
+        },
+        "required": [
+          "quantity"
+        ]
+      }
+    },
+    {
+      "name": "renew_phones",
+      "description": "PAID: renew cloud phone subscriptions, charged to the team balance (POST /api/v1/cloudPhone/renewal).",
+      "method": "POST",
+      "path": "/api/v1/cloudPhone/renewal",
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          200
+        ],
+        "message_path": "message"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "image_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Cloud phone IDs."
+          },
+          "duration": {
+            "type": "string",
+            "enum": [
+              "7",
+              "30",
+              "90",
+              "180",
+              "360"
+            ],
+            "description": "Renewal days."
+          },
+          "coupon_code": {
+            "type": "string",
+            "description": "Coupon code."
+          }
+        },
+        "required": [
+          "image_ids",
+          "duration"
+        ]
+      }
+    },
+    {
+      "name": "list_phone_models",
+      "description": "List phone models available for an Android version (POST /api/v1/mobile/modelList); use with reset_and_regenerate_device.model.",
+      "method": "POST",
+      "path": "/api/v1/mobile/modelList",
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          200
+        ],
+        "message_path": "message"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "os": {
+            "type": "integer",
+            "enum": [
+              1,
+              2,
+              3,
+              4,
+              5,
+              10
+            ],
+            "description": "1 Android 10, 2 Android 12 (Region A), 3 Android 11, 4 Android 15, 5 Android 12 (Region B), 10 Android 15 (Pro)."
+          }
+        },
+        "required": [
+          "os"
+        ]
+      }
+    },
+    {
+      "name": "list_platform_apps",
+      "description": "List installable DuoPlus platform apps (POST /api/v1/app/list), max 100 per page. Returns app IDs and version IDs for install_app.",
+      "method": "POST",
+      "path": "/api/v1/app/list",
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          200
+        ],
+        "message_path": "message"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Page number (default 1)."
+          },
+          "pagesize": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Items per page (default 10, max 100)."
+          }
+        }
+      }
+    },
+    {
+      "name": "list_team_apps",
+      "description": "List installable apps uploaded by your team (POST /api/v1/app/teamList), max 100 per page. Returns app IDs and version IDs for install_app.",
+      "method": "POST",
+      "path": "/api/v1/app/teamList",
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          200
+        ],
+        "message_path": "message"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Page number (default 1)."
+          },
+          "pagesize": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Items per page (default 10, max 100)."
+          }
+        }
+      }
+    },
+    {
+      "name": "list_installed_apps",
+      "description": "List apps installed on a cloud phone (POST /api/v1/app/installedList).",
+      "method": "POST",
+      "path": "/api/v1/app/installedList",
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          200
+        ],
+        "message_path": "message"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "image_id": {
+            "type": "string",
+            "description": "Cloud phone ID (the `id` field from list_phones)."
+          }
+        },
+        "required": [
+          "image_id"
+        ]
+      }
+    },
+    {
+      "name": "install_app",
+      "description": "Batch install an app on up to 20 cloud phones (POST /api/v1/app/install).",
+      "method": "POST",
+      "path": "/api/v1/app/install",
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          200
+        ],
+        "message_path": "message"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "image_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Cloud phone IDs (max 20)."
+          },
+          "app_id": {
+            "type": "string",
+            "description": "App ID from list_platform_apps or list_team_apps."
+          },
+          "app_version_id": {
+            "type": "string",
+            "description": "Version ID; if empty the first-ranked version is used."
+          }
+        },
+        "required": [
+          "image_ids",
+          "app_id"
+        ]
+      }
+    },
+    {
+      "name": "uninstall_app",
+      "description": "Batch uninstall an app from up to 20 cloud phones (POST /api/v1/app/uninstall). Removes the app and its data.",
+      "method": "POST",
+      "path": "/api/v1/app/uninstall",
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          200
+        ],
+        "message_path": "message"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "image_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Cloud phone IDs (max 20)."
+          },
+          "pkg": {
+            "type": "string",
+            "description": "Android package name, e.g. com.zhiliaoapp.musically."
+          }
+        },
+        "required": [
+          "image_ids",
+          "pkg"
+        ]
+      }
+    },
+    {
+      "name": "start_app",
+      "description": "Batch launch an app on up to 20 cloud phones (POST /api/v1/app/start).",
+      "method": "POST",
+      "path": "/api/v1/app/start",
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          200
+        ],
+        "message_path": "message"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "image_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Cloud phone IDs (max 20)."
+          },
+          "pkg": {
+            "type": "string",
+            "description": "Android package name."
+          }
+        },
+        "required": [
+          "image_ids",
+          "pkg"
+        ]
+      }
+    },
+    {
+      "name": "stop_app",
+      "description": "Batch close an app on up to 20 cloud phones (POST /api/v1/app/stop).",
+      "method": "POST",
+      "path": "/api/v1/app/stop",
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          200
+        ],
+        "message_path": "message"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "image_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Cloud phone IDs (max 20)."
+          },
+          "pkg": {
+            "type": "string",
+            "description": "Android package name."
+          }
+        },
+        "required": [
+          "image_ids",
+          "pkg"
+        ]
+      }
+    },
+    {
+      "name": "list_cloud_drive_files",
+      "description": "List files in the team cloud drive (POST /api/v1/cloudDisk/list), max 100 per page.",
+      "method": "POST",
+      "path": "/api/v1/cloudDisk/list",
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          200
+        ],
+        "message_path": "message"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "keyword": {
+            "type": "string",
+            "description": "Keyword search."
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Page number (default 1)."
+          },
+          "pagesize": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Items per page (default 10, max 100)."
+          }
+        }
+      }
+    },
+    {
+      "name": "get_balance",
+      "description": "Get the team balance (POST /api/v1/team/balance).",
+      "method": "POST",
+      "path": "/api/v1/team/balance",
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          200
+        ],
+        "message_path": "message"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "gateway_check",
+      "description": "Automation gateway health/readiness check (POST https://agent-gateway.duoplus.net/agent-command). operation 'health' checks the gateway backend; 'ready' checks the on-device executor (ready when executor == 'ready' or ready == true; on 503/NOT_READY poll again). Requires the phone to be running (status 1) with HTTP enabled (http_status 1) per list_phones. If the gateway returns 502/504 or times out, the documented alternate host is https://ws-agent-gateway.duoplus.net.",
+      "method": "POST",
+      "path": "/agent-command",
+      "base_url": "https://agent-gateway.duoplus.net",
+      "headers": {
+        "Authorization": "Bearer {{api_key}}"
+      },
+      "omit_auth_headers": [
+        "DuoPlus-API-Key",
+        "Lang"
+      ],
+      "header_params": {
+        "region": "Region",
+        "cloud_ip": "CloudIP"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "region": {
+            "type": "string",
+            "description": "Target phone's `region` value from list_phones (sent as the Region header)."
+          },
+          "cloud_ip": {
+            "type": "string",
+            "description": "Target phone's private `ip` value from list_phones (sent as the CloudIP header)."
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "health",
+              "ready"
+            ],
+            "description": "'health' or 'ready'."
+          }
+        },
+        "required": [
+          "region",
+          "cloud_ip",
+          "operation"
+        ]
+      }
+    },
+    {
+      "name": "gateway_submit",
+      "description": "Run a UI automation action on a running cloud phone through the DuoPlus automation gateway (POST /agent-command, operation 'submit'). Synchronous, up to ~300 s. Two shapes:\n1) Read screen + UI tree: action='get_ui_state', payload={task_type:'ai', task_id:<same as task_id>, action:'get_ui_state', lang:'en'}. Response result_json (a JSON string) holds the UI element tree and `screenshot` (base64 image).\n2) Perform an action: action='execute', payload={task_type:'ai', task_id:<same as task_id>, action:'execute', action_name:<NAME>, params:{...}}. action_name values: CLICK_ELEMENT / LONG_ELEMENT (selectors resource_id, content_desc, text, class_name, element_order; duration ms for long), CLICK_COORDINATE / LONG_COORDINATE / DOUBLE_TAP_COORDINATE (x,y relative 0-1000), INPUT_CONTENT {content, clear_first}, KEYBOARD_OPERATION {key: enter|delete|tab|escape|space}, SLIDE_PAGE {direction up|down|left|right, optional start_x,start_y,end_x,end_y}, OPEN_APP {package_name}, GO_TO_HOME {}, PAGE_BACK {}, WAIT_TIME {wait_time ms}, WAIT_FOR_SELECTOR {selector, timeout s}, GET_SINGLE_ELEMENT_TEXT {selector}, SHELL_COMMAND {command, need_screenshot} (stdout in result_json.result_text). Any params may include wait_before/wait_after (ms).\nSuccess requires state == 'SUCCEEDED' and parsed result_json.success == true; re-read the UI to verify. Requires the phone to be running (status 1) with HTTP enabled (http_status 1) per list_phones. If the gateway returns 502/504 or times out, the documented alternate host is https://ws-agent-gateway.duoplus.net.",
+      "method": "POST",
+      "path": "/agent-command",
+      "base_url": "https://agent-gateway.duoplus.net",
+      "headers": {
+        "Authorization": "Bearer {{api_key}}"
+      },
+      "omit_auth_headers": [
+        "DuoPlus-API-Key",
+        "Lang"
+      ],
+      "header_params": {
+        "region": "Region",
+        "cloud_ip": "CloudIP"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "region": {
+            "type": "string",
+            "description": "Target phone's `region` value from list_phones (sent as the Region header)."
+          },
+          "cloud_ip": {
+            "type": "string",
+            "description": "Target phone's private `ip` value from list_phones (sent as the CloudIP header)."
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "submit"
+            ],
+            "description": "Always 'submit'."
+          },
+          "command_id": {
+            "type": "string",
+            "description": "Fresh unique ID for this command, e.g. 'click-1730000000000-a1b2c3d4'. Use it with gateway_query."
+          },
+          "task_id": {
+            "type": "string",
+            "description": "Fresh unique task ID; must equal payload.task_id."
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "get_ui_state",
+              "execute"
+            ],
+            "description": "'get_ui_state' to read the screen, 'execute' to perform payload.action_name."
+          },
+          "payload": {
+            "type": "object",
+            "description": "Action payload as described above.",
+            "properties": {
+              "task_type": {
+                "type": "string",
+                "enum": [
+                  "ai"
+                ]
+              },
+              "task_id": {
+                "type": "string"
+              },
+              "action": {
+                "type": "string"
+              },
+              "action_name": {
+                "type": "string"
+              },
+              "lang": {
+                "type": "string"
+              },
+              "params": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "task_type",
+              "task_id",
+              "action"
+            ]
+          },
+          "deadline_at": {
+            "type": "integer",
+            "description": "Optional Unix timestamp in milliseconds after which the command should not run."
+          }
+        },
+        "required": [
+          "region",
+          "cloud_ip",
+          "operation",
+          "command_id",
+          "task_id",
+          "action",
+          "payload"
+        ]
+      },
+      "timeout_ms": 310000
+    },
+    {
+      "name": "gateway_query",
+      "description": "Query a retained automation gateway command result by command_id (POST /agent-command, operation 'query'). Use after a timeout before retrying anything non-idempotent. Requires the phone to be running (status 1) with HTTP enabled (http_status 1) per list_phones. If the gateway returns 502/504 or times out, the documented alternate host is https://ws-agent-gateway.duoplus.net.",
+      "method": "POST",
+      "path": "/agent-command",
+      "base_url": "https://agent-gateway.duoplus.net",
+      "headers": {
+        "Authorization": "Bearer {{api_key}}"
+      },
+      "omit_auth_headers": [
+        "DuoPlus-API-Key",
+        "Lang"
+      ],
+      "header_params": {
+        "region": "Region",
+        "cloud_ip": "CloudIP"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "region": {
+            "type": "string",
+            "description": "Target phone's `region` value from list_phones (sent as the Region header)."
+          },
+          "cloud_ip": {
+            "type": "string",
+            "description": "Target phone's private `ip` value from list_phones (sent as the CloudIP header)."
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "query"
+            ],
+            "description": "Always 'query'."
+          },
+          "command_id": {
+            "type": "string",
+            "description": "command_id used in gateway_submit."
+          }
+        },
+        "required": [
+          "region",
+          "cloud_ip",
+          "operation",
+          "command_id"
+        ]
+      }
+    },
+    {
+      "name": "gateway_stop",
+      "description": "Stop a long-running or stuck automation gateway task (POST /agent-command, operation 'stop'). Not for tasks that completed normally. Requires the phone to be running (status 1) with HTTP enabled (http_status 1) per list_phones. If the gateway returns 502/504 or times out, the documented alternate host is https://ws-agent-gateway.duoplus.net.",
+      "method": "POST",
+      "path": "/agent-command",
+      "base_url": "https://agent-gateway.duoplus.net",
+      "headers": {
+        "Authorization": "Bearer {{api_key}}"
+      },
+      "omit_auth_headers": [
+        "DuoPlus-API-Key",
+        "Lang"
+      ],
+      "header_params": {
+        "region": "Region",
+        "cloud_ip": "CloudIP"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "region": {
+            "type": "string",
+            "description": "Target phone's `region` value from list_phones (sent as the Region header)."
+          },
+          "cloud_ip": {
+            "type": "string",
+            "description": "Target phone's private `ip` value from list_phones (sent as the CloudIP header)."
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "stop"
+            ],
+            "description": "Always 'stop'."
+          },
+          "command_id": {
+            "type": "string",
+            "description": "Fresh unique ID for this stop command."
+          },
+          "task_id": {
+            "type": "string",
+            "description": "task_id of the task to stop."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Reason, e.g. 'operation timeout'."
+          }
+        },
+        "required": [
+          "region",
+          "cloud_ip",
+          "operation",
+          "command_id",
+          "task_id"
+        ]
+      }
+    }
+  ]
+}
