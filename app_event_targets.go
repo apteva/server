@@ -49,6 +49,16 @@ func (s *Server) handleCallbackEventSubscriptions(w http.ResponseWriter, r *http
 		http.Error(w, err.Error(), 401)
 		return
 	}
+	// History has its own permission: past events are a different grant
+	// from future ones.
+	if len(parts) == 1 && parts[0] == "history" {
+		if r.Method != http.MethodGet {
+			http.Error(w, "GET only", http.StatusMethodNotAllowed)
+			return
+		}
+		s.handleCallbackEventHistory(w, r, installID)
+		return
+	}
 	if !installHasPermission(s, installID, sdk.PermEventsSubscribe) {
 		http.Error(w, "missing permission platform.events.subscribe", 403)
 		return
