@@ -1,0 +1,210 @@
+{
+  "slug": "apteva-mail",
+  "name": "Apteva Mail",
+  "description": "Send, read and reply to email from your agents on an Apteva mail domain (for example acme.apteva.dev). Uses your Apteva Mail API key; each recipient counts against your plan's email allowance.",
+  "logo": "https://www.google.com/s2/favicons?domain=apteva.ai&sz=128",
+  "categories": [
+    "email",
+    "communication",
+    "apteva"
+  ],
+  "base_url": "{{credential.base_url}}",
+  "auth": {
+    "types": [
+      "api_key"
+    ],
+    "headers": {
+      "X-API-Key": "{{api_key}}",
+      "Content-Type": "application/json",
+      "Accept": "application/json"
+    },
+    "credential_fields": [
+      {
+        "name": "api_key",
+        "label": "Apteva Mail API key",
+        "description": "Your Apteva Mail API key.",
+        "required": true,
+        "type": "password"
+      },
+      {
+        "name": "base_url",
+        "label": "API URL",
+        "description": "Leave empty to use Apteva's hosted service.",
+        "required": false,
+        "default": "https://services.apteva.ai/mail",
+        "type": "text",
+        "exposure": "public"
+      }
+    ]
+  },
+  "health_check": {
+    "tool": "get_domain"
+  },
+  "tools": [
+    {
+      "name": "get_domain",
+      "description": "Show your mail domain (for example acme.apteva.dev). You can send from any address on it.",
+      "method": "GET",
+      "path": "/v1/domain",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "send_email",
+      "description": "Send an email from an address on your mail domain. Up to 10 recipients; each recipient (to, cc and bcc) counts as one email against your allowance. Failed sends are not counted. Returns the message id and its Message-ID header (message_id_header) for threading.",
+      "method": "POST",
+      "path": "/v1/messages",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "Any address on your mail domain, e.g. sales@acme.apteva.dev."
+          },
+          "to": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "cc": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "bcc": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "subject": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string",
+            "description": "Plain-text body."
+          },
+          "html": {
+            "type": "string",
+            "description": "HTML body."
+          },
+          "reply_to": {
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": "string",
+            "description": "Retries with the same key send once."
+          },
+          "from_name": {
+            "type": "string",
+            "description": "Name shown to recipients."
+          },
+          "in_reply_to": {
+            "type": "string",
+            "description": "Message-ID header of the email this replies to, e.g. <abc@example.com>. Keeps the reply in the recipient's thread."
+          },
+          "references": {
+            "type": "string",
+            "description": "Message-ID headers of earlier emails in the thread, space-separated."
+          }
+        },
+        "required": [
+          "from",
+          "to"
+        ]
+      }
+    },
+    {
+      "name": "list_messages",
+      "description": "List sent and received emails. Without after_id: newest first. With after_id: only emails with a larger id, oldest first; pass back next_after_id until has_more is false (a page can hold fewer than limit emails while has_more is true).",
+      "method": "GET",
+      "path": "/v1/messages",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "direction": {
+            "type": "string",
+            "enum": [
+              "in",
+              "out"
+            ],
+            "description": "in for received, out for sent."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200
+          },
+          "after_id": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Cursor: return emails with an id greater than this, oldest first. Start at 0."
+          }
+        }
+      }
+    },
+    {
+      "name": "get_message",
+      "description": "Read one email, with its threading headers (message_id, in_reply_to, references) and, for received email, the addresses on your domain it was delivered to (delivered_to).",
+      "method": "GET",
+      "path": "/v1/messages/{message_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "message_id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "message_id"
+        ]
+      }
+    },
+    {
+      "name": "reply_to_message",
+      "description": "Reply to a received email from the address it arrived at, in the same thread.",
+      "method": "POST",
+      "path": "/v1/messages/{message_id}/reply",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "message_id": {
+            "type": "integer"
+          },
+          "text": {
+            "type": "string"
+          },
+          "html": {
+            "type": "string"
+          },
+          "cc": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_id"
+        ]
+      }
+    },
+    {
+      "name": "get_usage",
+      "description": "Show emails used this month and what is left of your plan's allowance.",
+      "method": "GET",
+      "path": "/v1/usage",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    }
+  ]
+}
