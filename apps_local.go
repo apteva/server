@@ -36,6 +36,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -59,6 +60,7 @@ func terminateProc(p *localProc, grace time.Duration) error {
 		return errors.New("cannot confirm process exit: missing process or reap handle")
 	}
 	pid := p.cmd.Process.Pid
+	p.terminating.Store(true)
 	termErr := signalLocalProcHandle(p, syscall.SIGTERM)
 	select {
 	case <-p.done:
@@ -114,6 +116,9 @@ type LocalSupervisor struct {
 	beforeExclusiveStop func(installID int64) error
 	afterExclusiveSpawn func(installID int64, pid int) error
 	onProcessExit       func(installID int64, pid, port int, err error)
+	// onProcessCrash reports an exit nobody asked for: the process was the
+	// install's current, ready one, and no stop or shutdown was under way.
+	onProcessCrash func(installID int64)
 
 	mu    sync.Mutex
 	procs map[int64]*localProc
@@ -154,8 +159,11 @@ type localProc struct {
 	done      chan struct{}
 	ready     bool // guarded by LocalSupervisor.mu
 	stoppedAt time.Time
-	spec      activationSpec
-	identity  *runtimeProcessIdentity // non-child processes owned by the stable host
+	// terminating is set before the supervisor signals the process, so its
+	// reaper can tell a requested stop from a crash.
+	terminating atomic.Bool
+	spec        activationSpec
+	identity    *runtimeProcessIdentity // non-child processes owned by the stable host
 }
 
 const appSidecarLogMaxBytes int64 = 16 << 20
@@ -344,6 +352,12 @@ func (sup *LocalSupervisor) Restart(installID int64, m *sdk.Manifest, port int, 
 		return err
 	}
 	return sup.activate(spec, 30*time.Second)
+}
+
+func (sup *LocalSupervisor) isStopping() bool {
+	sup.mu.Lock()
+	defer sup.mu.Unlock()
+	return sup.stopping
 }
 
 // Stop sends SIGTERM, waits up to 5s, then SIGKILL.
@@ -597,9 +611,12 @@ func (sup *LocalSupervisor) spawn(spec activationSpec) error {
 		releaseResources()
 		log.Printf("[APPS-LOCAL] child exited install=%d pid=%d err=%v", installID, cmd.Process.Pid, err)
 		sup.mu.Lock()
+		crashed := false
 		if p, ok := sup.procs[installID]; ok && p.cmd == cmd {
 			p.stoppedAt = time.Now()
 			delete(sup.procs, installID)
+			// Nothing replaced it and nobody stopped it.
+			crashed = p.ready && !p.terminating.Load()
 		}
 		stopping := sup.stopping
 		sup.mu.Unlock()
@@ -607,6 +624,9 @@ func (sup *LocalSupervisor) spawn(spec activationSpec) error {
 		// replacement occupies procs and is warming up.
 		if !stopping && sup.onProcessExit != nil {
 			sup.onProcessExit(installID, cmd.Process.Pid, port, err)
+		}
+		if crashed && !stopping && sup.onProcessCrash != nil {
+			sup.onProcessCrash(installID)
 		}
 		_ = logf.Close()
 	}
@@ -1759,6 +1779,10 @@ func (s *Server) RespawnLocalInstall(installID int64, audits ...appRestartAudit)
 	oldPID, oldGeneration := s.restartProcessIdentity(installID)
 	defer func() { s.logAppRestart(installID, audit, oldPID, oldGeneration, restartErr) }()
 
+	if audit.Reason != "crash_recovery" {
+		// A restart someone asked for starts the crash count afresh.
+		s.crashRestarts.forget(installID)
+	}
 	if s.runtimeManaged(installID) {
 		return s.managedRuntimeRestart(installID)
 	}

@@ -316,17 +316,81 @@ func (m *appRuntimeManager) restartExitedRuntime(d runtimeDeployment) {
 	if stored, err := m.persistRuntimeObservation(d, exited, nil); !stored || err != nil {
 		return
 	}
-	op, err := m.begin(d.InstallID, "restart", "reconcile-"+d.ID, d.Placement, nil)
+	key, wait := m.runtimeRestartKey(d)
+	if key == "" {
+		if wait != "" {
+			exited.Message = "Process exited; " + wait
+			_, _ = m.persistRuntimeObservation(d, exited, nil)
+		}
+		return
+	}
+	op, err := m.begin(d.InstallID, "restart", key, d.Placement, nil)
 	switch {
 	case err != nil:
 		exited.Message = "Process exited; automatic restart did not start: " + err.Error()
 	case op.Status == "failed" || op.Status == "cancelled":
-		// The idempotency key returns this deployment's earlier attempt.
 		exited.Message = "Process exited; automatic restart " + op.Status + ": " + op.Error
 	default:
 		return
 	}
 	_, _ = m.persistRuntimeObservation(d, exited, nil)
+}
+
+// Automatic restarts of one deployment are separate operations, so a failed
+// one does not end recovery: the next check asks again after a pause, up to
+// runtimeRestartAttempts failures in a row. A restart that worked clears the
+// count.
+const runtimeRestartAttempts = 5
+
+var runtimeRestartPauses = []time.Duration{0, 15 * time.Second, time.Minute, 5 * time.Minute, 15 * time.Minute}
+
+// runtimeRestartKey returns the idempotency key for the next automatic
+// restart of d. With no key, wait says why nothing is asked for now; it is
+// empty while an earlier restart is still running.
+func (m *appRuntimeManager) runtimeRestartKey(d runtimeDeployment) (key, wait string) {
+	base := "reconcile-" + d.ID
+	rows, err := m.s.store.db.Query(`SELECT id FROM app_runtime_operations WHERE install_id=? AND (idempotency_key=? OR idempotency_key LIKE ?) ORDER BY rowid`, d.InstallID, base, base+"-%")
+	if err != nil {
+		return base, ""
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+	failures, last := 0, runtimeOperation{}
+	for _, id := range ids {
+		op, err := m.operation(id)
+		if err != nil {
+			continue
+		}
+		last = op
+		switch op.Status {
+		case "failed", "cancelled":
+			failures++
+		case "succeeded":
+			failures = 0
+		default:
+			return "", "" // still running
+		}
+	}
+	if len(ids) == 0 {
+		return base, ""
+	}
+	if failures >= runtimeRestartAttempts {
+		return "", fmt.Sprintf("automatic restart gave up after %d attempts: %s", failures, last.Error)
+	}
+	pause := runtimeRestartPauses[min(failures, len(runtimeRestartPauses)-1)]
+	if failures == 0 {
+		pause = runtimeRestartPauses[1] // it ran, then exited again
+	}
+	if at, err := time.Parse(time.RFC3339Nano, last.UpdatedAt); err == nil && time.Since(at) < pause {
+		return "", fmt.Sprintf("automatic restart %s: %s; next attempt in %s", last.Status, last.Error, (pause - time.Since(at)).Round(time.Second))
+	}
+	return fmt.Sprintf("%s-%d", base, len(ids)+1), ""
 }
 
 func runtimeVerifiedObservation(d runtimeDeployment, out runtimeExecution) (runtimeExecution, error) {

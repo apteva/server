@@ -219,3 +219,55 @@ func TestManagedRuntimeExitedProcessRecordedUnavailable(t *testing.T) {
 		t.Fatal("failed restart not recorded", state, message)
 	}
 }
+
+// One failed automatic restart no longer ends recovery: the next check asks
+// again, as a new operation, until the attempts are used up.
+func TestManagedRuntimeRetriesAFailedAutomaticRestart(t *testing.T) {
+	previous := runtimeRestartPauses
+	runtimeRestartPauses = []time.Duration{0, 0, 0, 0, 0}
+	t.Cleanup(func() { runtimeRestartPauses = previous })
+
+	s, m, f, d := recoveryFixture(t)
+	f.mu.Lock()
+	f.oldID = d.ID
+	f.failStart = true
+	f.mu.Unlock()
+
+	count := func() int {
+		var n int
+		s.store.db.QueryRow(`SELECT COUNT(*) FROM app_runtime_operations WHERE install_id=? AND idempotency_key LIKE ?`, d.InstallID, "reconcile-"+d.ID+"%").Scan(&n)
+		return n
+	}
+	waitLast := func() runtimeOperation {
+		t.Helper()
+		var id string
+		if err := s.store.db.QueryRow(`SELECT id FROM app_runtime_operations WHERE install_id=? AND idempotency_key LIKE ? ORDER BY rowid DESC LIMIT 1`, d.InstallID, "reconcile-"+d.ID+"%").Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		op, err := m.operation(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waitRuntimeOperation(t, m, op)
+	}
+	for attempt := 1; attempt <= runtimeRestartAttempts; attempt++ {
+		f.mu.Lock()
+		f.failStart, f.failedCandidateID = true, "" // fail this attempt's candidate too
+		f.mu.Unlock()
+		m.restartExitedRuntime(d)
+		if got := count(); got != attempt {
+			t.Fatalf("after check %d there are %d restart operations", attempt, got)
+		}
+		if op := waitLast(); op.Status != "failed" {
+			t.Fatalf("attempt %d: fixture restart did not fail (%s)", attempt, op.Status)
+		}
+	}
+	// The attempts are used up: no further operation, and the reason says so.
+	m.restartExitedRuntime(d)
+	if got := count(); got != runtimeRestartAttempts {
+		t.Fatalf("%d restart operations, want it to stop at %d", got, runtimeRestartAttempts)
+	}
+	if state, _, message := runtimeObservation(t, s, d.ID); state != "unavailable" || !strings.Contains(message, "automatic restart gave up after 5 attempts") {
+		t.Fatal("giving up not recorded", state, message)
+	}
+}

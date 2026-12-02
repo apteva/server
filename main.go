@@ -140,8 +140,9 @@ type Server struct {
 	managementListenAddr    string   // address the management listener actually bound (set before serving)
 	dataDir                 string   // data directory for downloads, etc.
 	appsDir                 string   // path to integration app definitions
-	integrationsUIDir       string   // path to built integration UI bundles (dist/ui/<slug>/<file>.mjs)
-	publicURL               string   // public base URL for webhooks (e.g. "https://agents.example.com")
+	crashRestarts           crashRestarter
+	integrationsUIDir       string // path to built integration UI bundles (dist/ui/<slug>/<file>.mjs)
+	publicURL               string // public base URL for webhooks (e.g. "https://agents.example.com")
 	proxyTelemetryOnce      sync.Once
 	proxyTelemetryCollector *proxyTelemetryCollector
 	broadcaster             *TelemetryBroadcaster
@@ -1738,6 +1739,7 @@ func main() {
 	s.localApps.beforeExclusiveStop = s.markExclusiveActivationUnavailable
 	s.localApps.afterExclusiveSpawn = s.recordExclusiveActivationPID
 	s.localApps.onProcessExit = s.localProcessExited
+	s.localApps.onProcessCrash = s.localProcessCrashed
 	s.RegisterBuiltinApps()
 
 	// Move legacy `providers` rows onto `connections` (providers/
