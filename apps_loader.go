@@ -471,7 +471,7 @@ func (s *Server) workerIP(instanceID string) string {
 	if instanceID == "" {
 		return ""
 	}
-	resp, err := http.Get(s.orchestratorURL + "/api/v1/instances/" + instanceID)
+	resp, err := registryHTTPClient.Get(s.orchestratorURL + "/api/v1/instances/" + instanceID)
 	if err != nil {
 		return ""
 	}

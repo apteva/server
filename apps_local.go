@@ -1524,7 +1524,12 @@ func (s *Server) ResumePendingLocalInstalls() {
 			release := s.localApps.acquireRuntimeBuildSlot(&m)
 			defer release()
 			var err error
-			if m.Runtime.Kind == "source" || m.Runtime.Source != nil {
+			source := m.Runtime.Kind == "source" || m.Runtime.Source != nil
+			// An upgrade interrupted by the restart: the row still holds the
+			// version that was serving.
+			upgrade := source && r.version != "" && r.version != m.Version
+			oldMCPSurface := s.snapshotAppMCPSurface(r.id)
+			if source {
 				err = s.installFromSource(r.id, &m, r.projectID, cfg)
 			} else {
 				err = s.installLocally(r.id, &m, r.projectID, cfg)
@@ -1534,6 +1539,9 @@ func (s *Server) ResumePendingLocalInstalls() {
 				return
 			}
 			s.store.dbExec(`UPDATE app_installs SET version = ? WHERE id = ?`, m.Version, r.id)
+			if upgrade {
+				s.finishSourceUpgrade(r.id, &m, oldMCPSurface)
+			}
 		}(r, m, cfg)
 	}
 }
@@ -1815,11 +1823,10 @@ func (s *Server) RespawnLocalInstall(installID int64, audits ...appRestartAudit)
 		return err
 	}
 
-	var cfg map[string]string
-	if cfgEnc != "" {
-		if plain, err := Decrypt(s.secret, cfgEnc); err == nil {
-			_ = json.Unmarshal([]byte(plain), &cfg)
-		}
+	cfg, err := s.decryptInstallConfig(cfgEnc)
+	if err != nil {
+		// Restarting now would run the app with no settings at all.
+		return fmt.Errorf("install %d: %w", installID, err)
 	}
 	cfgJSON, _ := json.Marshal(cfg)
 	appToken, err := s.appInstallToken(installID)

@@ -8,6 +8,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -2572,11 +2573,11 @@ func (s *Server) handleUpgradeApp(w http.ResponseWriter, r *http.Request) {
 	}
 	// Decrypt the config_encrypted blob so the rebuild gets the same
 	// env that was passed at install time.
-	var cfg map[string]string
-	if configEnc != "" {
-		if plain, derr := Decrypt(s.secret, configEnc); derr == nil {
-			_ = json.Unmarshal([]byte(plain), &cfg)
-		}
+	cfg, err := s.decryptInstallConfig(configEnc)
+	if err != nil {
+		// Going on would restart the app with no settings at all.
+		http.Error(w, "upgrade stopped: "+err.Error(), http.StatusInternalServerError)
+		return
 	}
 	// Capture the currently active sidecar's agent-visible tools/list before
 	// replacing it. installFromSource swaps the sidecar asynchronously; the
@@ -2608,39 +2609,18 @@ func (s *Server) handleUpgradeApp(w http.ResponseWriter, r *http.Request) {
 		release := s.localApps.acquireRuntimeBuildSlot(live)
 		defer release()
 		if err := s.installFromSource(installID, live, projectID, cfg); err != nil {
+			if errors.Is(err, errInstallInFlight) {
+				// Another request is building this install; what follows
+				// belongs to that build, not to this manifest.
+				return
+			}
 			// installFromSource already wrote status='error' + error_message.
+			// Permissions approved for the new version go with it: the old
+			// version keeps serving and never asked for them.
+			s.restorePermissionsAfterFailedUpgrade(installID, live.Version, permissionsJSON)
 			return
 		}
-		// The live manifest is the complete authority for app grants.
-		// Dropped permissions must be revoked on upgrade; retaining them
-		// leaves old capabilities available indefinitely even though the
-		// app no longer declares them.
-		requiredPermissionsJSON, _ := json.Marshal(live.Requires.Permissions)
-		if _, err := s.store.dbExec(
-			`UPDATE app_installs SET permissions_json=? WHERE id=?`,
-			string(requiredPermissionsJSON), installID,
-		); err != nil {
-			log.Printf("[APPS] prune obsolete permissions install=%d: %v", installID, err)
-		}
-		// installFromSource already refreshed native app skills and merged any
-		// valid portable skills from plugin.json after the successful build.
-		// Do not register the manifest-only list again here: that would erase
-		// portable-only skills immediately after an Agent Plugin upgrade.
-		// installFromSource has now activated the healthy replacement.
-		// Refresh the bridge and compare the new live tools/list with the
-		// pre-upgrade snapshot. The activation revision also refreshes identical
-		// surfaces; repeated registration of this activation is idempotent.
-		if err := s.registerAppMCPAfterActivation(installID, oldMCPSurface); err != nil {
-			log.Printf("[APPS] register MCP after source upgrade install=%d: %v", installID, err)
-		}
-		// Reconcile the complete binding set against the successful
-		// live manifest: prune removed roles/app deps and backfill
-		// missing required app deps.
-		if changed, err := s.reconcileAppDepBindings(installID); err != nil {
-			log.Printf("[APPS-BIND] upgrade reconcile install=%d: %v", installID, err)
-		} else if changed {
-			s.recomputePendingOptions()
-		}
+		s.finishSourceUpgrade(installID, live, oldMCPSurface)
 	}()
 	writeJSONStatus(w, http.StatusAccepted, map[string]string{
 		"status":  "pending",
@@ -2870,4 +2850,73 @@ func normalizeAppName(s string) string {
 		}
 	}
 	return string(out)
+}
+
+// decryptInstallConfig returns an install's stored settings. An empty value
+// means none; a value that cannot be read is an error, never "no settings".
+func (s *Server) decryptInstallConfig(encrypted string) (map[string]string, error) {
+	if encrypted == "" {
+		return nil, nil
+	}
+	plain, err := Decrypt(s.secret, encrypted)
+	if err != nil {
+		return nil, fmt.Errorf("the app's stored settings cannot be decrypted: %w", err)
+	}
+	var cfg map[string]string
+	if err := json.Unmarshal([]byte(plain), &cfg); err != nil {
+		return nil, fmt.Errorf("the app's stored settings cannot be read: %w", err)
+	}
+	return cfg, nil
+}
+
+// restorePermissionsAfterFailedUpgrade puts back the grants the install had
+// before an upgrade that did not take effect.
+func (s *Server) restorePermissionsAfterFailedUpgrade(installID int64, failedVersion, previousPermissionsJSON string) {
+	if previousPermissionsJSON == "" {
+		previousPermissionsJSON = "[]"
+	}
+	if _, err := s.store.dbExec(
+		`UPDATE app_installs SET permissions_json=? WHERE id=? AND version<>?`,
+		previousPermissionsJSON, installID, failedVersion,
+	); err != nil {
+		log.Printf("[APPS] restore permissions after failed upgrade install=%d: %v", installID, err)
+		return
+	}
+	s.LoadInstalledApps()
+}
+
+// finishSourceUpgrade applies what follows a successful source upgrade. It
+// runs after the upgrade request's own build, and after a build that was
+// resumed when the server restarted mid-upgrade.
+func (s *Server) finishSourceUpgrade(installID int64, live *sdk.Manifest, oldMCPSurface appMCPSurfaceSnapshot) {
+	// The live manifest is the complete authority for app grants.
+	// Dropped permissions must be revoked on upgrade; retaining them
+	// leaves old capabilities available indefinitely even though the
+	// app no longer declares them.
+	requiredPermissionsJSON, _ := json.Marshal(live.Requires.Permissions)
+	if _, err := s.store.dbExec(
+		`UPDATE app_installs SET permissions_json=? WHERE id=?`,
+		string(requiredPermissionsJSON), installID,
+	); err != nil {
+		log.Printf("[APPS] prune obsolete permissions install=%d: %v", installID, err)
+	}
+	// installFromSource already refreshed native app skills and merged any
+	// valid portable skills from plugin.json after the successful build.
+	// Do not register the manifest-only list again here: that would erase
+	// portable-only skills immediately after an Agent Plugin upgrade.
+	// installFromSource has now activated the healthy replacement.
+	// Refresh the bridge and compare the new live tools/list with the
+	// pre-upgrade snapshot. The activation revision also refreshes identical
+	// surfaces; repeated registration of this activation is idempotent.
+	if err := s.registerAppMCPAfterActivation(installID, oldMCPSurface); err != nil {
+		log.Printf("[APPS] register MCP after source upgrade install=%d: %v", installID, err)
+	}
+	// Reconcile the complete binding set against the successful
+	// live manifest: prune removed roles/app deps and backfill
+	// missing required app deps.
+	if changed, err := s.reconcileAppDepBindings(installID); err != nil {
+		log.Printf("[APPS-BIND] upgrade reconcile install=%d: %v", installID, err)
+	} else if changed {
+		s.recomputePendingOptions()
+	}
 }

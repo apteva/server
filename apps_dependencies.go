@@ -15,11 +15,13 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	sdk "github.com/apteva/app-sdk"
 )
@@ -104,7 +106,18 @@ func (s *Server) installDepsRecursive(
 			return err
 		}
 		if occupied > 0 {
-			return fmt.Errorf("dependency %q has installations but no ready default; select an explicit installation or start its default", dep.Name)
+			// Say which installation is in the way and why, so a failed
+			// earlier attempt can be retried or removed instead of guessed at.
+			var blockingID int64
+			var status, reason string
+			_ = s.store.dbQueryRow(`SELECT i.id, i.status, COALESCE(i.error_message,'') FROM app_installs i JOIN apps a ON a.id=i.app_id WHERE a.name=? AND (COALESCE(i.project_id,'')=? OR COALESCE(i.project_id,'')='') ORDER BY (COALESCE(i.project_id,'')=?) DESC, i.id LIMIT 1`, dep.Name, projectID, projectID).Scan(&blockingID, &status, &reason)
+			if status == "error" {
+				if len(reason) > 300 {
+					reason = reason[:300] + "…"
+				}
+				return fmt.Errorf("dependency %q is installed (install %d) but failed to start: %s. Retry or remove that installation, then install again", dep.Name, blockingID, reason)
+			}
+			return fmt.Errorf("dependency %q has installations but no ready default (install %d is %s); select an explicit installation or start its default", dep.Name, blockingID, status)
 		}
 		if info, ok := deprecatedApp(dep.Name); ok {
 			return fmt.Errorf("dependency %q is deprecated and can no longer be installed: %s", dep.Name, info.Message)
@@ -258,12 +271,16 @@ func (s *Server) findInstalledApp(name, projectID string) (int64, bool) {
 // returns a name (normalized) → manifest_url map. Goes through the
 // existing registry URL resolution (env override or default github
 // raw) so behaviour matches handleMarketplace.
+// registryHTTPClient bounds registry and orchestrator lookups made while a
+// request or an install waits on them.
+var registryHTTPClient = &http.Client{Timeout: 30 * time.Second}
+
 func (s *Server) loadRegistryNameMap() (map[string]string, error) {
 	url := getRegistryURLFromEnv()
 	if url == "" {
 		url = defaultRegistryURL
 	}
-	resp, err := http.Get(url)
+	resp, err := registryHTTPClient.Get(url)
 	if err != nil {
 		return nil, err
 	}
@@ -484,7 +501,11 @@ func (s *Server) installAppFromManifest(userID int64, manifest *sdk.Manifest, pr
 	// installLocally reject it gracefully there.
 	switch manifest.Runtime.Kind {
 	case "source":
-		return installID, s.installFromSource(installID, manifest, installProjectID, nil)
+		err := s.installFromSource(installID, manifest, installProjectID, nil)
+		if errors.Is(err, errInstallInFlight) {
+			err = nil // someone else is building this dependency
+		}
+		return installID, err
 	default:
 		return installID, s.installLocally(installID, manifest, installProjectID, nil)
 	}

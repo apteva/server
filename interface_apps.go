@@ -147,7 +147,10 @@ func (s *Server) installInterfaceConversations(installID int64, manifest *sdk.Ma
 		return errors.New("invalid Conversations installation manifest")
 	}
 	if manifest.Runtime.Kind == "source" {
-		return s.installFromSource(installID, manifest, "", config)
+		if err := s.installFromSource(installID, manifest, "", config); err != nil && !errors.Is(err, errInstallInFlight) {
+			return err
+		}
+		return nil
 	}
 	return s.installLocally(installID, manifest, "", config)
 }

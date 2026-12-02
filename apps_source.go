@@ -16,6 +16,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -830,13 +831,19 @@ func resolvedGoRootBinary(goBin, dir string, envOverrides []string) string {
 // for what the three primitives do. Source mode is the heavy path
 // (clone + go build + spawn), so the build slot is what actually
 // prevents the OOM-on-bulk-install crashes the operator hits.
+// errInstallInFlight is installFromSource's answer when another call is
+// already building this install.
+var errInstallInFlight = errors.New("install already in flight")
+
 func (s *Server) installFromSource(installID int64, m *sdk.Manifest, projectID string, decryptedConfig map[string]string) error {
 	if s.runtimeManaged(installID) {
 		return s.managedRuntimeUpgrade(installID, m)
 	}
 	if !s.localApps.acquireInstall(installID) {
 		log.Printf("[APPS-SOURCE] install %d already in flight — skipping duplicate goroutine", installID)
-		return nil
+		// Not a failure, and not this caller's build either: the caller
+		// must not go on to apply its own manifest's follow-up steps.
+		return errInstallInFlight
 	}
 	defer s.localApps.releaseInstall(installID)
 	oldMCPSurface := s.snapshotAppMCPSurface(installID)
@@ -917,7 +924,13 @@ func (s *Server) installFromSource(installID int64, m *sdk.Manifest, projectID s
 			m.Version, string(manifestJSON), pid, binPath, port, url, installID)
 		return err
 	}); err != nil {
-		return fmt.Errorf("persist source app activation: %w", err)
+		// The process is up but could not be recorded. Leaving the row at
+		// "pending" would show "Upgrading…" until the next server restart.
+		err = fmt.Errorf("persist source app activation: %w", err)
+		s.store.dbExec(
+			`UPDATE app_installs SET status='error', status_message='', error_message=? WHERE id=? AND status='pending'`,
+			err.Error(), installID)
+		return err
 	}
 	s.LoadInstalledApps()
 	// A new install becoming running may unblock requires.apps deps
