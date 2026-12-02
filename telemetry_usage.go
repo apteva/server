@@ -247,7 +247,10 @@ var usageGroupings = map[string]bool{"agent": true, "model": true, "provider": t
 // flatRateProviders are covered by a flat monthly fee but not marked with the
 // "subscription" capability in provider_types (see the OpenCode Go note in
 // modelPricingTable).
-var flatRateProviders = []string{"opencode-go"}
+// Apteva Models is billed per call by the Apteva account, not per token, so
+// a token-based cost would be wrong; it is listed here until the per-call
+// price is shown.
+var flatRateProviders = []string{"opencode-go", aptevaModelsProviderKey}
 
 // subscriptionProviderKeys lists provider keys whose usage is covered by a
 // subscription rather than billed per token.

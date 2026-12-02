@@ -74,8 +74,8 @@ func (p *RuntimeModelPolicy) filter(models []ModelInfo) []ModelInfo {
 	return result
 }
 
-func fetchRuntimeModels(runtime *AppRuntimeConfig, apiKey string, refresh ...bool) ([]ModelInfo, error) {
-	models, err := FetchModels(runtime.ProviderKey, apiKey, refresh...)
+func fetchRuntimeModels(runtime *AppRuntimeConfig, apiKey, baseURL string, refresh ...bool) ([]ModelInfo, error) {
+	models, err := FetchModelsAt(runtime.ProviderKey, apiKey, baseURL, refresh...)
 	if err != nil {
 		return nil, err
 	}
@@ -192,7 +192,7 @@ func (s *Server) hydratePolicyModels(conn runtimeConnection, app *AppTemplate, s
 		}
 	}
 	before, _ := json.Marshal(state)
-	models, err := fetchRuntimeModels(app.Runtime, runtimeAPIKeyFor(app.Runtime, src))
+	models, err := fetchRuntimeModels(app.Runtime, runtimeAPIKeyFor(app.Runtime, src), runtimeModelsBaseURL(app.Runtime, src))
 	if err != nil {
 		log.Printf("[RUNTIME-MODELS] connection=%d catalog unavailable: %v", conn.ID, err)
 	}
@@ -366,7 +366,7 @@ func (s *Server) validateRuntimeModelPatch(conn *Connection, encrypted string, a
 			return fmt.Errorf("could not read connection credentials")
 		}
 		src.config = current
-		models, err = fetchRuntimeModels(app.Runtime, runtimeAPIKeyFor(app.Runtime, src))
+		models, err = fetchRuntimeModels(app.Runtime, runtimeAPIKeyFor(app.Runtime, src), runtimeModelsBaseURL(app.Runtime, src))
 		if err != nil {
 			return fmt.Errorf("could not validate model availability; retry when the provider catalog is available")
 		}

@@ -377,7 +377,9 @@ func (s *Server) runtimeEnvFromConnections(userID int64, existing map[string]str
 			continue
 		}
 		migrated := conn.LegacyProviderID != 0
-		for name, value := range renderRuntimeEnv(app.Runtime, src) {
+		rendered := renderRuntimeEnv(app.Runtime, src)
+		applyRuntimeEnvAddress(app.Runtime, src, rendered)
+		for name, value := range rendered {
 			if _, taken := env[name]; taken {
 				continue
 			}
@@ -678,7 +680,7 @@ func (s *Server) hydrateRuntimeModels(conn runtimeConnection, app *AppTemplate, 
 	if apiKey == "" {
 		return nil
 	}
-	models, err := FetchModels(app.Runtime.ProviderKey, apiKey)
+	models, err := FetchModelsAt(app.Runtime.ProviderKey, apiKey, runtimeModelsBaseURL(app.Runtime, src))
 	if err != nil || len(models) == 0 {
 		if err != nil {
 			log.Printf("[RUNTIME-MODELS] connection=%d model list unavailable: %v", conn.ID, err)
