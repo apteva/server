@@ -17,7 +17,8 @@
       "oauth2"
     ],
     "headers": {
-      "Authorization": "Bearer {{token}}"
+      "Authorization": "Bearer {{token}}",
+      "Notion-Version": "2022-06-28"
     },
     "credential_fields": [
       {
