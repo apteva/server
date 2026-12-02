@@ -110,10 +110,19 @@ func TestAppEventDispatcherRestartSeedsPersistedSequence(t *testing.T) {
 		t.Fatalf("core deliveries = %d, want exactly 2", got)
 	}
 
+	// The delivery is counted before its cursor write commits, so wait for
+	// the cursor rather than reading it once.
 	for _, id := range []string{first.ID, second.ID} {
 		var cursor uint64
-		if err := s.store.db.QueryRow(`SELECT last_seq_delivered FROM subscriptions WHERE id = ?`, id).Scan(&cursor); err != nil {
-			t.Fatal(err)
+		cursorDeadline := time.Now().Add(2 * time.Second)
+		for {
+			if err := s.store.db.QueryRow(`SELECT last_seq_delivered FROM subscriptions WHERE id = ?`, id).Scan(&cursor); err != nil {
+				t.Fatal(err)
+			}
+			if cursor == 97 || time.Now().After(cursorDeadline) {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
 		if cursor != 97 {
 			t.Fatalf("subscription %s cursor = %d, want 97", id, cursor)

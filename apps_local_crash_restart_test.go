@@ -77,8 +77,17 @@ func TestCrashedLocalSidecarIsRestarted(t *testing.T) {
 	if got := sup.PID(id); got == 0 || got == oldPID {
 		t.Fatalf("supervisor tracks pid %d after the restart (old %d)", got, oldPID)
 	}
-	if app := s.installedApps.Get(id); app == nil || app.SidecarURL == "" {
-		t.Fatal("the restarted sidecar is not routable")
+	// The runtime row is written before the registry reloads, so give the
+	// route the same window the restart itself had.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if app := s.installedApps.Get(id); app != nil && app.SidecarURL != "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the restarted sidecar is not routable")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
