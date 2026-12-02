@@ -35,16 +35,7 @@ func runMCPProxy(dbPath string, connectionID int64, secret []byte) error {
 	json.Unmarshal([]byte(plain), &credentials)
 
 	// Load app catalog
-	appsDir := os.Getenv("APPS_DIR")
-	if appsDir == "" {
-		dataDir := os.Getenv("DATA_DIR")
-		if dataDir == "" {
-			dataDir = "data"
-		}
-		appsDir = dataDir + "/../../integrations/src/apps"
-	}
-	catalog := NewAppCatalog()
-	catalog.LoadFromDir(appsDir)
+	catalog := loadCatalogForSubprocess()
 
 	app := catalog.Get(appSlug)
 	if app == nil {

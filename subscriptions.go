@@ -1048,13 +1048,13 @@ func (s *Server) handleSubscriptionWebhook(w http.ResponseWriter, r *http.Reques
 	if ck := s.agents.GetCoreAPIKey(inst.ID); ck != "" {
 		req.Header.Set("Authorization", "Bearer "+ck)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := webhookHTTPClient.Do(req)
 	if err != nil {
 		log.Printf("[WEBHOOK] deliver error: %v", err)
 		http.Error(w, "failed to deliver", http.StatusBadGateway)
 		return
 	}
-	respBody, _ := io.ReadAll(resp.Body)
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, webhookResponseLimit))
 	resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		log.Printf("[WEBHOOK] core rejected %d: %s", resp.StatusCode, string(respBody))
@@ -1301,11 +1301,11 @@ func (s *Server) handleCreateSubscription(w http.ResponseWriter, r *http.Request
 						for k, v := range headers {
 							req.Header.Set(k, v)
 						}
-						resp, herr := http.DefaultClient.Do(req)
+						resp, herr := webhookHTTPClient.Do(req)
 						if herr != nil {
 							log.Printf("[SUB-CREATE] HTTP error: %v", herr)
 						} else {
-							respBody, _ := io.ReadAll(resp.Body)
+							respBody, _ := io.ReadAll(io.LimitReader(resp.Body, webhookResponseLimit))
 							resp.Body.Close()
 							log.Printf("[SUB-CREATE] ← %d body_bytes=%d", resp.StatusCode, len(respBody))
 							if resp.StatusCode >= 200 && resp.StatusCode < 300 {
@@ -1434,7 +1434,7 @@ func (s *Server) handleDeleteSubscription(w http.ResponseWriter, r *http.Request
 							for k, v := range headers {
 								req.Header.Set(k, v)
 							}
-							resp, err := http.DefaultClient.Do(req)
+							resp, err := webhookHTTPClient.Do(req)
 							if err == nil {
 								resp.Body.Close()
 							}
@@ -1530,7 +1530,7 @@ func (s *Server) unregisterUpstreamWebhook(conn *Connection, app *AppTemplate, e
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := webhookHTTPClient.Do(req)
 	if err != nil {
 		log.Printf("[SUB-UNREG] upstream delete error: %v", err)
 		return
@@ -1538,6 +1538,15 @@ func (s *Server) unregisterUpstreamWebhook(conn *Connection, app *AppTemplate, e
 	resp.Body.Close()
 	log.Printf("[SUB-UNREG] upstream delete %s → %d", deleteURL, resp.StatusCode)
 }
+
+// webhookHTTPClient makes the calls webhook handling needs: registering and
+// removing a webhook at the provider, and handing an event to the agent's
+// Core. A provider or a Core that never answers must not hold the request,
+// and the subscription with it, open for ever.
+var webhookHTTPClient = &http.Client{Timeout: 30 * time.Second}
+
+// webhookResponseLimit bounds how much of such an answer is read.
+const webhookResponseLimit = 1 << 20
 
 // POST /subscriptions/:id/enable or /disable
 func (s *Server) handleToggleSubscription(w http.ResponseWriter, r *http.Request) {
@@ -1721,13 +1730,13 @@ func (s *Server) handleTestSubscription(w http.ResponseWriter, r *http.Request) 
 	if coreKey != "" {
 		req.Header.Set("Authorization", "Bearer "+coreKey)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := webhookHTTPClient.Do(req)
 	if err != nil {
 		log.Printf("[SUB-TEST] HTTP error posting to core: %v", err)
 		http.Error(w, "failed to deliver test event: "+err.Error(), http.StatusBadGateway)
 		return
 	}
-	respBody, _ := io.ReadAll(resp.Body)
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, webhookResponseLimit))
 	resp.Body.Close()
 	log.Printf("[SUB-TEST] ← core %d %s", resp.StatusCode, string(respBody))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

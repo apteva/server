@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -43,16 +42,7 @@ func runMCPGateway(dbPath string, userID int64, secret []byte) error {
 	instanceSecret := loadOrMintInstanceSecret(store)
 
 	// Load app catalog
-	appsDir := os.Getenv("APPS_DIR")
-	if appsDir == "" {
-		dataDir := os.Getenv("DATA_DIR")
-		if dataDir == "" {
-			dataDir = "data"
-		}
-		appsDir = filepath.Join(dataDir, "..", "..", "integrations", "src", "apps")
-	}
-	catalog := NewAppCatalog()
-	catalog.LoadFromDir(appsDir)
+	catalog := loadCatalogForSubprocess()
 
 	// Project scoping — instance's project_id is passed via env
 	projectID := os.Getenv("PROJECT_ID")
@@ -730,11 +720,11 @@ func runMCPGateway(dbPath string, userID int64, secret []byte) error {
 						for k, v := range headers {
 							req.Header.Set(k, v)
 						}
-						resp, err := http.DefaultClient.Do(req)
+						resp, err := webhookHTTPClient.Do(req)
 						if err != nil {
 							log.Printf("[WEBHOOK-REG] error: %v", err)
 						} else {
-							respBody, _ := io.ReadAll(resp.Body)
+							respBody, _ := io.ReadAll(io.LimitReader(resp.Body, webhookResponseLimit))
 							resp.Body.Close()
 							if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 								autoRegistered = true

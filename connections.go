@@ -20,6 +20,7 @@ import (
 	neturl "net/url"
 	"os"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -1419,7 +1420,7 @@ func executeIntegrationToolWithRefreshContext(
 		return executeIntegrationTool(app, tool, credentials, input, environmentID, requestCtx)
 	}
 	// 401 — try to refresh and retry once.
-	if app.Auth.OAuth2 == nil {
+	if app == nil || app.Auth.OAuth2 == nil {
 		return result, nil
 	}
 	// A declared cfg.Refresh needs no refresh_token — that is the whole
@@ -1842,7 +1843,14 @@ func refreshOAuthAccessToken(app *AppTemplate, credentials map[string]string, pa
 		}
 	}
 	if out["access_token"] == "" {
-		return fmt.Errorf("no access_token in refresh response: %s", string(body))
+		// Name the fields only: a response without access_token can still
+		// carry a refresh or ID token, and this error is logged.
+		fields := make([]string, 0, len(out))
+		for k := range out {
+			fields = append(fields, k)
+		}
+		sort.Strings(fields)
+		return fmt.Errorf("no access_token in refresh response (fields: %s)", strings.Join(fields, ", "))
 	}
 	// The refresh_token stays when the response has no new one (Google's
 	// behavior).

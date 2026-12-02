@@ -6,6 +6,7 @@ import (
 	"fmt"
 	sdk "github.com/apteva/app-sdk"
 	"io/fs"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -925,6 +926,58 @@ func NewAppCatalog() *AppCatalog {
 	return &AppCatalog{apps: make(map[string]*AppTemplate), groups: make(map[string]*catalogGroup)}
 }
 
+// loadCatalog fills the catalog the way a running server and its helper
+// processes must agree on: from dir when one is given and holds entries,
+// otherwise from the copy built into the binary. A server that booted from
+// the built-in copy has no directory, and an empty path must never be read
+// as "the current directory".
+func loadCatalog(c *AppCatalog, dir string) (source string, err error) {
+	if strings.TrimSpace(dir) != "" {
+		if err := c.LoadFromDir(dir); err != nil {
+			return "", err
+		}
+		if c.Count() > 0 {
+			return dir, nil
+		}
+	}
+	if _, err := c.LoadFromFS(integrationsCatalogEmbeddedFS); err != nil {
+		return "", err
+	}
+	return "embedded (binary)", nil
+}
+
+// loadCatalogForSubprocess is loadCatalog for the stdio helper processes,
+// which get the directory from APPS_DIR and, in a source checkout, fall
+// back to the sibling integrations repo before the built-in copy.
+func loadCatalogForSubprocess() *AppCatalog {
+	c := NewAppCatalog()
+	dir := strings.TrimSpace(os.Getenv("APPS_DIR"))
+	if dir == "" {
+		dataDir := os.Getenv("DATA_DIR")
+		if dataDir == "" {
+			dataDir = "data"
+		}
+		dev := filepath.Join(dataDir, "..", "..", "integrations", "src", "apps")
+		if info, err := os.Stat(dev); err == nil && info.IsDir() {
+			dir = dev
+		}
+	}
+	if _, err := loadCatalog(c, dir); err != nil {
+		log.Printf("[CATALOG] load failed: %v", err)
+	}
+	return c
+}
+
+// replaceWith swaps in the entries of a catalog loaded elsewhere.
+func (c *AppCatalog) replaceWith(next *AppCatalog) {
+	next.mu.RLock()
+	apps, groups := next.apps, next.groups
+	next.mu.RUnlock()
+	c.mu.Lock()
+	c.apps, c.groups = apps, groups
+	c.mu.Unlock()
+}
+
 func (c *AppCatalog) LoadFromDir(dir string) error {
 	files, err := filepath.Glob(filepath.Join(dir, "*.json"))
 	if err != nil {
@@ -946,13 +999,16 @@ func (c *AppCatalog) LoadFromDir(dir string) error {
 		}
 		data, err := os.ReadFile(f)
 		if err != nil {
+			log.Printf("[CATALOG] skipped %s: %v", filepath.Base(f), err)
 			continue
 		}
 		var app AppTemplate
 		if err := json.Unmarshal(data, &app); err != nil {
+			log.Printf("[CATALOG] skipped %s: invalid JSON: %v", filepath.Base(f), err)
 			continue
 		}
 		if app.Slug == "" {
+			log.Printf("[CATALOG] skipped %s: no slug", filepath.Base(f))
 			continue
 		}
 		c.apps[app.Slug] = &app
@@ -1007,13 +1063,16 @@ func (c *AppCatalog) LoadFromFS(fsys fs.FS) (int, error) {
 		}
 		data, err := fs.ReadFile(fsys, name)
 		if err != nil {
+			log.Printf("[CATALOG] skipped %s: %v", name, err)
 			continue
 		}
 		var app AppTemplate
 		if err := json.Unmarshal(data, &app); err != nil {
+			log.Printf("[CATALOG] skipped %s: invalid JSON: %v", name, err)
 			continue
 		}
 		if app.Slug == "" {
+			log.Printf("[CATALOG] skipped %s: no slug", name)
 			continue
 		}
 		c.apps[app.Slug] = &app
