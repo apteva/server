@@ -65,7 +65,22 @@ type runtimeConnection struct {
 	LegacyProviderID int64
 	RuntimeConfig    string
 	EncryptedCreds   string
+	// Protected is true for a credential the platform holds on someone's
+	// behalf and never hands out: credential_management = 'platform' or
+	// credential_export_policy = 'never'. See runtimeConnection.protected.
+	Protected bool
 }
+
+// protected reports whether this connection's credential must stay inside
+// the server. Such a connection is still listed, so an admin can select it
+// in the access policy, but it never becomes part of an agent's environment
+// or provider pool and never answers a runtime token request. Agents reach
+// it only through the managed gateway, which adds the key itself.
+//
+// The rule is about the connection, not about its catalog entry: one entry
+// (Apteva Models) serves both a key a person pasted for their own agents and
+// a key the platform keeps for a locked-down instance.
+func (c runtimeConnection) protected() bool { return c.Protected }
 
 // ListRuntimeConnections returns a user's connections ordered the way
 // the runtime pool resolves them:
@@ -84,7 +99,8 @@ type runtimeConnection struct {
 func (s *Store) ListRuntimeConnections(userID int64, projectID ...string) ([]runtimeConnection, error) {
 	const cols = `id, app_slug, name, COALESCE(auth_type,''), COALESCE(project_id,''), COALESCE(status,'active'),
 	              COALESCE(is_primary,0), COALESCE(legacy_provider_id,0),
-	              COALESCE(runtime_config,'{}'), encrypted_credentials`
+	              COALESCE(runtime_config,'{}'), encrypted_credentials,
+	              (COALESCE(credential_management,'user') = 'platform' OR COALESCE(credential_export_policy,'bound_app') = 'never')`
 
 	var (
 		rows interface {
@@ -120,7 +136,7 @@ func (s *Store) ListRuntimeConnections(userID int64, projectID ...string) ([]run
 		var c runtimeConnection
 		var isPrimary int
 		if err := rows.Scan(&c.ID, &c.AppSlug, &c.Name, &c.AuthType, &c.ProjectID, &c.Status,
-			&isPrimary, &c.LegacyProviderID, &c.RuntimeConfig, &c.EncryptedCreds); err != nil {
+			&isPrimary, &c.LegacyProviderID, &c.RuntimeConfig, &c.EncryptedCreds, &c.Protected); err != nil {
 			continue
 		}
 		c.IsPrimary = isPrimary != 0
@@ -351,7 +367,7 @@ func (s *Server) runtimeEnvFromConnections(userID int64, existing map[string]str
 	env := map[string]string{}
 	for _, conn := range conns {
 		app := s.runtimeAppFor(conn)
-		if app == nil {
+		if app == nil || conn.protected() {
 			continue
 		}
 		src, err := buildRuntimeSources(conn, s.secret)
@@ -462,7 +478,7 @@ func (s *Server) runtimePoolFromConnections(userID int64, shadowed map[string]bo
 		// selects one in the access policy. They still appear in the runtime
 		// connection list so Settings can select them, but they must never become
 		// a core provider that receives the platform credential directly.
-		if providerKey == "managed" {
+		if providerKey == "managed" || conn.protected() {
 			continue
 		}
 		// The allow-list stays the gate even though the key now comes from

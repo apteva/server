@@ -91,7 +91,7 @@ func (s *Server) resolveRuntimeTokenConnection(userID, id int64) (runtimeConnect
 	}
 	var byOwnID *runtimeConnection
 	for i := range conns {
-		if s.runtimeAppFor(conns[i]) == nil {
+		if s.runtimeAppFor(conns[i]) == nil || conns[i].protected() {
 			continue
 		}
 		if conns[i].LegacyProviderID == id {
