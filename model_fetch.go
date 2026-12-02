@@ -48,7 +48,13 @@ var globalModelCache = &modelCache{entries: make(map[string]modelCacheEntry)}
 
 // FetchModels returns the model list for a provider, using cache if fresh.
 func FetchModels(providerType, apiKey string, refresh ...bool) ([]ModelInfo, error) {
-	cacheKey := fmt.Sprintf("%s:%x", providerType, sha256.Sum256([]byte(apiKey)))
+	return FetchModelsAt(providerType, apiKey, "", refresh...)
+}
+
+// FetchModelsAt is FetchModels for a provider whose address belongs to the
+// connection. baseURL is ignored by providers with a fixed address.
+func FetchModelsAt(providerType, apiKey, baseURL string, refresh ...bool) ([]ModelInfo, error) {
+	cacheKey := fmt.Sprintf("%s:%x", providerType, sha256.Sum256([]byte(apiKey+"\x00"+baseURL)))
 
 	if len(refresh) > 0 && refresh[0] {
 		globalModelCache.mu.Lock()
@@ -94,6 +100,8 @@ func FetchModels(providerType, apiKey string, refresh ...bool) ([]ModelInfo, err
 		models, err = fetchVeniceModels(apiKey)
 	case "xai":
 		models, err = fetchXAIModels(apiKey)
+	case aptevaModelsProviderKey:
+		models, err = fetchAptevaModels(baseURL, apiKey)
 	default:
 		return nil, fmt.Errorf("unknown provider type: %s", providerType)
 	}

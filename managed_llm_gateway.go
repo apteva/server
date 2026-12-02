@@ -226,6 +226,10 @@ func (s *Server) managedLLMUpstream(policy ManagedLLMPolicy) (*runtimeConnection
 	if configured, _ := runtimeConfig["base_url"].(string); strings.TrimSpace(configured) != "" {
 		baseURL = resolveTemplate(strings.TrimSpace(configured), credentials)
 	}
+	if app.Runtime.ProviderKey == aptevaModelsProviderKey && !strings.HasPrefix(baseURL, "http") {
+		// The connection names no address of its own: use the install's.
+		baseURL = aptevaModelsBaseURL(runtimeTemplateSources{})
+	}
 	parsed, err := url.Parse(baseURL)
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
 		return nil, nil, nil, "", errors.New("managed LLM integration requires an HTTPS base_url")

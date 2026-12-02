@@ -67,6 +67,15 @@ func (s *Server) planProjectPresetWithProvider(ctx context.Context, userID int64
 				continue
 			}
 			text, lastErr = callOpenAICompatiblePresetPlanner(ctx, "https://opencode.ai/zen/go/v1/chat/completions", env["OPENCODE_GO_API_KEY"], model, instructions, input)
+		case aptevaModelsProviderKey:
+			if env[aptevaModelsKeyEnv] == "" || model == "" {
+				continue
+			}
+			base := strings.TrimRight(env[aptevaModelsBaseURLEnv], "/")
+			if base == "" {
+				base = aptevaModelsBaseURL(runtimeTemplateSources{})
+			}
+			text, lastErr = callOpenAICompatiblePresetPlanner(ctx, base+"/chat/completions", env[aptevaModelsKeyEnv], model, instructions, input)
 		case "nvidia":
 			if env["NVIDIA_API_KEY"] == "" || model == "" {
 				continue

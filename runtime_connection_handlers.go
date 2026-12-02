@@ -301,7 +301,7 @@ func (s *Server) handleConnectionModels(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "connection has no API key to list models with", http.StatusBadRequest)
 		return
 	}
-	models, err := fetchRuntimeModels(app.Runtime, apiKey, r.URL.Query().Get("refresh") == "1")
+	models, err := fetchRuntimeModels(app.Runtime, apiKey, runtimeModelsBaseURL(app.Runtime, src), r.URL.Query().Get("refresh") == "1")
 	if err != nil {
 		http.Error(w, "failed to fetch models: "+err.Error(), http.StatusBadGateway)
 		return

@@ -1,0 +1,89 @@
+{
+  "slug": "apteva-models",
+  "name": "Apteva Models",
+  "description": "AI models for your agents, paid from your Apteva plan with no other provider account. Connect it with your Apteva Models key; each model call counts against your plan's allowance.",
+  "logo": "https://www.google.com/s2/favicons?domain=apteva.ai&sz=128",
+  "categories": [
+    "ai",
+    "llm",
+    "apteva"
+  ],
+  "base_url": "{{credential.base_url}}",
+  "auth": {
+    "types": [
+      "bearer"
+    ],
+    "headers": {
+      "Authorization": "Bearer {{api_key}}"
+    },
+    "credential_fields": [
+      {
+        "name": "api_key",
+        "label": "Apteva Models key",
+        "description": "Your Apteva Models key (starts with apm_), from your Apteva account.",
+        "required": true,
+        "type": "password"
+      },
+      {
+        "name": "base_url",
+        "label": "API URL",
+        "description": "Leave empty to use Apteva's hosted service. Set it to use another deployment of Apteva Models.",
+        "required": false,
+        "default": "https://services.apteva.ai/models/v1",
+        "type": "text",
+        "exposure": "public"
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "chat_completion",
+      "description": "Create an OpenAI-compatible streaming or non-streaming chat completion.",
+      "method": "POST",
+      "path": "/chat/completions",
+      "timeout_ms": 300000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "messages": {
+            "type": "array"
+          },
+          "stream": {
+            "type": "boolean"
+          },
+          "tools": {
+            "type": "array"
+          },
+          "max_tokens": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "model",
+          "messages"
+        ]
+      }
+    },
+    {
+      "name": "list_models",
+      "description": "List the models this key can use.",
+      "method": "GET",
+      "path": "/models",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    }
+  ],
+  "runtime": {
+    "role": "llm",
+    "provider_key": "apteva-models",
+    "env": {
+      "APTEVA_MODELS_API_KEY": "{{credentials.api_key}}",
+      "APTEVA_MODELS_BASE_URL": "{{credentials.base_url}}"
+    }
+  }
+}

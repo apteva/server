@@ -220,28 +220,28 @@ func TestGeminiModelDiscoveryPaginationCacheAndRefresh(t *testing.T) {
 		return `{"models":[{"name":"models/antigravity-preview-05-2026","supportedGenerationMethods":["generateContent"]}],"nextPageToken":"next"}`
 	})
 	app := geminiPolicyFixture(t)
-	models, err := fetchRuntimeModels(app.Runtime, "same-key-A")
+	models, err := fetchRuntimeModels(app.Runtime, "same-key-A", "")
 	if err != nil || len(models) != 1 || models[0].ID != "gemini-3.7-flash" {
 		t.Fatalf("%v %v", models, err)
 	}
 	if calls != 2 {
 		t.Fatalf("calls=%d", calls)
 	}
-	_, _ = fetchRuntimeModels(app.Runtime, "same-key-A")
+	_, _ = fetchRuntimeModels(app.Runtime, "same-key-A", "")
 	if calls != 2 {
 		t.Fatal("cache miss")
 	}
-	_, _ = fetchRuntimeModels(app.Runtime, "same-key-B")
+	_, _ = fetchRuntimeModels(app.Runtime, "same-key-B", "")
 	if calls != 4 {
 		t.Fatal("connections with identical key prefixes shared cache")
 	}
-	_, _ = fetchRuntimeModels(app.Runtime, "same-key-A", true)
+	_, _ = fetchRuntimeModels(app.Runtime, "same-key-A", "", true)
 	if calls != 6 {
 		t.Fatal("refresh ignored")
 	}
 	// Policy is reapplied after caching; catalog edits take effect immediately.
 	app.Runtime.ModelPolicy.AllowedIDPatterns = []string{"^nothing$"}
-	models, err = fetchRuntimeModels(app.Runtime, "same-key-A")
+	models, err = fetchRuntimeModels(app.Runtime, "same-key-A", "")
 	if err != nil || len(models) != 0 || calls != 6 {
 		t.Fatal("cached models bypassed updated policy")
 	}
