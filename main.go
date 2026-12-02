@@ -1032,6 +1032,7 @@ func main() {
 	}))
 
 	// Connection routes
+	apiMux.HandleFunc("/imports/sources", s.authMiddleware(s.handleImportSources))
 	apiMux.HandleFunc("/connections", s.authMiddleware(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
