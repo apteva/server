@@ -24,19 +24,34 @@ func (s *Server) handleCatalogReload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The catalog is shared by every user of the install.
+	if _, ok := s.requirePlatformAdmin(w, r); !ok {
+		return
+	}
+
+	// Load into a fresh catalog first: a reload that finds nothing must not
+	// leave the running server without integrations.
 	before := s.catalog.Count()
-	if err := s.catalog.LoadFromDir(s.appsDir); err != nil {
+	next := NewAppCatalog()
+	source, err := loadCatalog(next, s.appsDir)
+	if err != nil {
 		http.Error(w, fmt.Sprintf("reload failed: %v", err), http.StatusInternalServerError)
 		return
 	}
+	if next.Count() == 0 {
+		http.Error(w, "reload found no integrations; the catalog was left as it is", http.StatusInternalServerError)
+		return
+	}
+	s.catalog.replaceWith(next)
 	after := s.catalog.Count()
-	fmt.Fprintf(os.Stderr, "integration catalog reloaded: %d integrations (was %d)\n", after, before)
+	fmt.Fprintf(os.Stderr, "integration catalog reloaded: %d integrations (was %d, source: %s)\n", after, before, source)
 
 	writeJSON(w, map[string]any{
 		"status":   "reloaded",
 		"before":   before,
 		"after":    after,
 		"apps_dir": s.appsDir,
+		"source":   source,
 	})
 }
 
@@ -63,6 +78,10 @@ func (s *Server) handleCatalogStatus(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCatalogDownload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
+	// Replaces the catalog for every user of the install.
+	if _, ok := s.requirePlatformAdmin(w, r); !ok {
 		return
 	}
 	count, dir, err := downloadIntegrationCatalog(s.catalog, s.dataDir)

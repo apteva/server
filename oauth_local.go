@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -570,7 +571,17 @@ func (s *Store) consumeOAuthState(state string) (*oauthStateRow, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.dbExec("DELETE FROM oauth_states WHERE state = ?", state)
+	// A state is good for one callback. Only the request whose delete removes
+	// the row may use it; a second callback racing the first finds nothing.
+	deleted, err := s.dbExec("DELETE FROM oauth_states WHERE state = ?", state)
+	if err != nil {
+		return nil, err
+	}
+	if n, err := deleted.RowsAffected(); err != nil {
+		return nil, err
+	} else if n == 0 {
+		return nil, sql.ErrNoRows
+	}
 	if t, err := parseTime(expiresAt); err == nil && time.Now().After(t) {
 		row.Expired = true
 	}
