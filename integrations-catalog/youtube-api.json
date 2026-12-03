@@ -1,7 +1,7 @@
 {
   "slug": "youtube-api",
   "name": "YouTube",
-  "description": "YouTube Data API v3 \u2014 manage videos, channels, playlists, search, analytics, and content publishing via OAuth2",
+  "description": "YouTube Data API v3 \u2014 manage videos, channels, playlists, search, analytics, content publishing, and live streaming (broadcasts, streams, live chat, Super Chat) via OAuth2",
   "logo": "https://www.youtube.com/s/desktop/28b0985e/img/favicon_144x144.png",
   "categories": [
     "youtube",
@@ -9,7 +9,8 @@
     "content",
     "analytics",
     "social-media",
-    "google"
+    "google",
+    "live-streaming"
   ],
   "base_url": "https://www.googleapis.com/youtube/v3",
   "auth": {
@@ -1903,6 +1904,1383 @@
         "_binary": true,
         "base64": "ZGF0ZSx2aWRlb19pZAo=",
         "mimeType": "application/octet-stream"
+      }
+    },
+    {
+      "name": "list_live_broadcasts",
+      "description": "List YouTube live broadcasts (scheduled, live or finished events). Use mine=true for the authenticated channel, or id for specific broadcasts. Each result includes snippet.liveChatId for the chat tools and contentDetails.boundStreamId for the stream it is bound to.",
+      "method": "GET",
+      "path": "/liveBroadcasts",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "part": {
+            "type": "string",
+            "description": "Comma-separated parts to return: id, snippet, contentDetails, status, monetizationDetails",
+            "default": "id,snippet,contentDetails,status"
+          },
+          "mine": {
+            "type": "boolean",
+            "description": "List the authenticated channel's broadcasts"
+          },
+          "id": {
+            "type": "string",
+            "description": "Comma-separated broadcast IDs"
+          },
+          "broadcastStatus": {
+            "type": "string",
+            "description": "Filter by state; cannot be combined with mine or id",
+            "enum": [
+              "all",
+              "active",
+              "completed",
+              "upcoming"
+            ]
+          },
+          "broadcastType": {
+            "type": "string",
+            "description": "Filter by type (default event)",
+            "enum": [
+              "all",
+              "event",
+              "persistent"
+            ]
+          },
+          "maxResults": {
+            "type": "integer",
+            "description": "Max results (0-50)",
+            "default": 25
+          },
+          "pageToken": {
+            "type": "string",
+            "description": "Page token for pagination"
+          },
+          "onBehalfOfContentOwner": {
+            "type": "string",
+            "description": "Content-owner ID, for YouTube CMS partners acting for a channel they manage"
+          },
+          "onBehalfOfContentOwnerChannel": {
+            "type": "string",
+            "description": "Channel ID the content owner acts for; requires onBehalfOfContentOwner"
+          }
+        },
+        "required": [
+          "part"
+        ]
+      },
+      "mock_response": {
+        "kind": "youtube#liveBroadcastListResponse",
+        "items": [
+          {
+            "kind": "youtube#liveBroadcast",
+            "id": "bRoAdCaSt001",
+            "snippet": {
+              "title": "Weekly Q&A",
+              "scheduledStartTime": "2026-12-10T18:00:00Z",
+              "liveChatId": "Cg0KC2JSb0FkQ2FTdDAwMQ"
+            },
+            "status": {
+              "lifeCycleStatus": "ready",
+              "privacyStatus": "unlisted",
+              "recordingStatus": "notRecording"
+            },
+            "contentDetails": {
+              "boundStreamId": "sTrEaM0001",
+              "enableAutoStart": false,
+              "latencyPreference": "low"
+            }
+          }
+        ],
+        "pageInfo": {
+          "totalResults": 1,
+          "resultsPerPage": 25
+        }
+      }
+    },
+    {
+      "name": "create_live_broadcast",
+      "description": "Schedule a new YouTube live broadcast (the event viewers watch). Afterwards create or reuse a stream with create_live_stream, link them with bind_live_broadcast, start your encoder, then call transition_live_broadcast to go live (unless enableAutoStart is true). The channel must have live streaming enabled.",
+      "method": "POST",
+      "path": "/liveBroadcasts?part=id,snippet,contentDetails,status",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "snippet": {
+            "type": "object",
+            "description": "Broadcast details. title and scheduledStartTime are required on create and on update.",
+            "properties": {
+              "title": {
+                "type": "string",
+                "description": "Broadcast title (1-100 characters)"
+              },
+              "description": {
+                "type": "string",
+                "description": "Broadcast description (up to 5000 characters)"
+              },
+              "scheduledStartTime": {
+                "type": "string",
+                "description": "Planned start, ISO 8601 (e.g. 2026-12-10T18:00:00Z)"
+              },
+              "scheduledEndTime": {
+                "type": "string",
+                "description": "Planned end, ISO 8601 (optional)"
+              }
+            }
+          },
+          "status": {
+            "type": "object",
+            "description": "Privacy and audience settings",
+            "properties": {
+              "privacyStatus": {
+                "type": "string",
+                "description": "Who can watch",
+                "enum": [
+                  "private",
+                  "public",
+                  "unlisted"
+                ]
+              },
+              "selfDeclaredMadeForKids": {
+                "type": "boolean",
+                "description": "Declare the broadcast as made for kids"
+              }
+            }
+          },
+          "contentDetails": {
+            "type": "object",
+            "description": "Playback and stream settings. On update, include monitorStream.enableMonitorStream and broadcastStreamDelayMs whenever contentDetails is sent, otherwise YouTube resets them.",
+            "properties": {
+              "enableAutoStart": {
+                "type": "boolean",
+                "description": "Go live automatically when the bound stream starts sending data"
+              },
+              "enableAutoStop": {
+                "type": "boolean",
+                "description": "End the broadcast automatically when the stream stops"
+              },
+              "enableDvr": {
+                "type": "boolean",
+                "description": "Let viewers pause and rewind during the broadcast"
+              },
+              "recordFromStart": {
+                "type": "boolean",
+                "description": "Archive the broadcast as a video (default true)"
+              },
+              "enableEmbed": {
+                "type": "boolean",
+                "description": "Allow embedding the player on other sites"
+              },
+              "enableClosedCaptions": {
+                "type": "boolean",
+                "description": "Enable closed captions (legacy flag; prefer closedCaptionsType)"
+              },
+              "closedCaptionsType": {
+                "type": "string",
+                "description": "Caption source",
+                "enum": [
+                  "closedCaptionsDisabled",
+                  "closedCaptionsHttpPost",
+                  "closedCaptionsEmbedded"
+                ]
+              },
+              "latencyPreference": {
+                "type": "string",
+                "description": "Stream latency",
+                "enum": [
+                  "normal",
+                  "low",
+                  "ultraLow"
+                ]
+              },
+              "projection": {
+                "type": "string",
+                "description": "Video projection",
+                "enum": [
+                  "rectangular",
+                  "360"
+                ]
+              },
+              "monitorStream": {
+                "type": "object",
+                "description": "Preview (monitor) stream settings",
+                "properties": {
+                  "enableMonitorStream": {
+                    "type": "boolean",
+                    "description": "Show a private monitor stream before going live; needed for the 'testing' transition"
+                  },
+                  "broadcastStreamDelayMs": {
+                    "type": "integer",
+                    "description": "Delay in ms between the monitor stream and the public broadcast"
+                  }
+                }
+              }
+            }
+          },
+          "onBehalfOfContentOwner": {
+            "type": "string",
+            "description": "Content-owner ID, for YouTube CMS partners acting for a channel they manage"
+          },
+          "onBehalfOfContentOwnerChannel": {
+            "type": "string",
+            "description": "Channel ID the content owner acts for; requires onBehalfOfContentOwner"
+          }
+        },
+        "required": [
+          "snippet",
+          "status"
+        ]
+      },
+      "query_params": [
+        "onBehalfOfContentOwner",
+        "onBehalfOfContentOwnerChannel"
+      ],
+      "mock_response": {
+        "kind": "youtube#liveBroadcast",
+        "id": "bRoAdCaSt001",
+        "snippet": {
+          "title": "Weekly Q&A",
+          "scheduledStartTime": "2026-12-10T18:00:00Z",
+          "liveChatId": "Cg0KC2JSb0FkQ2FTdDAwMQ"
+        },
+        "status": {
+          "lifeCycleStatus": "ready",
+          "privacyStatus": "unlisted",
+          "recordingStatus": "notRecording"
+        },
+        "contentDetails": {
+          "boundStreamId": "sTrEaM0001",
+          "enableAutoStart": false,
+          "latencyPreference": "low"
+        }
+      }
+    },
+    {
+      "name": "update_live_broadcast",
+      "description": "Update a live broadcast's title, description, schedule, privacy or playback settings. YouTube replaces whole objects: send the full snippet (title and scheduledStartTime are required) and, if you send contentDetails, include its monitorStream settings. Some settings (e.g. enableDvr, latencyPreference) can only change before the broadcast starts.",
+      "method": "PUT",
+      "path": "/liveBroadcasts?part=id,snippet,contentDetails,status",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Broadcast ID to update"
+          },
+          "snippet": {
+            "type": "object",
+            "description": "Broadcast details. title and scheduledStartTime are required on create and on update.",
+            "properties": {
+              "title": {
+                "type": "string",
+                "description": "Broadcast title (1-100 characters)"
+              },
+              "description": {
+                "type": "string",
+                "description": "Broadcast description (up to 5000 characters)"
+              },
+              "scheduledStartTime": {
+                "type": "string",
+                "description": "Planned start, ISO 8601 (e.g. 2026-12-10T18:00:00Z)"
+              },
+              "scheduledEndTime": {
+                "type": "string",
+                "description": "Planned end, ISO 8601 (optional)"
+              }
+            }
+          },
+          "status": {
+            "type": "object",
+            "description": "Privacy and audience settings",
+            "properties": {
+              "privacyStatus": {
+                "type": "string",
+                "description": "Who can watch",
+                "enum": [
+                  "private",
+                  "public",
+                  "unlisted"
+                ]
+              },
+              "selfDeclaredMadeForKids": {
+                "type": "boolean",
+                "description": "Declare the broadcast as made for kids"
+              }
+            }
+          },
+          "contentDetails": {
+            "type": "object",
+            "description": "Playback and stream settings. On update, include monitorStream.enableMonitorStream and broadcastStreamDelayMs whenever contentDetails is sent, otherwise YouTube resets them.",
+            "properties": {
+              "enableAutoStart": {
+                "type": "boolean",
+                "description": "Go live automatically when the bound stream starts sending data"
+              },
+              "enableAutoStop": {
+                "type": "boolean",
+                "description": "End the broadcast automatically when the stream stops"
+              },
+              "enableDvr": {
+                "type": "boolean",
+                "description": "Let viewers pause and rewind during the broadcast"
+              },
+              "recordFromStart": {
+                "type": "boolean",
+                "description": "Archive the broadcast as a video (default true)"
+              },
+              "enableEmbed": {
+                "type": "boolean",
+                "description": "Allow embedding the player on other sites"
+              },
+              "enableClosedCaptions": {
+                "type": "boolean",
+                "description": "Enable closed captions (legacy flag; prefer closedCaptionsType)"
+              },
+              "closedCaptionsType": {
+                "type": "string",
+                "description": "Caption source",
+                "enum": [
+                  "closedCaptionsDisabled",
+                  "closedCaptionsHttpPost",
+                  "closedCaptionsEmbedded"
+                ]
+              },
+              "latencyPreference": {
+                "type": "string",
+                "description": "Stream latency",
+                "enum": [
+                  "normal",
+                  "low",
+                  "ultraLow"
+                ]
+              },
+              "projection": {
+                "type": "string",
+                "description": "Video projection",
+                "enum": [
+                  "rectangular",
+                  "360"
+                ]
+              },
+              "monitorStream": {
+                "type": "object",
+                "description": "Preview (monitor) stream settings",
+                "properties": {
+                  "enableMonitorStream": {
+                    "type": "boolean",
+                    "description": "Show a private monitor stream before going live; needed for the 'testing' transition"
+                  },
+                  "broadcastStreamDelayMs": {
+                    "type": "integer",
+                    "description": "Delay in ms between the monitor stream and the public broadcast"
+                  }
+                }
+              }
+            }
+          },
+          "onBehalfOfContentOwner": {
+            "type": "string",
+            "description": "Content-owner ID, for YouTube CMS partners acting for a channel they manage"
+          },
+          "onBehalfOfContentOwnerChannel": {
+            "type": "string",
+            "description": "Channel ID the content owner acts for; requires onBehalfOfContentOwner"
+          }
+        },
+        "required": [
+          "id",
+          "snippet"
+        ]
+      },
+      "query_params": [
+        "onBehalfOfContentOwner",
+        "onBehalfOfContentOwnerChannel"
+      ],
+      "mock_response": {
+        "kind": "youtube#liveBroadcast",
+        "id": "bRoAdCaSt001",
+        "snippet": {
+          "title": "Weekly Q&A",
+          "scheduledStartTime": "2026-12-10T18:00:00Z",
+          "liveChatId": "Cg0KC2JSb0FkQ2FTdDAwMQ"
+        },
+        "status": {
+          "lifeCycleStatus": "ready",
+          "privacyStatus": "unlisted",
+          "recordingStatus": "notRecording"
+        },
+        "contentDetails": {
+          "boundStreamId": "sTrEaM0001",
+          "enableAutoStart": false,
+          "latencyPreference": "low"
+        }
+      }
+    },
+    {
+      "name": "delete_live_broadcast",
+      "description": "Delete a live broadcast. A broadcast that is live must be completed first (transition_live_broadcast to complete).",
+      "method": "DELETE",
+      "path": "/liveBroadcasts",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Broadcast ID to delete"
+          },
+          "onBehalfOfContentOwner": {
+            "type": "string",
+            "description": "Content-owner ID, for YouTube CMS partners acting for a channel they manage"
+          },
+          "onBehalfOfContentOwnerChannel": {
+            "type": "string",
+            "description": "Channel ID the content owner acts for; requires onBehalfOfContentOwner"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "mock_response": {
+        "success": true
+      }
+    },
+    {
+      "name": "bind_live_broadcast",
+      "description": "Bind a live broadcast to a live stream (the encoder ingestion point), or unbind it by omitting streamId. A broadcast must be bound before it can go live.",
+      "method": "POST",
+      "path": "/liveBroadcasts/bind",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Broadcast ID"
+          },
+          "streamId": {
+            "type": "string",
+            "description": "Stream ID to bind; omit to unbind the current stream"
+          },
+          "part": {
+            "type": "string",
+            "description": "Comma-separated parts to return: id, snippet, contentDetails, status, monetizationDetails",
+            "default": "id,snippet,contentDetails,status"
+          },
+          "onBehalfOfContentOwner": {
+            "type": "string",
+            "description": "Content-owner ID, for YouTube CMS partners acting for a channel they manage"
+          },
+          "onBehalfOfContentOwnerChannel": {
+            "type": "string",
+            "description": "Channel ID the content owner acts for; requires onBehalfOfContentOwner"
+          }
+        },
+        "required": [
+          "id",
+          "part"
+        ]
+      },
+      "query_params": [
+        "id",
+        "streamId",
+        "part",
+        "onBehalfOfContentOwner",
+        "onBehalfOfContentOwnerChannel"
+      ],
+      "body_none": true,
+      "mock_response": {
+        "kind": "youtube#liveBroadcast",
+        "id": "bRoAdCaSt001",
+        "snippet": {
+          "title": "Weekly Q&A",
+          "scheduledStartTime": "2026-12-10T18:00:00Z",
+          "liveChatId": "Cg0KC2JSb0FkQ2FTdDAwMQ"
+        },
+        "status": {
+          "lifeCycleStatus": "ready",
+          "privacyStatus": "unlisted",
+          "recordingStatus": "notRecording"
+        },
+        "contentDetails": {
+          "boundStreamId": "sTrEaM0001",
+          "enableAutoStart": false,
+          "latencyPreference": "low"
+        }
+      }
+    },
+    {
+      "name": "transition_live_broadcast",
+      "description": "Move a broadcast to testing, live or complete. The bound stream must be active (encoder sending data, see list_live_streams status.streamStatus) before 'testing' or 'live'. 'testing' requires monitorStream to be enabled; with it disabled go straight to 'live'. 'complete' ends the broadcast for good. Transitions take a few seconds; poll list_live_broadcasts for status.lifeCycleStatus.",
+      "method": "POST",
+      "path": "/liveBroadcasts/transition",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Broadcast ID"
+          },
+          "broadcastStatus": {
+            "type": "string",
+            "description": "Target state",
+            "enum": [
+              "testing",
+              "live",
+              "complete"
+            ]
+          },
+          "part": {
+            "type": "string",
+            "description": "Comma-separated parts to return: id, snippet, contentDetails, status, monetizationDetails",
+            "default": "id,snippet,contentDetails,status"
+          },
+          "onBehalfOfContentOwner": {
+            "type": "string",
+            "description": "Content-owner ID, for YouTube CMS partners acting for a channel they manage"
+          },
+          "onBehalfOfContentOwnerChannel": {
+            "type": "string",
+            "description": "Channel ID the content owner acts for; requires onBehalfOfContentOwner"
+          }
+        },
+        "required": [
+          "id",
+          "broadcastStatus",
+          "part"
+        ]
+      },
+      "query_params": [
+        "id",
+        "broadcastStatus",
+        "part",
+        "onBehalfOfContentOwner",
+        "onBehalfOfContentOwnerChannel"
+      ],
+      "body_none": true,
+      "mock_response": {
+        "kind": "youtube#liveBroadcast",
+        "id": "bRoAdCaSt001",
+        "snippet": {
+          "title": "Weekly Q&A",
+          "scheduledStartTime": "2026-12-10T18:00:00Z",
+          "liveChatId": "Cg0KC2JSb0FkQ2FTdDAwMQ"
+        },
+        "status": {
+          "lifeCycleStatus": "ready",
+          "privacyStatus": "unlisted",
+          "recordingStatus": "notRecording"
+        },
+        "contentDetails": {
+          "boundStreamId": "sTrEaM0001",
+          "enableAutoStart": false,
+          "latencyPreference": "low"
+        }
+      }
+    },
+    {
+      "name": "insert_live_cuepoint",
+      "description": "Insert an ad break (cuepoint) into a live broadcast that is currently live and monetized. Omit insertionOffsetTimeMs and walltimeMs to insert it immediately.",
+      "method": "POST",
+      "path": "/liveBroadcasts/cuepoint",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Broadcast ID (must be live)"
+          },
+          "cueType": {
+            "type": "string",
+            "description": "Cuepoint type",
+            "enum": [
+              "cueTypeAd"
+            ]
+          },
+          "durationSecs": {
+            "type": "integer",
+            "description": "Ad break length in seconds (default 30)"
+          },
+          "insertionOffsetTimeMs": {
+            "type": "integer",
+            "description": "Offset in ms from the start of the monitor stream; -1 or omitted means now. Not allowed with walltimeMs"
+          },
+          "walltimeMs": {
+            "type": "integer",
+            "description": "Wall-clock time (Unix epoch ms) to insert the ad break. Not allowed with insertionOffsetTimeMs"
+          },
+          "onBehalfOfContentOwner": {
+            "type": "string",
+            "description": "Content-owner ID, for YouTube CMS partners acting for a channel they manage"
+          },
+          "onBehalfOfContentOwnerChannel": {
+            "type": "string",
+            "description": "Channel ID the content owner acts for; requires onBehalfOfContentOwner"
+          }
+        },
+        "required": [
+          "id",
+          "cueType"
+        ]
+      },
+      "query_params": [
+        "id",
+        "onBehalfOfContentOwner",
+        "onBehalfOfContentOwnerChannel"
+      ],
+      "mock_response": {
+        "id": "cue001",
+        "cueType": "cueTypeAd",
+        "durationSecs": 30
+      }
+    },
+    {
+      "name": "list_live_streams",
+      "description": "List live streams (encoder ingestion points). cdn.ingestionInfo holds the ingestion URL and stream key (streamName) to put in the encoder; status.streamStatus shows whether data is arriving (active) and status.healthStatus its quality.",
+      "method": "GET",
+      "path": "/liveStreams",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "part": {
+            "type": "string",
+            "description": "Comma-separated parts to return: id, snippet, cdn, contentDetails, status",
+            "default": "id,snippet,cdn,contentDetails,status"
+          },
+          "mine": {
+            "type": "boolean",
+            "description": "List the authenticated channel's streams"
+          },
+          "id": {
+            "type": "string",
+            "description": "Comma-separated stream IDs"
+          },
+          "maxResults": {
+            "type": "integer",
+            "description": "Max results (0-50)",
+            "default": 25
+          },
+          "pageToken": {
+            "type": "string",
+            "description": "Page token for pagination"
+          },
+          "onBehalfOfContentOwner": {
+            "type": "string",
+            "description": "Content-owner ID, for YouTube CMS partners acting for a channel they manage"
+          },
+          "onBehalfOfContentOwnerChannel": {
+            "type": "string",
+            "description": "Channel ID the content owner acts for; requires onBehalfOfContentOwner"
+          }
+        },
+        "required": [
+          "part"
+        ]
+      },
+      "mock_response": {
+        "kind": "youtube#liveStreamListResponse",
+        "items": [
+          {
+            "kind": "youtube#liveStream",
+            "id": "sTrEaM0001",
+            "snippet": {
+              "title": "Studio encoder"
+            },
+            "cdn": {
+              "ingestionType": "rtmp",
+              "resolution": "1080p",
+              "frameRate": "30fps",
+              "ingestionInfo": {
+                "streamName": "abcd-efgh-ijkl-mnop",
+                "ingestionAddress": "rtmp://a.rtmp.youtube.com/live2",
+                "backupIngestionAddress": "rtmp://b.rtmp.youtube.com/live2?backup=1"
+              }
+            },
+            "status": {
+              "streamStatus": "active",
+              "healthStatus": {
+                "status": "good"
+              }
+            }
+          }
+        ],
+        "pageInfo": {
+          "totalResults": 1,
+          "resultsPerPage": 25
+        }
+      }
+    },
+    {
+      "name": "create_live_stream",
+      "description": "Create a live stream (encoder ingestion point). The response's cdn.ingestionInfo.ingestionAddress and streamName are the RTMP/HLS URL and stream key for OBS or another encoder. A reusable stream can be bound to many broadcasts.",
+      "method": "POST",
+      "path": "/liveStreams?part=id,snippet,cdn,contentDetails,status",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "snippet": {
+            "type": "object",
+            "description": "Stream details",
+            "properties": {
+              "title": {
+                "type": "string",
+                "description": "Stream title (shown only to you)"
+              },
+              "description": {
+                "type": "string",
+                "description": "Stream description"
+              }
+            },
+            "required": [
+              "title"
+            ]
+          },
+          "cdn": {
+            "type": "object",
+            "description": "Ingestion settings. Fixed once the stream is created.",
+            "properties": {
+              "ingestionType": {
+                "type": "string",
+                "description": "Ingestion protocol",
+                "enum": [
+                  "rtmp",
+                  "hls",
+                  "dash",
+                  "webrtc"
+                ]
+              },
+              "resolution": {
+                "type": "string",
+                "description": "Input resolution; 'variable' lets YouTube detect it",
+                "enum": [
+                  "240p",
+                  "360p",
+                  "480p",
+                  "720p",
+                  "1080p",
+                  "1440p",
+                  "2160p",
+                  "variable"
+                ]
+              },
+              "frameRate": {
+                "type": "string",
+                "description": "Input frame rate",
+                "enum": [
+                  "30fps",
+                  "60fps",
+                  "variable"
+                ]
+              }
+            },
+            "required": [
+              "ingestionType",
+              "resolution",
+              "frameRate"
+            ]
+          },
+          "contentDetails": {
+            "type": "object",
+            "description": "Stream reuse settings",
+            "properties": {
+              "isReusable": {
+                "type": "boolean",
+                "description": "Keep the stream (and its key) for future broadcasts (default true)"
+              }
+            }
+          },
+          "onBehalfOfContentOwner": {
+            "type": "string",
+            "description": "Content-owner ID, for YouTube CMS partners acting for a channel they manage"
+          },
+          "onBehalfOfContentOwnerChannel": {
+            "type": "string",
+            "description": "Channel ID the content owner acts for; requires onBehalfOfContentOwner"
+          }
+        },
+        "required": [
+          "snippet",
+          "cdn"
+        ]
+      },
+      "query_params": [
+        "onBehalfOfContentOwner",
+        "onBehalfOfContentOwnerChannel"
+      ],
+      "mock_response": {
+        "kind": "youtube#liveStream",
+        "id": "sTrEaM0001",
+        "snippet": {
+          "title": "Studio encoder"
+        },
+        "cdn": {
+          "ingestionType": "rtmp",
+          "resolution": "1080p",
+          "frameRate": "30fps",
+          "ingestionInfo": {
+            "streamName": "abcd-efgh-ijkl-mnop",
+            "ingestionAddress": "rtmp://a.rtmp.youtube.com/live2",
+            "backupIngestionAddress": "rtmp://b.rtmp.youtube.com/live2?backup=1"
+          }
+        },
+        "status": {
+          "streamStatus": "active",
+          "healthStatus": {
+            "status": "good"
+          }
+        }
+      }
+    },
+    {
+      "name": "update_live_stream",
+      "description": "Update a live stream's title or description. Send the full snippet and the original cdn values; ingestion settings cannot change once the stream exists.",
+      "method": "PUT",
+      "path": "/liveStreams?part=id,snippet,cdn,contentDetails,status",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Stream ID to update"
+          },
+          "snippet": {
+            "type": "object",
+            "description": "Stream details",
+            "properties": {
+              "title": {
+                "type": "string",
+                "description": "Stream title (shown only to you)"
+              },
+              "description": {
+                "type": "string",
+                "description": "Stream description"
+              }
+            },
+            "required": [
+              "title"
+            ]
+          },
+          "cdn": {
+            "type": "object",
+            "description": "Ingestion settings. Fixed once the stream is created.",
+            "properties": {
+              "ingestionType": {
+                "type": "string",
+                "description": "Ingestion protocol",
+                "enum": [
+                  "rtmp",
+                  "hls",
+                  "dash",
+                  "webrtc"
+                ]
+              },
+              "resolution": {
+                "type": "string",
+                "description": "Input resolution; 'variable' lets YouTube detect it",
+                "enum": [
+                  "240p",
+                  "360p",
+                  "480p",
+                  "720p",
+                  "1080p",
+                  "1440p",
+                  "2160p",
+                  "variable"
+                ]
+              },
+              "frameRate": {
+                "type": "string",
+                "description": "Input frame rate",
+                "enum": [
+                  "30fps",
+                  "60fps",
+                  "variable"
+                ]
+              }
+            },
+            "required": [
+              "ingestionType",
+              "resolution",
+              "frameRate"
+            ]
+          },
+          "contentDetails": {
+            "type": "object",
+            "description": "Stream reuse settings",
+            "properties": {
+              "isReusable": {
+                "type": "boolean",
+                "description": "Keep the stream (and its key) for future broadcasts (default true)"
+              }
+            }
+          },
+          "onBehalfOfContentOwner": {
+            "type": "string",
+            "description": "Content-owner ID, for YouTube CMS partners acting for a channel they manage"
+          },
+          "onBehalfOfContentOwnerChannel": {
+            "type": "string",
+            "description": "Channel ID the content owner acts for; requires onBehalfOfContentOwner"
+          }
+        },
+        "required": [
+          "id",
+          "snippet",
+          "cdn"
+        ]
+      },
+      "query_params": [
+        "onBehalfOfContentOwner",
+        "onBehalfOfContentOwnerChannel"
+      ],
+      "mock_response": {
+        "kind": "youtube#liveStream",
+        "id": "sTrEaM0001",
+        "snippet": {
+          "title": "Studio encoder"
+        },
+        "cdn": {
+          "ingestionType": "rtmp",
+          "resolution": "1080p",
+          "frameRate": "30fps",
+          "ingestionInfo": {
+            "streamName": "abcd-efgh-ijkl-mnop",
+            "ingestionAddress": "rtmp://a.rtmp.youtube.com/live2",
+            "backupIngestionAddress": "rtmp://b.rtmp.youtube.com/live2?backup=1"
+          }
+        },
+        "status": {
+          "streamStatus": "active",
+          "healthStatus": {
+            "status": "good"
+          }
+        }
+      }
+    },
+    {
+      "name": "delete_live_stream",
+      "description": "Delete a live stream. It must not be bound to a broadcast that is live.",
+      "method": "DELETE",
+      "path": "/liveStreams",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Stream ID to delete"
+          },
+          "onBehalfOfContentOwner": {
+            "type": "string",
+            "description": "Content-owner ID, for YouTube CMS partners acting for a channel they manage"
+          },
+          "onBehalfOfContentOwnerChannel": {
+            "type": "string",
+            "description": "Channel ID the content owner acts for; requires onBehalfOfContentOwner"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "mock_response": {
+        "success": true
+      }
+    },
+    {
+      "name": "list_live_chat_messages",
+      "description": "Read messages from a live chat. Pass nextPageToken from the previous response as pageToken to get only new messages, and wait pollingIntervalMillis before polling again. offlineAt is set once the chat has ended.",
+      "method": "GET",
+      "path": "/liveChat/messages",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "liveChatId": {
+            "type": "string",
+            "description": "Live chat ID, from a broadcast's snippet.liveChatId (list_live_broadcasts)"
+          },
+          "part": {
+            "type": "string",
+            "description": "Comma-separated parts: id, snippet, authorDetails",
+            "default": "id,snippet,authorDetails"
+          },
+          "maxResults": {
+            "type": "integer",
+            "description": "Messages per page (200-2000, default 500)"
+          },
+          "pageToken": {
+            "type": "string",
+            "description": "nextPageToken from the previous call"
+          },
+          "profileImageSize": {
+            "type": "integer",
+            "description": "Author avatar size in pixels (16-720, default 88)"
+          },
+          "hl": {
+            "type": "string",
+            "description": "Language for currency/amount display in Super Chat events (e.g. en, fr)"
+          }
+        },
+        "required": [
+          "liveChatId",
+          "part"
+        ]
+      },
+      "mock_response": {
+        "kind": "youtube#liveChatMessageListResponse",
+        "pollingIntervalMillis": 5000,
+        "nextPageToken": "GIDg5bz-3_YC",
+        "items": [
+          {
+            "kind": "youtube#liveChatMessage",
+            "id": "LCC.msg001",
+            "snippet": {
+              "type": "textMessageEvent",
+              "liveChatId": "Cg0KC2JSb0FkQ2FTdDAwMQ",
+              "publishedAt": "2026-12-10T18:05:00Z",
+              "displayMessage": "Hello!"
+            },
+            "authorDetails": {
+              "channelId": "UC0000000000000000000002",
+              "displayName": "Viewer",
+              "isChatModerator": false
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "send_live_chat_message",
+      "description": "Post a text message to a live chat as the authenticated channel.",
+      "method": "POST",
+      "path": "/liveChat/messages?part=snippet",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "snippet": {
+            "type": "object",
+            "description": "Message to post",
+            "properties": {
+              "liveChatId": {
+                "type": "string",
+                "description": "Live chat ID, from a broadcast's snippet.liveChatId (list_live_broadcasts)"
+              },
+              "type": {
+                "type": "string",
+                "description": "Message type; always textMessageEvent",
+                "enum": [
+                  "textMessageEvent"
+                ]
+              },
+              "textMessageDetails": {
+                "type": "object",
+                "description": "Message body",
+                "properties": {
+                  "messageText": {
+                    "type": "string",
+                    "description": "Text to post (up to 200 characters)"
+                  }
+                },
+                "required": [
+                  "messageText"
+                ]
+              }
+            },
+            "required": [
+              "liveChatId",
+              "type",
+              "textMessageDetails"
+            ]
+          }
+        },
+        "required": [
+          "snippet"
+        ]
+      },
+      "mock_response": {
+        "kind": "youtube#liveChatMessage",
+        "id": "LCC.msg001",
+        "snippet": {
+          "type": "textMessageEvent",
+          "liveChatId": "Cg0KC2JSb0FkQ2FTdDAwMQ",
+          "publishedAt": "2026-12-10T18:05:00Z",
+          "displayMessage": "Hello!"
+        },
+        "authorDetails": {
+          "channelId": "UC0000000000000000000002",
+          "displayName": "Viewer",
+          "isChatModerator": false
+        }
+      }
+    },
+    {
+      "name": "delete_live_chat_message",
+      "description": "Delete a message from a live chat. Requires the channel owner or a moderator.",
+      "method": "DELETE",
+      "path": "/liveChat/messages",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Chat message ID to delete"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "mock_response": {
+        "success": true
+      }
+    },
+    {
+      "name": "list_live_chat_moderators",
+      "description": "List the moderators of a live chat. Only the broadcast owner can call this.",
+      "method": "GET",
+      "path": "/liveChat/moderators",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "liveChatId": {
+            "type": "string",
+            "description": "Live chat ID, from a broadcast's snippet.liveChatId (list_live_broadcasts)"
+          },
+          "part": {
+            "type": "string",
+            "description": "Comma-separated parts: id, snippet",
+            "default": "id,snippet"
+          },
+          "maxResults": {
+            "type": "integer",
+            "description": "Max results (0-50, default 5)"
+          },
+          "pageToken": {
+            "type": "string",
+            "description": "Page token for pagination"
+          }
+        },
+        "required": [
+          "liveChatId",
+          "part"
+        ]
+      },
+      "mock_response": {
+        "kind": "youtube#liveChatModeratorListResponse",
+        "items": [
+          {
+            "id": "mod001",
+            "snippet": {
+              "liveChatId": "Cg0KC2JSb0FkQ2FTdDAwMQ",
+              "moderatorDetails": {
+                "channelId": "UC0000000000000000000003",
+                "displayName": "Helper"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "add_live_chat_moderator",
+      "description": "Make a channel a moderator of a live chat. Only the broadcast owner can call this.",
+      "method": "POST",
+      "path": "/liveChat/moderators?part=snippet",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "snippet": {
+            "type": "object",
+            "description": "Moderator to add",
+            "properties": {
+              "liveChatId": {
+                "type": "string",
+                "description": "Live chat ID, from a broadcast's snippet.liveChatId (list_live_broadcasts)"
+              },
+              "moderatorDetails": {
+                "type": "object",
+                "description": "Channel to promote",
+                "properties": {
+                  "channelId": {
+                    "type": "string",
+                    "description": "Channel ID of the new moderator"
+                  }
+                },
+                "required": [
+                  "channelId"
+                ]
+              }
+            },
+            "required": [
+              "liveChatId",
+              "moderatorDetails"
+            ]
+          }
+        },
+        "required": [
+          "snippet"
+        ]
+      },
+      "mock_response": {
+        "id": "mod001",
+        "snippet": {
+          "liveChatId": "Cg0KC2JSb0FkQ2FTdDAwMQ",
+          "moderatorDetails": {
+            "channelId": "UC0000000000000000000003"
+          }
+        }
+      }
+    },
+    {
+      "name": "remove_live_chat_moderator",
+      "description": "Remove a moderator from a live chat, using the moderator ID from list_live_chat_moderators (not the channel ID).",
+      "method": "DELETE",
+      "path": "/liveChat/moderators",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Moderator ID from list_live_chat_moderators"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "mock_response": {
+        "success": true
+      }
+    },
+    {
+      "name": "ban_live_chat_user",
+      "description": "Ban a viewer from a live chat, permanently or for a set time. Requires the channel owner or a moderator. Keep the returned ban ID to lift the ban later.",
+      "method": "POST",
+      "path": "/liveChat/bans?part=snippet",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "snippet": {
+            "type": "object",
+            "description": "Ban details",
+            "properties": {
+              "liveChatId": {
+                "type": "string",
+                "description": "Live chat ID, from a broadcast's snippet.liveChatId (list_live_broadcasts)"
+              },
+              "type": {
+                "type": "string",
+                "description": "Ban type",
+                "enum": [
+                  "permanent",
+                  "temporary"
+                ]
+              },
+              "banDurationSeconds": {
+                "type": "integer",
+                "description": "Ban length in seconds; only for temporary bans (default 300)"
+              },
+              "bannedUserDetails": {
+                "type": "object",
+                "description": "Viewer to ban",
+                "properties": {
+                  "channelId": {
+                    "type": "string",
+                    "description": "Channel ID of the viewer (authorDetails.channelId in chat messages)"
+                  }
+                },
+                "required": [
+                  "channelId"
+                ]
+              }
+            },
+            "required": [
+              "liveChatId",
+              "type",
+              "bannedUserDetails"
+            ]
+          }
+        },
+        "required": [
+          "snippet"
+        ]
+      },
+      "mock_response": {
+        "kind": "youtube#liveChatBan",
+        "id": "ban001",
+        "snippet": {
+          "liveChatId": "Cg0KC2JSb0FkQ2FTdDAwMQ",
+          "type": "temporary",
+          "banDurationSeconds": 300
+        }
+      }
+    },
+    {
+      "name": "unban_live_chat_user",
+      "description": "Lift a live chat ban, using the ban ID returned by ban_live_chat_user.",
+      "method": "DELETE",
+      "path": "/liveChat/bans",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Ban ID from ban_live_chat_user"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "mock_response": {
+        "success": true
+      }
+    },
+    {
+      "name": "list_super_chat_events",
+      "description": "List Super Chat and Super Sticker purchases on the authenticated channel's live streams from the last 30 days, with amount, currency, supporter and message.",
+      "method": "GET",
+      "path": "/superChatEvents",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "part": {
+            "type": "string",
+            "description": "Parts to return; only snippet is supported",
+            "default": "snippet"
+          },
+          "maxResults": {
+            "type": "integer",
+            "description": "Max results (1-50, default 5)"
+          },
+          "pageToken": {
+            "type": "string",
+            "description": "Page token for pagination"
+          },
+          "hl": {
+            "type": "string",
+            "description": "Language for displayString amounts (e.g. en, fr)"
+          }
+        },
+        "required": [
+          "part"
+        ]
+      },
+      "mock_response": {
+        "kind": "youtube#superChatEventListResponse",
+        "items": [
+          {
+            "id": "sc001",
+            "snippet": {
+              "channelId": "UC0000000000000000000001",
+              "supporterDetails": {
+                "displayName": "Fan"
+              },
+              "amountMicros": "5000000",
+              "currency": "USD",
+              "displayString": "$5.00",
+              "commentText": "Great stream!",
+              "createdAt": "2026-12-10T18:20:00Z"
+            }
+          }
+        ]
       }
     }
   ]
