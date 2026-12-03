@@ -8,8 +8,7 @@ package main
 //   - Ordinary installations it may call. A hosted backend uses shared apps:
 //     billing, storage, domains. The call is one-way; the target gets no
 //     access back.
-//   - A platform administrator's dashboard session, so someone can open its
-//     panel and configure it.
+//   - A platform administrator's dashboard session.
 //
 // Nothing here makes it findable: it is still absent from app lists, name
 // lookups, agents and the Helper, and every caller must name it by id.

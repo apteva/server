@@ -115,9 +115,6 @@ type privateInstallView struct {
 	// installations it may call.
 	CallerAPIKeys []privateInstallKey    `json:"caller_api_keys"`
 	Targets       []privateInstallTarget `json:"targets"`
-	// PanelOpens says whether the app's panel can address this installation
-	// (the app declares it); the dashboard offers "Open" only then.
-	PanelOpens bool `json:"panel_opens"`
 }
 
 // GET /api/apps/private
@@ -305,16 +302,8 @@ func (s *Server) listPrivateInstalls(only ...int64) ([]privateInstallView, error
 		var manifest struct {
 			DisplayName string `json:"display_name"`
 			Icon        string `json:"icon"`
-			Provides    struct {
-				UIPanels []struct {
-					InstallScoped bool `json:"install_scoped"`
-				} `json:"ui_panels"`
-			} `json:"provides"`
 		}
 		_ = json.Unmarshal([]byte(manifestJSON), &manifest)
-		for _, panel := range manifest.Provides.UIPanels {
-			v.PanelOpens = v.PanelOpens || panel.InstallScoped
-		}
 		keys, targets := []int64{}, []int64{}
 		_ = json.Unmarshal([]byte(keysJSON), &keys)
 		_ = json.Unmarshal([]byte(targetsJSON), &targets)
