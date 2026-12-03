@@ -108,6 +108,10 @@ func (s *Store) migrateAppInstallations() error {
 	for _, ddl := range []string{
 		`ALTER TABLE app_installs ADD COLUMN private INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE app_installs ADD COLUMN private_callers_json TEXT NOT NULL DEFAULT '[]'`,
+		// API keys that may call it, and ordinary installs it may call
+		// (apps_private_access.go).
+		`ALTER TABLE app_installs ADD COLUMN private_caller_keys_json TEXT NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE app_installs ADD COLUMN private_targets_json TEXT NOT NULL DEFAULT '[]'`,
 	} {
 		if _, err = tx.Exec(ddl); err != nil && !isRuntimeDuplicateColumn(err) {
 			return err

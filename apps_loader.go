@@ -683,11 +683,17 @@ func (s *Server) handleAppProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A private installation serves its allowed apps through app calls. Here
-	// only its public routes (provider webhooks) and its own credential pass.
+	// pass only its public routes (provider webhooks), its own credential,
+	// the API keys an administrator listed as callers, and a platform
+	// administrator's dashboard session (see privateInstallAdmits).
 	if entry.Private {
 		ownCredential, _ := strconv.ParseInt(r.Header.Get("X-Apteva-App-Install-ID"), 10, 64)
-		if ownCredential != entry.InstallID && !appProxyRouteIsNoAuth(entry, tail, corsRequestedMethod(r)) {
-			http.Error(w, "private installation: reachable only by the apps allowed to call it", http.StatusForbidden)
+		if ownCredential != entry.InstallID && !appProxyRouteIsNoAuth(entry, tail, corsRequestedMethod(r)) && !s.privateInstallAdmits(r, entry.InstallID) {
+			if requestFromAgentGateway(r) {
+				http.Error(w, "app not installed: "+appName, http.StatusNotFound)
+				return
+			}
+			http.Error(w, "private installation: reachable only by the apps and API keys allowed to call it", http.StatusForbidden)
 			return
 		}
 	}

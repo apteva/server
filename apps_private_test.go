@@ -189,8 +189,10 @@ func TestPrivateInstallCallRule(t *testing.T) {
 		t.Fatalf("other caller: %d %s", w.Code, w.Body.String())
 	}
 
-	// A private installation reaches only private installations that allow it.
-	if _, w := call(privateCaller, normal); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "only private") {
+	// A private installation reaches only private installations that allow
+	// it, and the ordinary ones an administrator lists (see
+	// TestPrivateInstallCallsOnlyListedOrdinaryInstalls).
+	if _, w := call(privateCaller, normal); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "not allowed to call") {
 		t.Fatalf("private to ordinary: %d %s", w.Code, w.Body.String())
 	}
 	if _, w := call(privateCaller); w.Code < 400 {

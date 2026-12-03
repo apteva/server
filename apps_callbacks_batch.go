@@ -100,8 +100,10 @@ func (s *Server) authorizeAppCallback(w http.ResponseWriter, installID int64, ta
 			return nil, false
 		}
 		// Being on a private installation's caller list binds the caller to it.
+		// So does an administrator listing the target for a private caller.
 		bound := appBindingAllowsInstallation(caller, targetAppName, targetInstallID) ||
-			s.privateAppCallError(installID, targetInstallID) == nil && s.isPrivateInstall(targetInstallID)
+			s.privateAppCallError(installID, targetInstallID) == nil && s.isPrivateInstall(targetInstallID) ||
+			s.privateTargetAllowed(installID, targetInstallID)
 		if !bound && !(caller.manifest.Requires.DynamicAppCalls && isOfficialCaller(&caller.manifest)) {
 			http.Error(w, "target installation is not bound", 403)
 			return nil, false
