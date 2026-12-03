@@ -1193,10 +1193,30 @@ func (s *Server) handleInstallApp(w http.ResponseWriter, r *http.Request) {
 		// non-null binding; the install handler validates this
 		// after parsing the manifest.
 		Bindings map[string]any `json:"bindings"`
+		// For a private installation: who may call it and what it may
+		// call, so a backend can be wired in one request.
+		PrivateCallers    []int64 `json:"private_caller_install_ids,omitempty"`
+		PrivateCallerKeys []int64 `json:"private_caller_api_key_ids,omitempty"`
+		PrivateTargets    []int64 `json:"private_target_install_ids,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
+	}
+	if !body.Private && (len(body.PrivateCallers) > 0 || len(body.PrivateCallerKeys) > 0 || len(body.PrivateTargets) > 0) {
+		http.Error(w, "private_* lists apply only to a private installation", http.StatusBadRequest)
+		return
+	}
+	if body.Private {
+		// Refuse a bad list before anything is installed.
+		if _, err := s.validatePrivateCallerKeys(body.PrivateCallerKeys); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if _, err := s.validatePrivateTargets(0, body.ProjectID, body.PrivateTargets); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 	}
 	if body.Private {
 		if requestFromAgentGateway(r) || body.ReuseExisting {
@@ -1457,6 +1477,34 @@ func (s *Server) handleInstallApp(w http.ResponseWriter, r *http.Request) {
 	installID, _ := res.LastInsertId()
 	log.Printf("[APPS] install user=%d app=%s install=%d project=%q version=%s",
 		userID, manifest.Name, installID, body.ProjectID, manifest.Version)
+	if body.Private {
+		for _, apply := range []func() (*privateInstallView, int, error){
+			func() (*privateInstallView, int, error) {
+				if len(body.PrivateCallers) == 0 {
+					return nil, 0, nil
+				}
+				return s.setPrivateInstallCallers(installID, body.PrivateCallers)
+			},
+			func() (*privateInstallView, int, error) {
+				if len(body.PrivateCallerKeys) == 0 {
+					return nil, 0, nil
+				}
+				return s.setPrivateInstallCallerKeys(installID, body.PrivateCallerKeys)
+			},
+			func() (*privateInstallView, int, error) {
+				if len(body.PrivateTargets) == 0 {
+					return nil, 0, nil
+				}
+				return s.setPrivateInstallTargets(installID, body.PrivateTargets)
+			},
+		} {
+			if _, _, err := apply(); err != nil {
+				// The installation exists and stays closed; its lists can
+				// be set again from Private apps.
+				log.Printf("[APPS] private install=%d access list not applied: %v", installID, err)
+			}
+		}
+	}
 
 	// Skills shipped by this manifest. Best-effort — a body_file
 	// fetch failure logs but doesn't fail the install (the rest of

@@ -1224,6 +1224,12 @@ func main() {
 			http.Error(w, "a private installation cannot be a default app for agents", http.StatusConflict)
 			return
 		}
+		// A private installation's settings, bindings, upgrades and tools are
+		// a platform administrator's alone. A project role is not enough:
+		// its bindings decide which of the project's apps it may call.
+		if !s.privateInstallAdminOnly(w, r, installID) {
+			return
+		}
 		need := ProjectViewer
 		if r.Method != http.MethodGet {
 			need = ProjectEditor
