@@ -1,0 +1,805 @@
+{
+  "slug": "refuseless",
+  "name": "Refuseless",
+  "description": "OpenAI-compatible hosted inference for a named lineup of abliterated (refusal-removed) open-weight models (GLM 5.3, DeepSeek V4.1 Flash, Kimi K3.1 Pro) plus some standard-weight models. Chat completions, legacy completions, Responses and Anthropic Messages surfaces, reasoning-effort control, tool calling, image input via base64 data URLs, embeddings where supported, token counting, model catalog with live pricing, credit balance and crypto credit top-ups. Bearer auth with abl_ keys.",
+  "logo": "https://www.google.com/s2/favicons?domain=refuseless.com&sz=128",
+  "categories": [
+    "ai",
+    "llm",
+    "chat",
+    "vision",
+    "embeddings",
+    "uncensored",
+    "abliteration"
+  ],
+  "base_url": "https://api.refuseless.com/v1",
+  "auth": {
+    "types": [
+      "bearer"
+    ],
+    "headers": {
+      "Authorization": "Bearer {{token}}"
+    },
+    "credential_fields": [
+      {
+        "name": "token",
+        "label": "API Key",
+        "description": "Your Refuseless API key (abl_...), created in the console at https://refuseless.com/console."
+      }
+    ]
+  },
+  "health_check": {
+    "tool": "get_credits"
+  },
+  "tools": [
+    {
+      "name": "chat_completion",
+      "description": "Create an OpenAI-compatible chat completion (POST /v1/chat/completions, non-streaming). Returns {id, choices[].message{content, reasoning_content, tool_calls}, finish_reason, usage{prompt_tokens, completion_tokens, prompt_tokens_details.cached_tokens}}. reasoning_content carries the chain of thought (<think> spans are split out of content). Images: image_url parts with inline base64 data URLs only (remote https URLs return 400); models with vision=false replace images with a note. Each request holds its worst-case cost in credits up front; max_tokens is clamped to what your balance can cover. Sampling parameters (temperature, top_p, ...) are not documented for this endpoint.",
+      "method": "POST",
+      "path": "/chat/completions",
+      "timeout_ms": 600000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Catalog model id, e.g. glm-5.3-abliterated (text only), glm-5.3-flash-abliterated, deepseek-v4.1-flash-abliterated, deepseek-v4.1-flash-abliterated-fast, kimi-k3.1-pro-abliterated, or standard-weight deepseek-v4.1-flash-fast, kimi-k3.1-pro, minimax-m3.1-flash, gemma-4-26b-storyteller. Call list_models for the live lineup, prices, vision flag and allowed reasoning levels."
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "OpenAI chat messages {role: system|user|assistant|tool, content, tool_calls, tool_call_id}. Images: content parts {type:'image_url', image_url:{url:'data:image/png;base64,...'}} (PNG, JPEG, GIF, WebP)."
+          },
+          "max_tokens": {
+            "type": "integer",
+            "description": "Output limit. Defaults to the model's max output (else context minus prompt), clamped to your credit reservation."
+          },
+          "max_completion_tokens": {
+            "type": "integer",
+            "description": "Alias of max_tokens."
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "OpenAI function tools [{type:'function', function:{name, description, parameters}}]. Counted toward the input-token reservation."
+          },
+          "tool_choice": {
+            "description": "Passed through, e.g. 'auto', 'none', 'required' or {type:'function', function:{name}}.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object"
+              }
+            ]
+          },
+          "response_format": {
+            "type": "object",
+            "description": "Passed through to the model, e.g. {type:'json_object'} or {type:'json_schema', json_schema:{...}}."
+          },
+          "reasoning_effort": {
+            "type": "string",
+            "enum": [
+              "off",
+              "low",
+              "high",
+              "max"
+            ],
+            "description": "Reasoning level. Only off/low/high/max are accepted (minimal/medium/xhigh return 400), and only the levels in the model's reasoning_efforts (see list_models); 'off' disables reasoning where allowed. Unset = the model's reasoning_default (usually low)."
+          },
+          "prompt_cache_key": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "Groups requests onto the same backend so they reuse its prompt cache (one key per conversation or shared system prompt). Cached tokens bill at the model's cache rate."
+          }
+        },
+        "required": [
+          "model",
+          "messages"
+        ]
+      },
+      "mock_response": {
+        "id": "chatcmpl-abc123",
+        "object": "chat.completion",
+        "created": 1700000000,
+        "model": "glm-5.3-abliterated",
+        "choices": [
+          {
+            "index": 0,
+            "message": {
+              "role": "assistant",
+              "content": "...",
+              "tool_calls": [],
+              "reasoning_content": "..."
+            },
+            "finish_reason": "stop"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 12,
+          "completion_tokens": 64,
+          "total_tokens": 76
+        }
+      }
+    },
+    {
+      "name": "text_completion",
+      "description": "Legacy text completion (POST /v1/completions, non-streaming). The prompt is adapted to a chat message; no tool-calling or reasoning channel (tool_calls finish reasons map to stop). Returns {choices[].text, finish_reason, usage}. Prefer chat_completion.",
+      "method": "POST",
+      "path": "/completions",
+      "timeout_ms": 600000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Catalog model id, e.g. glm-5.3-abliterated (text only), glm-5.3-flash-abliterated, deepseek-v4.1-flash-abliterated, deepseek-v4.1-flash-abliterated-fast, kimi-k3.1-pro-abliterated, or standard-weight deepseek-v4.1-flash-fast, kimi-k3.1-pro, minimax-m3.1-flash, gemma-4-26b-storyteller. Call list_models for the live lineup, prices, vision flag and allowed reasoning levels."
+          },
+          "prompt": {
+            "description": "Prompt string, or array of strings (joined with newlines).",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "max_tokens": {
+            "type": "integer",
+            "description": "Defaults to the model's max output, else context minus prompt."
+          }
+        },
+        "required": [
+          "model",
+          "prompt"
+        ]
+      },
+      "mock_response": {
+        "id": "cmpl-abc123",
+        "object": "text_completion",
+        "created": 1700000000,
+        "model": "glm-5.3-abliterated",
+        "choices": [
+          {
+            "index": 0,
+            "text": "...",
+            "finish_reason": "stop"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 8,
+          "completion_tokens": 64,
+          "total_tokens": 72
+        }
+      }
+    },
+    {
+      "name": "create_response",
+      "description": "Create a response with the OpenAI Responses API shape (POST /v1/responses, non-streaming). Stateless: previous_response_id and stored conversations are not supported, so send the full history in input. Returns {id, status (completed|incomplete), output[] (message, reasoning, function_call items), usage{input_tokens, output_tokens, input_tokens_details.cached_tokens}}. Images: input_image parts with image_url set to a base64 data URL.",
+      "method": "POST",
+      "path": "/responses",
+      "timeout_ms": 600000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Catalog model id, e.g. glm-5.3-abliterated (text only), glm-5.3-flash-abliterated, deepseek-v4.1-flash-abliterated, deepseek-v4.1-flash-abliterated-fast, kimi-k3.1-pro-abliterated, or standard-weight deepseek-v4.1-flash-fast, kimi-k3.1-pro, minimax-m3.1-flash, gemma-4-26b-storyteller. Call list_models for the live lineup, prices, vision flag and allowed reasoning levels."
+          },
+          "input": {
+            "description": "Prompt string, or array of input items / messages.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              }
+            ]
+          },
+          "instructions": {
+            "type": "string",
+            "description": "System prompt, prepended to the input."
+          },
+          "max_output_tokens": {
+            "type": "integer",
+            "description": "Output limit (aliases max_completion_tokens, max_tokens)."
+          },
+          "temperature": {
+            "type": "number",
+            "description": "Passed through where the model supports it."
+          },
+          "top_p": {
+            "type": "number",
+            "description": "Passed through where the model supports it."
+          },
+          "stop": {
+            "description": "Stop sequences, where supported.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Function tools; calls come back as function_call output items."
+          },
+          "tool_choice": {
+            "description": "Passed through.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object"
+              }
+            ]
+          },
+          "response_format": {
+            "type": "object",
+            "description": "Passed through (text.format is also accepted)."
+          },
+          "reasoning_effort": {
+            "type": "string",
+            "enum": [
+              "off",
+              "low",
+              "high",
+              "max"
+            ],
+            "description": "Reasoning level. Only off/low/high/max are accepted (minimal/medium/xhigh return 400), and only the levels in the model's reasoning_efforts (see list_models); 'off' disables reasoning where allowed. Unset = the model's reasoning_default (usually low)."
+          },
+          "reasoning": {
+            "type": "object",
+            "description": "{effort: off|low|high|max}. Same setting as reasoning_effort; if both are sent they must match."
+          }
+        },
+        "required": [
+          "model",
+          "input"
+        ]
+      },
+      "mock_response": {
+        "id": "resp-abc123",
+        "object": "response",
+        "created_at": 1700000000,
+        "model": "glm-5.3-abliterated",
+        "status": "completed",
+        "output": [
+          {
+            "type": "message",
+            "id": "msg-abc123",
+            "status": "completed",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "...",
+                "annotations": []
+              }
+            ]
+          }
+        ],
+        "usage": {
+          "input_tokens": 12,
+          "output_tokens": 64,
+          "total_tokens": 76,
+          "input_tokens_details": {
+            "cached_tokens": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "create_message",
+      "description": "Create a message with the Anthropic Messages API shape (POST /v1/messages, non-streaming). Returns {id, content[] (thinking, text, tool_use blocks), stop_reason (end_turn|max_tokens|tool_use), usage{input_tokens, output_tokens, cache_read_input_tokens}}. thinking signatures are always empty. Errors use the Anthropic error shape.",
+      "method": "POST",
+      "path": "/messages",
+      "timeout_ms": 600000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Catalog model id, e.g. glm-5.3-abliterated (text only), glm-5.3-flash-abliterated, deepseek-v4.1-flash-abliterated, deepseek-v4.1-flash-abliterated-fast, kimi-k3.1-pro-abliterated, or standard-weight deepseek-v4.1-flash-fast, kimi-k3.1-pro, minimax-m3.1-flash, gemma-4-26b-storyteller. Call list_models for the live lineup, prices, vision flag and allowed reasoning levels."
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "user/assistant turns; content is a string or blocks (text, image with base64 source, plain-text document, tool_use, tool_result). url image sources are dropped; PDF/file documents return 400; thinking blocks are dropped from history; system/developer turns are folded into the system prompt."
+          },
+          "system": {
+            "description": "System prompt: string or array of text blocks (joined).",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              }
+            ]
+          },
+          "max_tokens": {
+            "type": "integer",
+            "description": "Output limit. Defaults to the model's max output."
+          },
+          "temperature": {
+            "type": "number"
+          },
+          "top_p": {
+            "type": "number"
+          },
+          "top_k": {
+            "type": "integer"
+          },
+          "stop_sequences": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 4,
+            "description": "Up to 4 are used. stop_reason is never stop_sequence."
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Custom tools {name, description, input_schema}. Anthropic server tools (web_search_*, code_execution_*) are skipped."
+          },
+          "tool_choice": {
+            "type": "object",
+            "description": "{type:'auto'|'any'|'none'} or {type:'tool', name}; disable_parallel_tool_use is honored."
+          },
+          "thinking": {
+            "type": "object",
+            "description": "{type: enabled|disabled|adaptive, budget_tokens}. Mapped to a reasoning level (budget <8000 low, 8000-23999 high, >=24000 max); never causes a 400."
+          },
+          "output_config": {
+            "type": "object",
+            "description": "{effort: low|medium|high|xhigh|max}; mapped to a reasoning level and wins over thinking."
+          },
+          "reasoning_effort": {
+            "type": "string",
+            "enum": [
+              "off",
+              "low",
+              "high",
+              "max"
+            ],
+            "description": "Native reasoning level off|low|high|max; wins over thinking and output_config and is validated strictly against the model's levels."
+          }
+        },
+        "required": [
+          "model",
+          "messages"
+        ]
+      },
+      "mock_response": {
+        "id": "msg_4f1c2a9e8b7d6c5a4f3e2d1c",
+        "type": "message",
+        "role": "assistant",
+        "model": "glm-5.3-abliterated",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "...",
+            "signature": ""
+          },
+          {
+            "type": "text",
+            "text": "..."
+          }
+        ],
+        "stop_reason": "end_turn",
+        "stop_sequence": null,
+        "usage": {
+          "input_tokens": 12,
+          "output_tokens": 64,
+          "cache_read_input_tokens": 0,
+          "cache_creation_input_tokens": 0
+        }
+      }
+    },
+    {
+      "name": "count_message_tokens",
+      "description": "Estimate the input tokens of a Messages request (POST /v1/messages/count_tokens). Takes the same body as create_message and returns {input_tokens}; this is the estimate used to size the credit hold. Free: nothing is billed and no model runs.",
+      "method": "POST",
+      "path": "/messages/count_tokens",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Catalog model id, e.g. glm-5.3-abliterated (text only), glm-5.3-flash-abliterated, deepseek-v4.1-flash-abliterated, deepseek-v4.1-flash-abliterated-fast, kimi-k3.1-pro-abliterated, or standard-weight deepseek-v4.1-flash-fast, kimi-k3.1-pro, minimax-m3.1-flash, gemma-4-26b-storyteller. Call list_models for the live lineup, prices, vision flag and allowed reasoning levels."
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "user/assistant turns; content is a string or blocks (text, image with base64 source, plain-text document, tool_use, tool_result). url image sources are dropped; PDF/file documents return 400; thinking blocks are dropped from history; system/developer turns are folded into the system prompt."
+          },
+          "system": {
+            "description": "System prompt: string or array of text blocks (joined).",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              }
+            ]
+          },
+          "max_tokens": {
+            "type": "integer",
+            "description": "Output limit. Defaults to the model's max output."
+          },
+          "temperature": {
+            "type": "number"
+          },
+          "top_p": {
+            "type": "number"
+          },
+          "top_k": {
+            "type": "integer"
+          },
+          "stop_sequences": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 4,
+            "description": "Up to 4 are used. stop_reason is never stop_sequence."
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Custom tools {name, description, input_schema}. Anthropic server tools (web_search_*, code_execution_*) are skipped."
+          },
+          "tool_choice": {
+            "type": "object",
+            "description": "{type:'auto'|'any'|'none'} or {type:'tool', name}; disable_parallel_tool_use is honored."
+          },
+          "thinking": {
+            "type": "object",
+            "description": "{type: enabled|disabled|adaptive, budget_tokens}. Mapped to a reasoning level (budget <8000 low, 8000-23999 high, >=24000 max); never causes a 400."
+          },
+          "output_config": {
+            "type": "object",
+            "description": "{effort: low|medium|high|xhigh|max}; mapped to a reasoning level and wins over thinking."
+          },
+          "reasoning_effort": {
+            "type": "string",
+            "enum": [
+              "off",
+              "low",
+              "high",
+              "max"
+            ],
+            "description": "Native reasoning level off|low|high|max; wins over thinking and output_config and is validated strictly against the model's levels."
+          }
+        },
+        "required": [
+          "model",
+          "messages"
+        ]
+      },
+      "mock_response": {
+        "input_tokens": 42
+      }
+    },
+    {
+      "name": "create_embedding",
+      "description": "Create OpenAI-compatible embeddings (POST /v1/embeddings). Returns {data:[{embedding, index}], usage}. Models without embedding support return 404 model_not_found and nothing is billed.",
+      "method": "POST",
+      "path": "/embeddings",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Catalog model id with embedding support."
+          },
+          "input": {
+            "description": "Text, or array of texts, to embed.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "encoding_format": {
+            "type": "string",
+            "enum": [
+              "float",
+              "base64"
+            ],
+            "description": "float (default) or base64, where supported."
+          },
+          "dimensions": {
+            "type": "integer",
+            "description": "Requested dimensions, where supported."
+          },
+          "user": {
+            "type": "string",
+            "description": "Passed through."
+          }
+        },
+        "required": [
+          "model",
+          "input"
+        ]
+      },
+      "mock_response": {
+        "object": "list",
+        "data": [
+          {
+            "object": "embedding",
+            "index": 0,
+            "embedding": [
+              0.012,
+              -0.44
+            ]
+          }
+        ],
+        "model": "glm-5.3-abliterated",
+        "usage": {
+          "prompt_tokens": 12,
+          "total_tokens": 12
+        }
+      }
+    },
+    {
+      "name": "list_models",
+      "description": "List the model lineup (GET /v1/models). Each entry has id, abliterated (filter on this, not the id suffix), vision, context_length, reasoning_efforts, reasoning_default and pricing (USD per 1M tokens for your account, with discount and long_context tiers when they apply). Includes private models granted to the key's account.",
+      "method": "GET",
+      "path": "/models",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      },
+      "mock_response": {
+        "object": "list",
+        "data": [
+          {
+            "id": "glm-5.3-flash-abliterated",
+            "object": "model",
+            "created": 1700000000,
+            "owned_by": "refuseless",
+            "abliterated": true,
+            "vision": true,
+            "context_length": 1048576,
+            "reasoning_efforts": [
+              "low",
+              "high",
+              "max"
+            ],
+            "reasoning_default": "low",
+            "pricing": {
+              "currency": "USD",
+              "input_per_m": 0.3,
+              "cached_input_per_m": 0.06,
+              "output_per_m": 1.2
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "get_model",
+      "description": "Describe one catalog model (GET /v1/models/{model}); same fields as list_models, with your account's pricing. Unknown id returns 404 model_not_found.",
+      "method": "GET",
+      "path": "/models/{model}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Catalog model id, e.g. glm-5.3-abliterated."
+          }
+        },
+        "required": [
+          "model"
+        ]
+      },
+      "mock_response": {
+        "id": "glm-5.3-flash-abliterated",
+        "object": "model",
+        "created": 1700000000,
+        "owned_by": "refuseless",
+        "abliterated": true,
+        "vision": true,
+        "context_length": 1048576,
+        "reasoning_efforts": [
+          "low",
+          "high",
+          "max"
+        ],
+        "reasoning_default": "low",
+        "pricing": {
+          "currency": "USD",
+          "input_per_m": 0.3,
+          "cached_input_per_m": 0.06,
+          "output_per_m": 1.2
+        }
+      }
+    },
+    {
+      "name": "get_credits",
+      "description": "Read the account's credit balance and this key's spend (GET /v1/credits). Free (no charge, no hold). Returns {balance, reserved, available, key_limit, key_spent, key_spent_since, unit:'usd', updated_at}. Returns 200 even when available is 0; balance excludes promo credits and plan allowances. Limited to 60 reads/minute per key.",
+      "method": "GET",
+      "path": "/credits",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "since": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Unix seconds (UTC). When set, key_spent counts only requests started at or after it."
+          }
+        }
+      },
+      "mock_response": {
+        "object": "credits",
+        "balance": 42.5,
+        "reserved": 1.2,
+        "available": 41.3,
+        "key_limit": null,
+        "key_spent": 3.184211,
+        "key_spent_since": null,
+        "unit": "usd",
+        "updated_at": 1793836800
+      }
+    },
+    {
+      "name": "list_top_up_methods",
+      "description": "List the crypto coins/networks a credit top-up can be paid with right now (GET /v1/top-ups/methods). Each has id (pass as method), currency, network, min_amount and max_amount in USD.",
+      "method": "GET",
+      "path": "/top-ups/methods",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      },
+      "mock_response": {
+        "object": "list",
+        "data": [
+          {
+            "object": "top_up_method",
+            "id": "usdt-tron",
+            "currency": "USDT",
+            "network": "Tron",
+            "min_amount": 5,
+            "max_amount": 10000
+          }
+        ]
+      }
+    },
+    {
+      "name": "create_top_up",
+      "description": "Open a crypto credit top-up invoice (POST /v1/top-ups). Moves no money by itself: it returns an address, the exact pay_amount of the coin to send, an optional memo, and expires_at (usually 1 hour). Someone must then send exactly that coin on that network; poll get_top_up until status is paid. Wrong coin/network may be lost. Max 20 unpaid top-ups per 24h. Card payments and plans are console-only.",
+      "method": "POST",
+      "path": "/top-ups",
+      "header_params": {
+        "idempotency_key": "Idempotency-Key"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "amount": {
+            "type": "number",
+            "minimum": 5,
+            "maximum": 10000,
+            "description": "US dollars to add, at most 2 decimals, at least the method's min_amount."
+          },
+          "method": {
+            "type": "string",
+            "description": "A method id from list_top_up_methods, e.g. usdt-tron, usdc-base, btc, xmr."
+          },
+          "idempotency_key": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "Optional, sent as the Idempotency-Key header. A retry with the same key returns the same top-up and address; reusing it with a different amount/method returns 409."
+          }
+        },
+        "required": [
+          "amount",
+          "method"
+        ]
+      },
+      "mock_response": {
+        "object": "top_up",
+        "id": "tu_k3j9x0q2m8v1c7d5f4h6a2s9w0e3r8t1",
+        "status": "pending",
+        "amount": 50,
+        "bonus": 0,
+        "method": "usdt-tron",
+        "currency": "USDT",
+        "network": "Tron",
+        "address": "TQ5m1Lw3zJ7h8c9eS2fN4kR6pV1xB3yD7a",
+        "memo": null,
+        "pay_amount": "50.12",
+        "paid_amount": null,
+        "remaining_amount": null,
+        "created_at": 1795783200,
+        "expires_at": 1795786800,
+        "paid_at": null
+      }
+    },
+    {
+      "name": "get_top_up",
+      "description": "Get a top-up and its payment status (GET /v1/top-ups/{id}): pending, confirming, paid (credited), underpaid, expired, failed or refunded. Poll every 10-30 seconds.",
+      "method": "GET",
+      "path": "/top-ups/{id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Top-up id (tu_...)."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "mock_response": {
+        "object": "top_up",
+        "id": "tu_k3j9x0q2m8v1c7d5f4h6a2s9w0e3r8t1",
+        "status": "pending",
+        "amount": 50,
+        "bonus": 0,
+        "method": "usdt-tron",
+        "currency": "USDT",
+        "network": "Tron",
+        "address": "TQ5m1Lw3zJ7h8c9eS2fN4kR6pV1xB3yD7a",
+        "memo": null,
+        "pay_amount": "50.12",
+        "paid_amount": null,
+        "remaining_amount": null,
+        "created_at": 1795783200,
+        "expires_at": 1795786800,
+        "paid_at": null
+      }
+    }
+  ]
+}

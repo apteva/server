@@ -1,0 +1,416 @@
+{
+  "slug": "hemmingway",
+  "name": "Hemmingway",
+  "description": "Hemmingway writing models through an OpenAI-compatible API: Hemmingway-1.5 (human-sounding prose that passes AI detectors), Hemmingway-1, Hemmingway-Script for screenplays, and Hemmingway Unlocked, an adults-only uncensored model for adult fiction. Prepaid credit per token (or a plan key), Bearer auth.",
+  "logo": "https://www.google.com/s2/favicons?domain=hemmingway.io&sz=128",
+  "categories": [
+    "ai",
+    "llm",
+    "chat",
+    "writing",
+    "creative-writing",
+    "uncensored"
+  ],
+  "base_url": "https://hemmingway.io/v1",
+  "auth": {
+    "types": [
+      "bearer"
+    ],
+    "headers": {
+      "Authorization": "Bearer {{token}}"
+    },
+    "credential_fields": [
+      {
+        "name": "token",
+        "label": "API Key",
+        "description": "Your Hemmingway API key (starts with hemmingway_live_). Create one at https://hemmingway.io/platform/#keys; a key draws on prepaid credit or on your plan, chosen when it is made."
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "chat_completion",
+      "description": "Write with Hemmingway (POST /v1/chat/completions, OpenAI format, non-streaming). Models: hemmingway-1.5 (default; prose that reads as human-written), hemmingway-1, Hemmingway-Script (screenplays and dialogue). Returns OpenAI's chat.completion object; thinking comes back in message.reasoning_content, apart from content, and usage.prompt_tokens_details.cached_tokens shows cached input. Fields not listed here are dropped. No web search: the API is the model alone. Limits: 8 concurrent requests per account on credit, 4 MB body, 13 min per request.",
+      "method": "POST",
+      "path": "/chat/completions",
+      "timeout_ms": 600000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "hemmingway-1.5 (default when omitted), hemmingway-1, or Hemmingway-Script. The old id hemmingway-27b still means hemmingway-1.",
+            "enum": [
+              "hemmingway-1.5",
+              "hemmingway-1",
+              "Hemmingway-Script",
+              "hemmingway-27b"
+            ]
+          },
+          "messages": {
+            "type": "array",
+            "description": "Required. OpenAI-format conversation with at least one message. content may be a string or a list of text and image_url parts; images must be data: URLs (data:image/...;base64,...), PNG/JPEG/WebP/GIF, at most 4 per request (links are refused with 400). Put the job in a system message and the text in the user message.",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            },
+            "minItems": 1
+          },
+          "max_tokens": {
+            "type": "integer",
+            "description": "Most tokens to write, thinking included. Capped at 32,768, which is also the default.",
+            "maximum": 32768
+          },
+          "max_completion_tokens": {
+            "type": "integer",
+            "description": "Same as max_tokens (thinking included, capped at 32,768).",
+            "maximum": 32768
+          },
+          "temperature": {
+            "type": "number",
+            "description": "Sampling temperature. Hemmingway-1.5 runs at 1.0 when none is sent, as it was tested; a lower temperature makes its writing easier to tell from a person's, so leave it out for prose."
+          },
+          "top_p": {
+            "type": "number",
+            "description": "Nucleus sampling."
+          },
+          "top_k": {
+            "type": "integer",
+            "description": "Top-k sampling."
+          },
+          "min_p": {
+            "type": "number",
+            "description": "Min-p sampling."
+          },
+          "presence_penalty": {
+            "type": "number",
+            "description": "Penalty for repeating."
+          },
+          "frequency_penalty": {
+            "type": "number",
+            "description": "Penalty for repeating."
+          },
+          "repetition_penalty": {
+            "type": "number",
+            "description": "Penalty for repeating."
+          },
+          "stop": {
+            "description": "Text that ends the reply.",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "seed": {
+            "type": "integer",
+            "description": "A number for repeatable sampling."
+          },
+          "response_format": {
+            "type": "object",
+            "description": "OpenAI's response_format, passed to the model.",
+            "additionalProperties": true
+          },
+          "tools": {
+            "type": "array",
+            "description": "Function tools in OpenAI's format.",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "tool_choice": {
+            "description": "OpenAI tool_choice.",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object",
+                "additionalProperties": true
+              }
+            ]
+          },
+          "parallel_tool_calls": {
+            "type": "boolean",
+            "description": "OpenAI parallel_tool_calls."
+          },
+          "reasoning_effort": {
+            "type": "string",
+            "description": "Thinking level: low, medium or xhigh (the default). 'high' is read as xhigh and 'minimal' as low; any other value is refused. At xhigh a write-like-a-person line is added to the system prompt (as in the app).",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "minimal"
+            ]
+          },
+          "enable_thinking": {
+            "type": "boolean",
+            "description": "false turns thinking off. Thinking is billed as output and counts toward max_tokens."
+          },
+          "chat_template_kwargs": {
+            "type": "object",
+            "description": "Passes only enable_thinking, reasoning_effort and preserve_thinking (false leaves out the thinking of earlier assistant messages).",
+            "properties": {
+              "enable_thinking": {
+                "type": "boolean"
+              },
+              "reasoning_effort": {
+                "type": "string"
+              },
+              "preserve_thinking": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "required": [
+          "messages"
+        ]
+      },
+      "mock_response": {
+        "id": "chatcmpl-123",
+        "object": "chat.completion",
+        "model": "hemmingway-1.5",
+        "choices": [
+          {
+            "index": 0,
+            "message": {
+              "role": "assistant",
+              "content": "Hello. What do you need?"
+            },
+            "finish_reason": "stop"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 9,
+          "completion_tokens": 41,
+          "total_tokens": 50
+        }
+      }
+    },
+    {
+      "name": "list_models",
+      "description": "List the model ids the API serves (GET /v1/models, OpenAI list shape): hemmingway-1.5, hemmingway-1, hemmingway-27b (alias of hemmingway-1) and Hemmingway-Script.",
+      "method": "GET",
+      "path": "/models",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "mock_response": {
+        "object": "list",
+        "data": [
+          {
+            "id": "hemmingway-1.5",
+            "object": "model",
+            "owned_by": "hemmingway"
+          },
+          {
+            "id": "hemmingway-1",
+            "object": "model",
+            "owned_by": "hemmingway"
+          },
+          {
+            "id": "hemmingway-27b",
+            "object": "model",
+            "owned_by": "hemmingway"
+          },
+          {
+            "id": "Hemmingway-Script",
+            "object": "model",
+            "owned_by": "hemmingway"
+          }
+        ]
+      }
+    },
+    {
+      "name": "unlocked_chat_completion",
+      "description": "Hemmingway Unlocked, the adults-only (18+) uncensored model for adult fiction and roleplay (POST https://wise.hemmingway.io/v1/chat/completions, OpenAI format, non-streaming). Same body and errors as chat_completion. With a prepaid key it spends only Unlocked-eligible credit (complimentary grants or Stitch purchases; 402 ineligible_credit otherwise). Each request is checked against Unlocked's rules first: a violation gets 403 wise_refused, and 503 wise_broke if the check can't run.",
+      "method": "POST",
+      "base_url": "https://wise.hemmingway.io/v1",
+      "path": "/chat/completions",
+      "timeout_ms": 600000,
+      "header_params": {
+        "adult_confirmed": "X-Unlocked-Adult"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Send hemmingway-1 (replies name the model hemmingway-27b).",
+            "enum": [
+              "hemmingway-1"
+            ]
+          },
+          "messages": {
+            "type": "array",
+            "description": "Required. OpenAI-format conversation with at least one message. content may be a string or a list of text and image_url parts; images must be data: URLs (data:image/...;base64,...), PNG/JPEG/WebP/GIF, at most 4 per request (links are refused with 400). Put the job in a system message and the text in the user message.",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            },
+            "minItems": 1
+          },
+          "max_tokens": {
+            "type": "integer",
+            "description": "Most tokens to write, thinking included. Capped at 32,768, which is also the default.",
+            "maximum": 32768
+          },
+          "max_completion_tokens": {
+            "type": "integer",
+            "description": "Same as max_tokens (thinking included, capped at 32,768).",
+            "maximum": 32768
+          },
+          "temperature": {
+            "type": "number",
+            "description": "Sampling temperature. Hemmingway-1.5 runs at 1.0 when none is sent, as it was tested; a lower temperature makes its writing easier to tell from a person's, so leave it out for prose."
+          },
+          "top_p": {
+            "type": "number",
+            "description": "Nucleus sampling."
+          },
+          "top_k": {
+            "type": "integer",
+            "description": "Top-k sampling."
+          },
+          "min_p": {
+            "type": "number",
+            "description": "Min-p sampling."
+          },
+          "presence_penalty": {
+            "type": "number",
+            "description": "Penalty for repeating."
+          },
+          "frequency_penalty": {
+            "type": "number",
+            "description": "Penalty for repeating."
+          },
+          "repetition_penalty": {
+            "type": "number",
+            "description": "Penalty for repeating."
+          },
+          "stop": {
+            "description": "Text that ends the reply.",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "seed": {
+            "type": "integer",
+            "description": "A number for repeatable sampling."
+          },
+          "response_format": {
+            "type": "object",
+            "description": "OpenAI's response_format, passed to the model.",
+            "additionalProperties": true
+          },
+          "tools": {
+            "type": "array",
+            "description": "Function tools in OpenAI's format.",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "tool_choice": {
+            "description": "OpenAI tool_choice.",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object",
+                "additionalProperties": true
+              }
+            ]
+          },
+          "parallel_tool_calls": {
+            "type": "boolean",
+            "description": "OpenAI parallel_tool_calls."
+          },
+          "reasoning_effort": {
+            "type": "string",
+            "description": "Thinking level: low, medium or xhigh (the default). 'high' is read as xhigh and 'minimal' as low; any other value is refused. At xhigh a write-like-a-person line is added to the system prompt (as in the app).",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "minimal"
+            ]
+          },
+          "enable_thinking": {
+            "type": "boolean",
+            "description": "false turns thinking off. Thinking is billed as output and counts toward max_tokens."
+          },
+          "chat_template_kwargs": {
+            "type": "object",
+            "description": "Passes only enable_thinking, reasoning_effort and preserve_thinking (false leaves out the thinking of earlier assistant messages).",
+            "properties": {
+              "enable_thinking": {
+                "type": "boolean"
+              },
+              "reasoning_effort": {
+                "type": "string"
+              },
+              "preserve_thinking": {
+                "type": "boolean"
+              }
+            }
+          },
+          "adult_confirmed": {
+            "type": "string",
+            "description": "Sent as the X-Unlocked-Adult header. Must be 'true': confirms the person using Unlocked is 18 or older. Required with a prepaid key (403 adult_confirmation_required without it); an app must obtain that confirmation from each user before sending it.",
+            "enum": [
+              "true"
+            ]
+          }
+        },
+        "required": [
+          "model",
+          "messages",
+          "adult_confirmed"
+        ]
+      },
+      "mock_response": {
+        "id": "chatcmpl-123",
+        "object": "chat.completion",
+        "model": "hemmingway-27b",
+        "choices": [
+          {
+            "index": 0,
+            "message": {
+              "role": "assistant",
+              "content": "Hello. What do you need?"
+            },
+            "finish_reason": "stop"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 9,
+          "completion_tokens": 41,
+          "total_tokens": 50
+        }
+      }
+    }
+  ]
+}

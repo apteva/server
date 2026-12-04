@@ -1,0 +1,3584 @@
+{
+  "slug": "nano-gpt",
+  "name": "NanoGPT",
+  "description": "Pay-per-prompt access to hundreds of text, image, video and audio models through one OpenAI-compatible API (plus Responses and Anthropic Messages shapes): chat with model fallbacks, provider selection, web search and reasoning controls, embeddings, rerank, moderation, image generation and editing, TTS and STT, video generation, direct web search and scraping, AI-text detection, balance and usage. Bearer API key auth (x-api-key also accepted).",
+  "logo": "https://www.google.com/s2/favicons?domain=nano-gpt.com&sz=128",
+  "categories": [
+    "ai",
+    "llm",
+    "nano-gpt",
+    "chat",
+    "embeddings",
+    "image-generation",
+    "video-generation",
+    "tts",
+    "stt",
+    "web-search"
+  ],
+  "base_url": "https://api.nano-gpt.com/api",
+  "auth": {
+    "types": [
+      "bearer"
+    ],
+    "headers": {
+      "Authorization": "Bearer {{token}}"
+    },
+    "credential_fields": [
+      {
+        "name": "token",
+        "label": "API Key",
+        "description": "Your NanoGPT API key (sk-nano-...), created at https://nano-gpt.com/api"
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "chat_completion",
+      "description": "Create an OpenAI-compatible chat completion (non-streaming). Returns {id, model, choices[{message{role, content, tool_calls, reasoning}, finish_reason}], usage}. Model ids come from list_models (e.g. deepseek/deepseek-v4-flash-latest, moonshotai/kimi-latest, openai/gpt-6.1-terra). Model-name suffixes change behaviour: ':online' (web search, also ':online/linkup', ':online/brave', ...), ':memory' (context memory), ':reasoning-effort/<level>' and others (see the Model Suffixes doc). NanoGPT extras: `models` fallback list (max 4), `provider` selection for open-source models, `web_search`, `reasoning`/`reasoning_effort`, `prompt_caching` (Claude), `billing_mode`, `service_tier`, `advisor`, and many sampler knobs (top_k, min_p, top_a, tfs, typical_p, mirostat, repetition_penalty...) honoured where the upstream supports them. Streaming is not available through this tool.",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "The model to use for completion. Required unless models is sent. The model value may include supported model suffixes, including web search (':online', ':online/<provider>'), memory (':memory', ':memory-<days>'), reasoning visibility (':reasoning-exclude'), thinking variants where listed by the model catalog (':thinking'), and provider routing preferences for eligible models (':fast', ':cheap', ':caching', etc.). Model ID or compatibility alias. Append :reasoning-effort/<effort>, where effort is none, low, medium, high, xhigh, or max, to supply a default reasoning_effort. The suffix is ..."
+          },
+          "models": {
+            "type": "array",
+            "description": "Models to try in order if one fails before any output is sent. model goes first, and models can also be sent alone. At most 4 models per request. With two or more different models it needs an API key. The model that answered is billed, and so is a failed attempt its provider charged for.",
+            "maxItems": 4,
+            "items": {
+              "type": "string"
+            }
+          },
+          "billing_mode": {
+            "type": "string",
+            "description": "Billing override to force pay-as-you-go without an explicit provider, or to apply saved provider preferences to subscription-included traffic. Accepted values (case-insensitive): paygo, pay-as-you-go, pay_as_you_go, paid, payg."
+          },
+          "provider": {
+            "description": "Optional provider override or structured provider routing controls for provider-selection-capable models. A string explicitly selects one provider. An object can set soft order, hard pins, exclusions, sort preference, price caps, fallback behavior, and parameter-capability requirements.",
+            "oneOf": [
+              {
+                "type": "string",
+                "description": "Provider ID or accepted provider display name/alias."
+              },
+              {
+                "type": "object",
+                "description": "Structured per-request provider routing controls. Per-request controls take precedence over saved provider preferences and are not merged with them.",
+                "properties": {
+                  "order": {
+                    "type": "array",
+                    "description": "Soft provider preference order. NanoGPT tries these providers first when possible, but this does not hard-pin routing to only these providers. Unknown providers are ignored."
+                  },
+                  "only": {
+                    "type": "array",
+                    "description": "Hard provider pin. NanoGPT restricts routing to these providers and fails instead of silently routing elsewhere. Unknown providers return a structured 400 error with code provider_unknown_provider."
+                  },
+                  "ignore": {
+                    "type": "array",
+                    "description": "Providers to exclude from routing. Unknown providers are ignored."
+                  },
+                  "sort": {
+                    "description": "Routing preference. speed, throughput, latency, and price actively request that strategy. auto, none, and default are accepted to suppress stored/default routing preferences without requesting a provider sort. The object form is {\"by\": \"price\", \"partition\": \"model\"}."
+                  },
+                  "quantizations": {
+                    "type": "array",
+                    "description": "Hard allowlist of model weight quantization levels. Providers without matching known quantization metadata are excluded unless unknown is included explicitly.",
+                    "minItems": 1
+                  },
+                  "min_quantization": {
+                    "type": "string",
+                    "description": "Minimum model weight quantization precision floor. Quantizations are ordered by bit width; integer and floating-point formats with the same bit width are treated as equivalent. unknown is not valid because it cannot be compared to a precision floor.",
+                    "enum": [
+                      "int4",
+                      "fp4",
+                      "fp6",
+                      "int8",
+                      "fp8",
+                      "fp16",
+                      "bf16",
+                      "fp32"
+                    ]
+                  },
+                  "max_price": {
+                    "type": "object",
+                    "description": "Optional provider price caps in USD per 1 million tokens. Pricing checks are best-effort when provider pricing is unknown."
+                  },
+                  "preferred_max_latency": {
+                    "description": "Preferred maximum time to first token, in seconds. A number applies to p50. An object sets any of p50, p75, p90 or p99. Providers that miss a cutoff move to the end of the ranking and are never excluded. Cutoffs need provider.sort, or a provider.max_price that implies price routing, to act; sent alone they do nothing."
+                  },
+                  "preferred_min_throughput": {
+                    "description": "Preferred minimum output speed, in tokens per second. A number applies to p50. An object sets any of p50, p75, p90 or p99. Providers that miss a cutoff move to the end of the ranking and are never excluded. Cutoffs need provider.sort, or a provider.max_price that implies price routing, to act; sent alone they do nothing."
+                  },
+                  "allow_fallbacks": {
+                    "type": "boolean",
+                    "description": "When false, disables cross-provider fallback for this request. On a native /v1/responses route it skips some alternative attempts, not all of them."
+                  },
+                  "require_parameters": {
+                    "type": "boolean",
+                    "description": "When true, requires the selected provider to support the requested parameters on routes that support parameter-level capability checks."
+                  }
+                }
+              }
+            ]
+          },
+          "caching": {
+            "type": "boolean",
+            "description": "When true, route to an available provider that is marked as prompt/input-caching capable for the requested provider-selection model. If no usable cache-capable provider exists, the request fails instead of falling back to a non-cache-capable provider. This is provider capability routing only; it does not add cache_control markers, configure cache TTLs, or force a cache write. The model suffixes ':caching', ':cache', and ':cached' request the same behavior."
+          },
+          "stickyprovider": {
+            "type": "boolean",
+            "description": "Top-level routing control for caching: true. When caching is true, defaults to true and prefers the previously recorded provider for later matching requests from the same API key or session when still usable. Set false to require a cache-capable provider without sticky routing."
+          },
+          "messages": {
+            "type": "array",
+            "description": "Array of message objects with role and content; content-less system/developer configuration_update messages are supported for Astra and Fable 5.1, including trailing updates.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "role": {
+                  "type": "string",
+                  "description": "The role of the message author",
+                  "enum": [
+                    "system",
+                    "user",
+                    "assistant",
+                    "developer",
+                    "tool",
+                    "function"
+                  ]
+                },
+                "content": {
+                  "description": "Message content as a simple string or an array of multimodal parts"
+                },
+                "configuration_update": {
+                  "type": "object",
+                  "description": "Ordered effort control for Astra and Fable 5.1. A trailing update applies to the generated response. Keep baseline effort unchanged and replay each update in its original position; adjacent updates are rejected. See /api-reference/miscellaneous/inline-reasoning-effort."
+                },
+                "tool_calls": {
+                  "type": "array",
+                  "minItems": 1
+                },
+                "tool_call_id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "function_call": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "role"
+              ]
+            }
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "const": "function"
+                },
+                "function": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "type",
+                "function"
+              ]
+            }
+          },
+          "tool_choice": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "auto",
+                  "required"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "const": "function"
+                  },
+                  "function": {
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "type",
+                  "function"
+                ]
+              }
+            ]
+          },
+          "parallel_tool_calls": {
+            "type": "boolean",
+            "description": "Allow multiple tool calls in one response, where supported by the selected model and provider."
+          },
+          "service_tier": {
+            "type": "string",
+            "description": "Optional processing tier. Use `flex` for lower-cost variable-capacity processing or `fast` for higher-priority processing where supported. `priority` remains accepted as a legacy alias for Fast on OpenAI models. Discover model support with `GET /api/v1/models?detailed=true` and inspect `supported_service_tiers`; the basic model list intentionally omits this field.",
+            "enum": [
+              "auto",
+              "default",
+              "flex",
+              "fast",
+              "priority"
+            ]
+          },
+          "temperature": {
+            "type": "number",
+            "description": "Classic randomness control. Accepts any decimal between 0-2. If omitted, NanoGPT does not force a value and the routed provider/model default applies",
+            "minimum": 0,
+            "maximum": 2
+          },
+          "max_tokens": {
+            "type": "integer",
+            "description": "Upper bound on generated tokens. If omitted, NanoGPT does not enforce an explicit default and the routed provider/model default applies",
+            "minimum": 1
+          },
+          "top_p": {
+            "type": "number",
+            "description": "Nucleus sampling. When set below 1.0, trims candidate tokens to the smallest set whose cumulative probability exceeds top_p. Works well as an alternative to tweaking temperature",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "frequency_penalty": {
+            "type": "number",
+            "description": "Penalizes tokens proportionally to how often they appeared previously. Negative values encourage repetition; positive values discourage it",
+            "minimum": -2.0,
+            "maximum": 2.0
+          },
+          "presence_penalty": {
+            "type": "number",
+            "description": "Penalizes tokens based on whether they appeared at all. Good for keeping the model on topic without outright banning words",
+            "minimum": -2.0,
+            "maximum": 2.0
+          },
+          "repetition_penalty": {
+            "type": "number",
+            "description": "Penalizes tokens that already appear in the conversation, on most providers including the prompt. 1 turns it off and values above 1 discourage repetition. Values below 1 encourage repetition and can cause misspelled words and endless loops, especially with long prompts. Unlike frequency_penalty and presence_penalty, the neutral value is 1, not 0",
+            "minimum": 0,
+            "maximum": 2.0
+          },
+          "top_k": {
+            "type": "integer",
+            "description": "Caps sampling to the top-k highest probability tokens per step"
+          },
+          "top_a": {
+            "type": "number",
+            "description": "Combines top-p and temperature behavior; leave unset unless a model description explicitly calls for it"
+          },
+          "min_p": {
+            "type": "number",
+            "description": "Ensures each candidate token probability exceeds a floor (0-1). Helpful for stopping models from collapsing into low-entropy loops",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "tfs": {
+            "type": "number",
+            "description": "Tail free sampling. Values between 0-1 let you shave the long tail of the distribution; 1.0 disables the feature",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "eta_cutoff": {
+            "type": "number",
+            "description": "Cut probabilities as soon as they fall below the specified tail threshold"
+          },
+          "epsilon_cutoff": {
+            "type": "number",
+            "description": "Cut probabilities as soon as they fall below the specified tail threshold"
+          },
+          "typical_p": {
+            "type": "number",
+            "description": "Typical sampling (aka entropy-based nucleus). Works like top_p but preserves tokens whose surprise matches the expected entropy",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "mirostat_mode": {
+            "type": "integer",
+            "description": "Enables Mirostat sampling for models that support it. Set to 1 or 2 to activate",
+            "enum": [
+              0,
+              1,
+              2
+            ]
+          },
+          "mirostat_tau": {
+            "type": "number",
+            "description": "Mirostat target entropy parameter. Used when mirostat_mode is enabled"
+          },
+          "mirostat_eta": {
+            "type": "number",
+            "description": "Mirostat learning rate parameter. Used when mirostat_mode is enabled"
+          },
+          "min_tokens": {
+            "type": "integer",
+            "description": "For providers that support it, enforces a minimum completion length before stop conditions fire",
+            "minimum": 0
+          },
+          "stop": {
+            "description": "Stop sequences. Accepts string or array of strings. Values are passed directly to upstream providers",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "stop_token_ids": {
+            "type": "array",
+            "description": "Numeric array that lets callers stop generation on specific token IDs. Not supported by many providers",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "include_stop_str_in_output": {
+            "type": "boolean",
+            "description": "When true, keeps the stop sequence in the final text. Not supported by many providers"
+          },
+          "ignore_eos": {
+            "type": "boolean",
+            "description": "Allows completions to continue even if the model predicts EOS internally. Useful for long creative writing runs"
+          },
+          "no_repeat_ngram_size": {
+            "type": "integer",
+            "description": "Extension that forbids repeating n-grams of the given size. Not supported by many providers",
+            "minimum": 0
+          },
+          "custom_token_bans": {
+            "type": "array",
+            "description": "List of token IDs to fully block",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "logit_bias": {
+            "type": "object",
+            "description": "Object mapping token IDs to additive logits. Works just like OpenAI's version",
+            "additionalProperties": {
+              "type": "number"
+            }
+          },
+          "logprobs": {
+            "description": "When true or a number, forwards the request to providers that support returning token-level log probabilities",
+            "oneOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer"
+              }
+            ]
+          },
+          "prompt_logprobs": {
+            "type": "boolean",
+            "description": "Requests logprobs on the prompt itself when the upstream API allows it"
+          },
+          "seed": {
+            "type": "integer",
+            "description": "Optional integer forwarded on model/provider routes that support seeded sampling. This may improve reproducibility but does not guarantee identical output. Results can change if NanoGPT selects a different automatic or fallback route, or if the provider changes its backend."
+          },
+          "web_search": {
+            "description": "Web search for this request. `true` turns search on with the default provider (native search on GPT-5+ and o-series models, Linkup elsewhere); `false` leaves search off unless an `:online` model suffix turns it on. `webSearch` and the legacy `linkup` object are accepted aliases; when more than one is sent, `web_search` wins, then `webSearch`. See the Web Search section of the chat completion guide for provider-specific options.",
+            "oneOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "enabled": {
+                    "type": "boolean",
+                    "description": "Must be true for the object to turn on search."
+                  },
+                  "provider": {
+                    "type": "string",
+                    "description": "Search provider. `native` uses the model's own search (GPT-5+ and o-series, Claude 4+, Gemini 3+, Grok 4.20+; not image, multi-agent, or `:free` variants). Unsupported models fall back to the suffix's provider, or Linkup.",
+                    "enum": [
+                      "native",
+                      "linkup",
+                      "tavily",
+                      "brave",
+                      "sofya",
+                      "exa",
+                      "kagi",
+                      "perplexity",
+                      "valyu",
+                      "firecrawl"
+                    ]
+                  },
+                  "depth": {
+                    "type": "string",
+                    "description": "Search depth: `standard` or `deep` for most providers; Exa also accepts `fast`, `auto`, `neural`, `instant`, and `deep-reasoning`."
+                  },
+                  "search_context_size": {
+                    "type": "string",
+                    "description": "Native search only. How much search context the model uses (default `medium`; OpenAI deep-research models always use `medium`).",
+                    "enum": [
+                      "low",
+                      "medium",
+                      "high"
+                    ]
+                  },
+                  "user_location": {
+                    "type": "object",
+                    "description": "Native search on GPT-5+ and o-series models only; may be ignored when a fallback route serves the request. Approximate user location; `userLocation` is accepted as an alias."
+                  }
+                }
+              }
+            ]
+          },
+          "web_search_options": {
+            "type": "object",
+            "description": "OpenAI-compatible web search options. Turns on web search with the default provider (native search on GPT-5+ and o-series models, Linkup elsewhere). Ignored when the request also sends `web_search`, `webSearch`, or `linkup`, and on models that already search on their own. When an `:online/<provider>` suffix is present, its provider and depth are kept. The NanoGPT help model rejects a non-empty object.",
+            "properties": {
+              "search_context_size": {
+                "type": "string",
+                "description": "Passed to native search. Never selects deep search.",
+                "enum": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              },
+              "user_location": {
+                "type": "object",
+                "description": "Approximate user location, passed to native search on GPT-5+ and o-series models."
+              }
+            }
+          },
+          "max_tool_calls": {
+            "type": "integer",
+            "description": "Maximum number of built-in tool calls, such as native web searches, page opens and searches within a page, the model can make in one response. Applies to requests NanoGPT sends to OpenAI's Responses API, including GPT-5+ and o-series native search, your own OpenAI key (BYOK) and fallback routes; calls past the cap are not run or billed. Native search on these models (except instant chat variants and deep-research models) defaults to 5 when this is omitted; set a higher value to allow more searches, each billed per search. Other routes ignore it."
+          },
+          "prompt_caching": {
+            "type": "object",
+            "description": "Helper to tag leading messages for explicit prompt-caching control (primarily Claude flows). Providers with implicit caching support (including OpenAI, Gemini, and many open-source provider routes) do not require this helper. NanoGPT injects cache_control blocks on each message up to the specified index before forwarding upstream. If cut_after_message_index is omitted, NanoGPT selects a cache boundary automatically.",
+            "properties": {
+              "enabled": {
+                "type": "boolean",
+                "description": "Whether to enable prompt caching on this request"
+              },
+              "ttl": {
+                "type": "string",
+                "description": "Cache time-to-live ('5m' or '1h')",
+                "enum": [
+                  "5m",
+                  "1h"
+                ]
+              },
+              "cut_after_message_index": {
+                "type": "integer",
+                "description": "Zero-based index of the last message that should be cached. All messages up to and including this index receive the same cache_control block.",
+                "minimum": 0
+              },
+              "stickyProvider": {
+                "type": "boolean",
+                "description": "When true, avoids failover to preserve prompt cache consistency. If a fallback would be required, the request can return 503 instead."
+              }
+            }
+          },
+          "reasoning_effort": {
+            "type": "string",
+            "description": "Controls reasoning depth and acts as an explicit reasoning-mode signal. Any value other than \"none\" requests reasoning/thinking behavior. Use \"none\" to explicitly disable reasoning.",
+            "enum": [
+              "none",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh"
+            ]
+          },
+          "reasoning": {
+            "type": "object",
+            "description": "Reasoning configuration. `exclude` controls output visibility (hides reasoning fields/blocks) and does not inherently disable reasoning compute. `effort` controls depth, and `delta_field` switches to legacy `reasoning_content` fields.",
+            "properties": {
+              "exclude": {
+                "type": "boolean",
+                "description": "When true, omits reasoning fields from the response"
+              },
+              "effort": {
+                "type": "string",
+                "description": "Alias for reasoning_effort. If both are provided, top-level reasoning_effort is authoritative for Chat Completions request shaping.",
+                "enum": [
+                  "none",
+                  "minimal",
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh"
+                ]
+              },
+              "delta_field": {
+                "type": "string",
+                "description": "When set to \"reasoning_content\", uses legacy reasoning_content fields instead of reasoning",
+                "enum": [
+                  "reasoning_content"
+                ]
+              }
+            }
+          },
+          "reasoning_delta_field": {
+            "type": "string",
+            "description": "Shorthand for reasoning.delta_field",
+            "enum": [
+              "reasoning_content"
+            ]
+          },
+          "reasoning_content_compat": {
+            "type": "boolean",
+            "description": "Shorthand to force legacy reasoning_content fields in the response"
+          },
+          "advisor": {
+            "type": "object",
+            "description": "Allows the executor model to consult one different advisor model. Auto mode lets the executor decide whether to consult; required mode forces one consultation request. Advisor is non-streaming and available only for platform-billed pay-as-you-go API-key requests. Subscriptions, BYOK, accountless Lightning L402, Private Mode, inline moderation, client tools, structured outputs, memory, and server-side content enhancements are rejected before orchestration. Each completed executor, advisor, and continuation phase is billed separately.",
+            "properties": {
+              "model": {
+                "type": "string",
+                "description": "Explicit advisor model ID. Automatic model selection and the executor's resolved model are not allowed."
+              },
+              "instructions": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string",
+                "description": "Auto lets the executor decide whether to consult. Required forces exactly one internal consultation request before the final answer.",
+                "enum": [
+                  "auto",
+                  "required"
+                ]
+              },
+              "max_uses": {
+                "type": "integer",
+                "enum": [
+                  1
+                ]
+              },
+              "max_completion_tokens": {
+                "type": "integer",
+                "description": "Optional advisor output-token limit. When omitted, NanoGPT does not impose an Advisor-specific output cap and the selected model/provider defaults apply.",
+                "minimum": 1
+              },
+              "forward_transcript": {
+                "type": "boolean",
+                "enum": [
+                  false
+                ]
+              }
+            },
+            "required": [
+              "model"
+            ]
+          },
+          "x_provider": {
+            "type": "string",
+            "description": "Optional X-Provider header: explicit upstream provider for supported open-source models (case-insensitive). Billed pay-as-you-go at that provider's price plus selection markup and bypasses subscription coverage. Discover provider ids with list_model_providers."
+          },
+          "x_billing_mode": {
+            "type": "string",
+            "description": "Optional X-Billing-Mode header, e.g. 'paygo', to force pay-as-you-go billing for subscription-included models."
+          },
+          "x_require_no_logging": {
+            "type": "string",
+            "description": "Optional X-Require-No-Logging header. Send 'true' to fail with 403 when request/response logging is enabled on this API key."
+          },
+          "moderation": {
+            "type": "string",
+            "description": "Optional moderation header: opt into paid input preflight moderation ('true' uses the default moderation model, or pass a moderation model id)."
+          },
+          "moderation_model": {
+            "type": "string",
+            "description": "Optional moderation-model header used when moderation is enabled (see list_moderation_models)."
+          }
+        },
+        "required": [
+          "messages"
+        ]
+      },
+      "header_params": {
+        "x_provider": "X-Provider",
+        "x_billing_mode": "X-Billing-Mode",
+        "x_require_no_logging": "X-Require-No-Logging",
+        "moderation": "moderation",
+        "moderation_model": "moderation-model"
+      },
+      "timeout_ms": 600000,
+      "mock_response": {
+        "id": "chatcmpl-123",
+        "object": "chat.completion",
+        "created": 1677652288,
+        "model": "deepseek/deepseek-v4-flash-latest",
+        "choices": [
+          {
+            "index": 0,
+            "message": {
+              "role": "assistant",
+              "content": "Hello! How can I help you today?"
+            },
+            "finish_reason": "stop"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 9,
+          "completion_tokens": 9,
+          "total_tokens": 18
+        }
+      }
+    },
+    {
+      "name": "text_completion",
+      "description": "Legacy OpenAI-compatible text completion from a raw prompt (non-streaming). Best-effort: not every upstream provider supports legacy completions, so prefer chat_completion. Returns {id, object:'text_completion', choices[{text, finish_reason}], usage}.",
+      "method": "POST",
+      "path": "/v1/completions",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "The model to use for legacy text completion. Supports eligible provider routing suffixes such as :fast, :cheap and :caching, reasoning visibility (:reasoning-exclude), and catalog-listed :thinking variants. Web search (:online or :online/<provider>) and Context Memory (:memory or :memory-<days>) are not supported on this endpoint; use /v1/chat/completions for those extensions. Mirostat controls are not supported on this endpoint."
+          },
+          "billing_mode": {
+            "type": "string",
+            "description": "Billing override to force pay-as-you-go without an explicit provider, or to apply saved provider preferences to subscription-included traffic. Accepted values (case-insensitive): paygo, pay-as-you-go, pay_as_you_go, paid, payg."
+          },
+          "provider": {
+            "description": "Optional provider override or structured provider routing controls for provider-selection-capable models. A string explicitly selects one provider. An object can set soft order, hard pins, exclusions, sort preference, price caps, fallback behavior, and parameter-capability requirements.",
+            "oneOf": [
+              {
+                "type": "string",
+                "description": "Provider ID or accepted provider display name/alias."
+              },
+              {
+                "type": "object",
+                "description": "Structured per-request provider routing controls. Per-request controls take precedence over saved provider preferences and are not merged with them.",
+                "properties": {
+                  "order": {
+                    "type": "array",
+                    "description": "Soft provider preference order. NanoGPT tries these providers first when possible, but this does not hard-pin routing to only these providers. Unknown providers are ignored."
+                  },
+                  "only": {
+                    "type": "array",
+                    "description": "Hard provider pin. NanoGPT restricts routing to these providers and fails instead of silently routing elsewhere. Unknown providers return a structured 400 error with code provider_unknown_provider."
+                  },
+                  "ignore": {
+                    "type": "array",
+                    "description": "Providers to exclude from routing. Unknown providers are ignored."
+                  },
+                  "sort": {
+                    "description": "Routing preference. speed, throughput, latency, and price actively request that strategy. auto, none, and default are accepted to suppress stored/default routing preferences without requesting a provider sort. The object form is {\"by\": \"price\", \"partition\": \"model\"}."
+                  },
+                  "quantizations": {
+                    "type": "array",
+                    "description": "Hard allowlist of model weight quantization levels. Providers without matching known quantization metadata are excluded unless unknown is included explicitly.",
+                    "minItems": 1
+                  },
+                  "min_quantization": {
+                    "type": "string",
+                    "description": "Minimum model weight quantization precision floor. Quantizations are ordered by bit width; integer and floating-point formats with the same bit width are treated as equivalent. unknown is not valid because it cannot be compared to a precision floor.",
+                    "enum": [
+                      "int4",
+                      "fp4",
+                      "fp6",
+                      "int8",
+                      "fp8",
+                      "fp16",
+                      "bf16",
+                      "fp32"
+                    ]
+                  },
+                  "max_price": {
+                    "type": "object",
+                    "description": "Optional provider price caps in USD per 1 million tokens. Pricing checks are best-effort when provider pricing is unknown."
+                  },
+                  "preferred_max_latency": {
+                    "description": "Preferred maximum time to first token, in seconds. A number applies to p50. An object sets any of p50, p75, p90 or p99. Providers that miss a cutoff move to the end of the ranking and are never excluded. Cutoffs need provider.sort, or a provider.max_price that implies price routing, to act; sent alone they do nothing."
+                  },
+                  "preferred_min_throughput": {
+                    "description": "Preferred minimum output speed, in tokens per second. A number applies to p50. An object sets any of p50, p75, p90 or p99. Providers that miss a cutoff move to the end of the ranking and are never excluded. Cutoffs need provider.sort, or a provider.max_price that implies price routing, to act; sent alone they do nothing."
+                  },
+                  "allow_fallbacks": {
+                    "type": "boolean",
+                    "description": "When false, disables cross-provider fallback for this request. On a native /v1/responses route it skips some alternative attempts, not all of them."
+                  },
+                  "require_parameters": {
+                    "type": "boolean",
+                    "description": "When true, requires the selected provider to support the requested parameters on routes that support parameter-level capability checks."
+                  }
+                }
+              }
+            ]
+          },
+          "prompt": {
+            "type": "string",
+            "description": "The text prompt to complete"
+          },
+          "max_tokens": {
+            "type": "integer",
+            "description": "Upper bound on generated tokens. If omitted, NanoGPT does not enforce an explicit default and the routed provider/model default applies",
+            "minimum": 1
+          },
+          "temperature": {
+            "type": "number",
+            "description": "Classic randomness control. Accepts any decimal between 0-2. If omitted, NanoGPT does not force a value and the routed provider/model default applies",
+            "minimum": 0,
+            "maximum": 2
+          },
+          "top_p": {
+            "type": "number",
+            "description": "Nucleus sampling. When set below 1.0, trims candidate tokens to the smallest set whose cumulative probability exceeds top_p. Works well as an alternative to tweaking temperature",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "stop": {
+            "description": "Stop sequences. Accepts string or array of strings. Values are passed directly to upstream providers",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "frequency_penalty": {
+            "type": "number",
+            "description": "Penalizes tokens proportionally to how often they appeared previously. Negative values encourage repetition; positive values discourage it",
+            "minimum": -2.0,
+            "maximum": 2.0
+          },
+          "presence_penalty": {
+            "type": "number",
+            "description": "Penalizes tokens based on whether they appeared at all. Good for keeping the model on topic without outright banning words",
+            "minimum": -2.0,
+            "maximum": 2.0
+          },
+          "repetition_penalty": {
+            "type": "number",
+            "description": "Penalizes tokens that already appear in the conversation, on most providers including the prompt. 1 turns it off and values above 1 discourage repetition. Values below 1 encourage repetition and can cause misspelled words and endless loops, especially with long prompts. Unlike frequency_penalty and presence_penalty, the neutral value is 1, not 0",
+            "minimum": 0,
+            "maximum": 2.0
+          },
+          "top_k": {
+            "type": "integer",
+            "description": "Caps sampling to the top-k highest probability tokens per step"
+          },
+          "top_a": {
+            "type": "number",
+            "description": "Combines top-p and temperature behavior; leave unset unless a model description explicitly calls for it"
+          },
+          "min_p": {
+            "type": "number",
+            "description": "Ensures each candidate token probability exceeds a floor (0-1). Helpful for stopping models from collapsing into low-entropy loops",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "tfs": {
+            "type": "number",
+            "description": "Tail free sampling. Values between 0-1 let you shave the long tail of the distribution; 1.0 disables the feature",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "eta_cutoff": {
+            "type": "number",
+            "description": "Cut probabilities as soon as they fall below the specified tail threshold"
+          },
+          "epsilon_cutoff": {
+            "type": "number",
+            "description": "Cut probabilities as soon as they fall below the specified tail threshold"
+          },
+          "typical_p": {
+            "type": "number",
+            "description": "Typical sampling (aka entropy-based nucleus). Works like top_p but preserves tokens whose surprise matches the expected entropy",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "min_tokens": {
+            "type": "integer",
+            "description": "For providers that support it, enforces a minimum completion length before stop conditions fire",
+            "minimum": 0
+          },
+          "stop_token_ids": {
+            "type": "array",
+            "description": "Numeric array that lets callers stop generation on specific token IDs. Not supported by many providers",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "include_stop_str_in_output": {
+            "type": "boolean",
+            "description": "When true, keeps the stop sequence in the final text. Not supported by many providers"
+          },
+          "ignore_eos": {
+            "type": "boolean",
+            "description": "Allows completions to continue even if the model predicts EOS internally. Useful for long creative writing runs"
+          },
+          "no_repeat_ngram_size": {
+            "type": "integer",
+            "description": "Extension that forbids repeating n-grams of the given size. Not supported by many providers",
+            "minimum": 0
+          },
+          "custom_token_bans": {
+            "type": "array",
+            "description": "List of token IDs to fully block",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "logit_bias": {
+            "type": "object",
+            "description": "Object mapping token IDs to additive logits. Works just like OpenAI's version",
+            "additionalProperties": {
+              "type": "number"
+            }
+          },
+          "logprobs": {
+            "description": "When true or a number, forwards the request to providers that support returning token-level log probabilities",
+            "oneOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer"
+              }
+            ]
+          },
+          "prompt_logprobs": {
+            "type": "boolean",
+            "description": "Requests logprobs on the prompt itself when the upstream API allows it"
+          },
+          "seed": {
+            "type": "integer",
+            "description": "Optional integer forwarded on model/provider routes that support seeded sampling. This may improve reproducibility but does not guarantee identical output. Results can change if NanoGPT selects a different automatic or fallback route, or if the provider changes its backend."
+          },
+          "x_provider": {
+            "type": "string",
+            "description": "Optional X-Provider header: explicit upstream provider for supported open-source models (case-insensitive). Billed pay-as-you-go at that provider's price plus selection markup and bypasses subscription coverage. Discover provider ids with list_model_providers."
+          },
+          "x_billing_mode": {
+            "type": "string",
+            "description": "Optional X-Billing-Mode header, e.g. 'paygo', to force pay-as-you-go billing for subscription-included models."
+          }
+        },
+        "required": [
+          "model",
+          "prompt"
+        ]
+      },
+      "header_params": {
+        "x_provider": "X-Provider",
+        "x_billing_mode": "X-Billing-Mode"
+      },
+      "timeout_ms": 600000,
+      "mock_response": {
+        "id": "cmpl-123",
+        "object": "text_completion",
+        "created": 1677652288,
+        "model": "deepseek/deepseek-v4-flash-latest",
+        "choices": [
+          {
+            "text": " there was a lighthouse.",
+            "index": 0,
+            "finish_reason": "stop"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 5,
+          "completion_tokens": 6,
+          "total_tokens": 11
+        }
+      }
+    },
+    {
+      "name": "create_response",
+      "description": "Create a response with the OpenAI-compatible Responses API (non-streaming). Supports instructions, tools (function tools, web search, hosted tool search on compatible models), reasoning, text.format structured output, store + previous_response_id for server-side conversation state, background mode, and NanoGPT routing (models, provider, billing_mode). Returns {id, object:'response', status, output[...], output_text, usage}.",
+      "method": "POST",
+      "path": "/v1/responses",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Model ID to use for the response. Required unless models is sent. Provider-selection-capable models may include routing preference suffixes such as ':fast', ':speed', ':cheap', ':price', ':latency', ':throughput', ':floor', ':tools', ':caching', ':cache', or ':cached'. Model ID or compatibility alias. Append :reasoning-effort/<effort>, where effort is none, low, medium, high, xhigh, or max, to supply a default reasoning.effort. The suffix is stripped before model routing and is not listed as a separate model. Explicit reasoning generation settings take precedence, including enabled thinking ..."
+          },
+          "models": {
+            "type": "array",
+            "description": "Models to try in order if one fails before any output is sent. model goes first, and models can also be sent alone. At most 4 models per request. With two or more different models it needs an API key and can't be combined with background: true. The model that answered is billed, and so is a failed attempt its provider charged for.",
+            "maxItems": 4,
+            "items": {
+              "type": "string"
+            }
+          },
+          "provider": {
+            "description": "Provider selection controls for this request. On a native route, max_price, quantizations and min_quantization return 400 provider_control_not_supported.",
+            "oneOf": [
+              {
+                "type": "string",
+                "description": "Provider ID or accepted provider display name/alias."
+              },
+              {
+                "type": "object",
+                "description": "Structured per-request provider routing controls. Per-request controls take precedence over saved provider preferences and are not merged with them.",
+                "properties": {
+                  "order": {
+                    "type": "array",
+                    "description": "Soft provider preference order. NanoGPT tries these providers first when possible, but this does not hard-pin routing to only these providers. Unknown providers are ignored."
+                  },
+                  "only": {
+                    "type": "array",
+                    "description": "Hard provider pin. NanoGPT restricts routing to these providers and fails instead of silently routing elsewhere. Unknown providers return a structured 400 error with code provider_unknown_provider."
+                  },
+                  "ignore": {
+                    "type": "array",
+                    "description": "Providers to exclude from routing. Unknown providers are ignored."
+                  },
+                  "sort": {
+                    "description": "Routing preference. speed, throughput, latency, and price actively request that strategy. auto, none, and default are accepted to suppress stored/default routing preferences without requesting a provider sort. The object form is {\"by\": \"price\", \"partition\": \"model\"}."
+                  },
+                  "quantizations": {
+                    "type": "array",
+                    "description": "Hard allowlist of model weight quantization levels. Providers without matching known quantization metadata are excluded unless unknown is included explicitly.",
+                    "minItems": 1
+                  },
+                  "min_quantization": {
+                    "type": "string",
+                    "description": "Minimum model weight quantization precision floor. Quantizations are ordered by bit width; integer and floating-point formats with the same bit width are treated as equivalent. unknown is not valid because it cannot be compared to a precision floor.",
+                    "enum": [
+                      "int4",
+                      "fp4",
+                      "fp6",
+                      "int8",
+                      "fp8",
+                      "fp16",
+                      "bf16",
+                      "fp32"
+                    ]
+                  },
+                  "max_price": {
+                    "type": "object",
+                    "description": "Optional provider price caps in USD per 1 million tokens. Pricing checks are best-effort when provider pricing is unknown."
+                  },
+                  "preferred_max_latency": {
+                    "description": "Preferred maximum time to first token, in seconds. A number applies to p50. An object sets any of p50, p75, p90 or p99. Providers that miss a cutoff move to the end of the ranking and are never excluded. Cutoffs need provider.sort, or a provider.max_price that implies price routing, to act; sent alone they do nothing."
+                  },
+                  "preferred_min_throughput": {
+                    "description": "Preferred minimum output speed, in tokens per second. A number applies to p50. An object sets any of p50, p75, p90 or p99. Providers that miss a cutoff move to the end of the ranking and are never excluded. Cutoffs need provider.sort, or a provider.max_price that implies price routing, to act; sent alone they do nothing."
+                  },
+                  "allow_fallbacks": {
+                    "type": "boolean",
+                    "description": "When false, disables cross-provider fallback for this request. On a native /v1/responses route it skips some alternative attempts, not all of them."
+                  },
+                  "require_parameters": {
+                    "type": "boolean",
+                    "description": "When true, requires the selected provider to support the requested parameters on routes that support parameter-level capability checks."
+                  }
+                }
+              }
+            ]
+          },
+          "billing_mode": {
+            "type": "string",
+            "description": "Billing override to force pay-as-you-go without an explicit provider, or to apply saved provider preferences to subscription-included traffic. Accepted values (case-insensitive): paygo, pay-as-you-go, pay_as_you_go, paid, payg."
+          },
+          "input": {
+            "description": "Prompt string or array of input items. Use an input_video content part with a video_url field for video understanding.",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "description": "An ordered input/history item. Stateless clients may replay provider output items such as reasoning, web_search_call, image_generation_call, computer_call, file_search_call, and code_interpreter_call for compatible native Responses models. Preserve provider-owned replay items unchanged, including id, status, and provider-specific fields. configuration_update requires reasoning.effort and may trail the request, controlling its generated response. See /api-reference/endpoint/responses#stateless-output-replay and /api-reference/miscellaneous/inline-reasoning-effort.",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "message",
+                            "function_call",
+                            "function_call_output",
+                            "configuration_update",
+                            "item_reference",
+                            "additional_tools",
+                            "mcp_list_tools",
+                            "mcp_call",
+                            "custom_tool_call",
+                            "custom_tool_call_output",
+                            "web_search_call",
+                            "web_extractor_call",
+                            "image_generation_call",
+                            "computer_call",
+                            "computer_call_output",
+                            "file_search_call",
+                            "code_interpreter_call"
+                          ]
+                        },
+                        "role": {
+                          "type": "string"
+                        },
+                        "content": {},
+                        "reasoning": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "description": "Provider-owned reasoning history, including reasoning_text content parts. Preserve replay items unchanged.",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "reasoning"
+                          ]
+                        },
+                        "content": {
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "type"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          "instructions": {
+            "type": "string",
+            "description": "System instructions for the model"
+          },
+          "max_output_tokens": {
+            "type": "integer",
+            "description": "Maximum tokens in the response",
+            "minimum": 16
+          },
+          "temperature": {
+            "type": "number",
+            "description": "Sampling temperature (not supported by reasoning models)",
+            "minimum": 0,
+            "maximum": 2
+          },
+          "top_p": {
+            "type": "number",
+            "description": "Nucleus sampling parameter",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "tools": {
+            "type": "array",
+            "description": "Tools available to the model. The Responses-only hosted tool-search pilot accepts one nanogpt:tool_search or tool_search entry plus function tools marked defer_loading: true on compatible models.",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "description": "Hosted tool-search type. nanogpt:tool_search is canonical; tool_search is an accepted alias.",
+                      "enum": [
+                        "nanogpt:tool_search",
+                        "tool_search"
+                      ]
+                    },
+                    "max_results": {
+                      "type": "integer",
+                      "description": "Maximum number of relevant deferred function definitions to reveal per search.",
+                      "minimum": 1,
+                      "maximum": 50
+                    }
+                  },
+                  "required": [
+                    "type"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "function"
+                      ]
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "description": {
+                      "type": "string"
+                    },
+                    "parameters": {
+                      "type": "object"
+                    },
+                    "strict": {
+                      "type": "boolean"
+                    },
+                    "defer_loading": {
+                      "type": "boolean",
+                      "description": "When true, keep this function out of the initial prompt and make it discoverable through hosted tool search."
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "name"
+                  ]
+                },
+                {
+                  "type": "object"
+                }
+              ]
+            }
+          },
+          "tool_choice": {
+            "description": "How the model should use tools",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object"
+              }
+            ]
+          },
+          "parallel_tool_calls": {
+            "type": "boolean",
+            "description": "Allow multiple tool calls in parallel"
+          },
+          "store": {
+            "type": "boolean",
+            "description": "Store the response locally for later retrieval/threading/background processing. Set false to disable stored Responses API data for the request."
+          },
+          "retention_days": {
+            "description": "Per-request retention override in days (0..365). Use 0 to disable retention for the request; use null to fall back to configured defaults.",
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 365
+          },
+          "previous_response_id": {
+            "type": "string",
+            "description": "Link to previous response for conversation threading"
+          },
+          "reasoning": {
+            "type": "object",
+            "description": "Reasoning configuration. Setting `reasoning.effort` to any non-`none` value explicitly requests reasoning mode."
+          },
+          "text": {
+            "type": "object",
+            "description": "Text/format configuration"
+          },
+          "metadata": {
+            "type": "object",
+            "description": "Custom metadata"
+          },
+          "truncation": {
+            "type": "string",
+            "description": "Truncation strategy",
+            "enum": [
+              "auto",
+              "disabled"
+            ]
+          },
+          "context_management": {
+            "type": "array",
+            "description": "Server-side compaction (OpenAI Responses). On native OpenAI models NanoGPT forwards it to OpenAI, which compacts the conversation once its rendered input passes `compact_threshold` and returns a `compaction` output item; replay that item in `input` on later turns with the same API key settings, since only the account that produced it can read it. Compaction tokens are billed as OpenAI reports them in `usage`. Other models, and requests whose settings route them elsewhere, ignore it. Not available in Batch rows or with x402 payments on OpenAI models.",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "description": "Only `compaction` is supported.",
+                  "enum": [
+                    "compaction"
+                  ]
+                },
+                "compact_threshold": {
+                  "type": "integer",
+                  "description": "Rendered input tokens at which OpenAI compacts the conversation (minimum 1000).",
+                  "minimum": 1000
+                }
+              },
+              "required": [
+                "type"
+              ]
+            }
+          },
+          "user": {
+            "type": "string",
+            "description": "Unique user identifier"
+          },
+          "seed": {
+            "type": "integer",
+            "description": "Optional integer forwarded on model/provider routes that support seeded sampling. This may improve reproducibility but does not guarantee identical output. Results can change if NanoGPT selects a different automatic or fallback route, or if the provider changes its backend."
+          },
+          "background": {
+            "type": "boolean",
+            "description": "Enable background/async processing"
+          },
+          "service_tier": {
+            "type": "string",
+            "description": "Optional processing tier. Use `flex` for lower-cost variable-capacity processing or `fast` for higher-priority processing where supported. `priority` remains accepted as a legacy alias for Fast on OpenAI models. Discover model support with `GET /api/v1/models?detailed=true` and inspect `supported_service_tiers`; the basic model list intentionally omits this field.",
+            "enum": [
+              "auto",
+              "default",
+              "flex",
+              "fast",
+              "priority"
+            ]
+          },
+          "advisor": {
+            "type": "object",
+            "description": "Allows the executor model to consult one different advisor model. Auto mode lets the executor decide whether to consult; required mode forces one consultation request. Advisor is non-streaming and available only for platform-billed pay-as-you-go API-key requests. Subscriptions, BYOK, accountless Lightning L402, Private Mode, inline moderation, client tools, structured outputs, memory, and server-side content enhancements are rejected before orchestration. Each completed executor, advisor, and continuation phase is billed separately.",
+            "properties": {
+              "model": {
+                "type": "string",
+                "description": "Explicit advisor model ID. Automatic model selection and the executor's resolved model are not allowed."
+              },
+              "instructions": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string",
+                "description": "Auto lets the executor decide whether to consult. Required forces exactly one internal consultation request before the final answer.",
+                "enum": [
+                  "auto",
+                  "required"
+                ]
+              },
+              "max_uses": {
+                "type": "integer",
+                "enum": [
+                  1
+                ]
+              },
+              "max_completion_tokens": {
+                "type": "integer",
+                "description": "Optional advisor output-token limit. When omitted, NanoGPT does not impose an Advisor-specific output cap and the selected model/provider defaults apply.",
+                "minimum": 1
+              },
+              "forward_transcript": {
+                "type": "boolean",
+                "enum": [
+                  false
+                ]
+              }
+            },
+            "required": [
+              "model"
+            ]
+          },
+          "x_provider": {
+            "type": "string",
+            "description": "Optional X-Provider header: explicit upstream provider for supported open-source models (case-insensitive). Billed pay-as-you-go at that provider's price plus selection markup and bypasses subscription coverage. Discover provider ids with list_model_providers."
+          },
+          "x_billing_mode": {
+            "type": "string",
+            "description": "Optional X-Billing-Mode header, e.g. 'paygo', to force pay-as-you-go billing for subscription-included models."
+          },
+          "x_team_id": {
+            "type": "string",
+            "description": "Optional X-Team-Id header: team context for API-key requests (must be a team the caller belongs to)."
+          }
+        },
+        "required": [
+          "input"
+        ]
+      },
+      "header_params": {
+        "x_provider": "X-Provider",
+        "x_billing_mode": "X-Billing-Mode",
+        "x_team_id": "X-Team-Id"
+      },
+      "timeout_ms": 600000,
+      "mock_response": {
+        "id": "resp_123",
+        "object": "response",
+        "status": "completed",
+        "model": "deepseek/deepseek-v4-flash-latest",
+        "output": [
+          {
+            "type": "message",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "Hello!"
+              }
+            ]
+          }
+        ],
+        "usage": {
+          "input_tokens": 8,
+          "output_tokens": 3,
+          "total_tokens": 11
+        }
+      }
+    },
+    {
+      "name": "get_response",
+      "description": "Retrieve a stored response (created with store: true) by id.",
+      "method": "GET",
+      "path": "/v1/responses/{id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "delete_response",
+      "description": "Delete a stored response by id.",
+      "method": "DELETE",
+      "path": "/v1/responses/{id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "create_message",
+      "description": "Create a message with the Anthropic Messages API shape (non-streaming) on any NanoGPT text model. Pass max_tokens, messages, and optionally system, tools, tool_choice, thinking, output_config.effort, plus NanoGPT model fallbacks (`models`) and `provider`. Returns {id, type:'message', role, content[...], stop_reason, usage}.",
+      "method": "POST",
+      "path": "/v1/messages",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Model ID or compatibility alias. Append :reasoning-effort/<effort>, where effort is none, low, medium, high, xhigh, or max, to supply a default output_config.effort for enabled reasoning levels; none instead supplies thinking: { type: \"disabled\" }. The suffix is stripped before model routing and is not listed as a separate model. Explicit reasoning generation settings take precedence, including enabled thinking when the suffix is none. The none suffix requests disabled reasoning where supported; it does not bypass model/provider restrictions. Other effort levels remain ..."
+          },
+          "models": {
+            "type": "array",
+            "description": "Ordered model fallbacks. If a model fails with a provider error or a prompt too long for it, before any output is sent, the next is tried. `model`, when set, goes first; `models` alone also works. At most 4 models in total, without duplicates, and at most 4 entries in `models`. Requires an API key. Not available with Auto Model, presets, Fusion, Advisor, TEE or Decisions models, or add-ons that charge before dispatch. Each attempt is billed as the same request for that model alone would be: the model that answers is billed as usual, and a failed attempt is free unless the provider charged for ...",
+            "maxItems": 4,
+            "items": {
+              "type": "string"
+            }
+          },
+          "provider": {
+            "description": "Provider ID string or routing object. Object fields: `order`, `only`, `ignore`, `sort` (a string, or `{by, partition}`), `max_price`, `quantizations`, `min_quantization`, `allow_fallbacks`, `require_parameters`, and `preferred_max_latency` (seconds) / `preferred_min_throughput` (tokens per second), each a number (p50) or `{p50, p75, p90, p99}`. See Provider Selection for what each does.",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object"
+              }
+            ]
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "role": {
+                  "type": "string",
+                  "description": "System role is reserved for content-less inline output_config effort updates.",
+                  "enum": [
+                    "user",
+                    "assistant",
+                    "system"
+                  ]
+                },
+                "output_config": {
+                  "type": "object"
+                },
+                "content": {}
+              },
+              "required": [
+                "role",
+                "content"
+              ]
+            }
+          },
+          "max_tokens": {
+            "type": "integer"
+          },
+          "system": {},
+          "output_config": {
+            "type": "object",
+            "description": "Request-level effort baseline, or a Jev questions format in output_config.format. Jev accepts only non-streaming user text and returns answers as JSON text in content[0].text.",
+            "properties": {
+              "effort": {
+                "type": "string",
+                "enum": [
+                  "minimal",
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ]
+              },
+              "format": {
+                "type": "object"
+              }
+            }
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "tool_choice": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object"
+              }
+            ]
+          },
+          "thinking": {
+            "type": "object"
+          },
+          "x_require_no_logging": {
+            "type": "string",
+            "description": "Optional X-Require-No-Logging header. Send 'true' to fail with 403 when request/response logging is enabled on this API key."
+          }
+        },
+        "required": [
+          "messages"
+        ]
+      },
+      "header_params": {
+        "x_require_no_logging": "X-Require-No-Logging"
+      },
+      "timeout_ms": 600000,
+      "mock_response": {
+        "id": "msg_123",
+        "type": "message",
+        "role": "assistant",
+        "model": "moonshotai/kimi-latest",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello!"
+          }
+        ],
+        "stop_reason": "end_turn",
+        "usage": {
+          "input_tokens": 10,
+          "output_tokens": 3
+        }
+      }
+    },
+    {
+      "name": "count_message_tokens",
+      "description": "Estimate input tokens for an Anthropic-style messages request (planning and cost control). Returns {input_tokens}.",
+      "method": "POST",
+      "path": "/v1/messages/count_tokens",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Model ID or compatibility alias. Append :reasoning-effort/<effort>, where effort is none, low, medium, high, xhigh, or max, to supply a default output_config.effort for enabled reasoning levels; none instead supplies thinking: { type: \"disabled\" }. The suffix is stripped before model routing and is not listed as a separate model. Explicit reasoning generation settings take precedence, including enabled thinking when the suffix is none. The none suffix requests disabled reasoning where supported; it does not bypass model/provider restrictions. Other effort levels remain ..."
+          },
+          "models": {
+            "type": "array",
+            "description": "Ordered model fallbacks. If a model fails with a provider error or a prompt too long for it, before any output is sent, the next is tried. `model`, when set, goes first; `models` alone also works. At most 4 models in total, without duplicates, and at most 4 entries in `models`. Requires an API key. Not available with Auto Model, presets, Fusion, Advisor, TEE or Decisions models, or add-ons that charge before dispatch. Each attempt is billed as the same request for that model alone would be: the model that answers is billed as usual, and a failed attempt is free unless the provider charged for ...",
+            "maxItems": 4,
+            "items": {
+              "type": "string"
+            }
+          },
+          "provider": {
+            "description": "Provider ID string or routing object. Object fields: `order`, `only`, `ignore`, `sort` (a string, or `{by, partition}`), `max_price`, `quantizations`, `min_quantization`, `allow_fallbacks`, `require_parameters`, and `preferred_max_latency` (seconds) / `preferred_min_throughput` (tokens per second), each a number (p50) or `{p50, p75, p90, p99}`. See Provider Selection for what each does.",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object"
+              }
+            ]
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "role": {
+                  "type": "string",
+                  "description": "System role is reserved for content-less inline output_config effort updates.",
+                  "enum": [
+                    "user",
+                    "assistant",
+                    "system"
+                  ]
+                },
+                "output_config": {
+                  "type": "object"
+                },
+                "content": {}
+              },
+              "required": [
+                "role",
+                "content"
+              ]
+            }
+          },
+          "max_tokens": {
+            "type": "integer"
+          },
+          "system": {},
+          "output_config": {
+            "type": "object",
+            "description": "Request-level effort baseline, or a Jev questions format in output_config.format. Jev accepts only non-streaming user text and returns answers as JSON text in content[0].text.",
+            "properties": {
+              "effort": {
+                "type": "string",
+                "enum": [
+                  "minimal",
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh",
+                  "max"
+                ]
+              },
+              "format": {
+                "type": "object"
+              }
+            }
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "tool_choice": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object"
+              }
+            ]
+          },
+          "thinking": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "messages"
+        ]
+      },
+      "mock_response": {
+        "input_tokens": 14
+      }
+    },
+    {
+      "name": "create_embedding",
+      "description": "Create text embeddings (OpenAI-compatible). Returns {object:'list', data[{embedding, index}], model, usage}. List models with list_embedding_models.",
+      "method": "POST",
+      "path": "/v1/embeddings",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "input": {
+            "description": "Text to embed - single string or array of up to 2048 strings",
+            "oneOf": [
+              {
+                "type": "string",
+                "description": "Single text string to embed"
+              },
+              {
+                "type": "array",
+                "description": "Array of text strings to embed (max 2048)",
+                "maxItems": 2048,
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "model": {
+            "type": "string",
+            "description": "ID of the embedding model to use"
+          },
+          "encoding_format": {
+            "type": "string",
+            "description": "Format for embeddings",
+            "enum": [
+              "float",
+              "base64"
+            ]
+          },
+          "dimensions": {
+            "type": "integer",
+            "description": "Reduce embedding dimensions (only for supported models)"
+          },
+          "user": {
+            "type": "string",
+            "description": "Optional identifier for tracking usage"
+          }
+        },
+        "required": [
+          "input",
+          "model"
+        ]
+      },
+      "mock_response": {
+        "object": "list",
+        "data": [
+          {
+            "object": "embedding",
+            "index": 0,
+            "embedding": [
+              0.0023,
+              -0.0093,
+              0.0157
+            ]
+          }
+        ],
+        "model": "text-embedding-3-small",
+        "usage": {
+          "prompt_tokens": 5,
+          "total_tokens": 5
+        }
+      }
+    },
+    {
+      "name": "list_embedding_models",
+      "description": "List embedding models with dimensions and pricing.",
+      "method": "GET",
+      "path": "/v1/embedding-models",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "rerank",
+      "description": "Rank text documents by relevance to a query. Returns results with index, relevance_score (and the document when return_documents is true). See list_rerank_models.",
+      "method": "POST",
+      "path": "/v1/rerank",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "enum": [
+              "nvidia/Nemotron-3.5-Rerank-8B-BF16"
+            ]
+          },
+          "query": {
+            "type": "string"
+          },
+          "documents": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1024,
+            "items": {
+              "type": "string"
+            }
+          },
+          "top_n": {
+            "type": "integer",
+            "description": "At most the document count; defaults to all documents. Every document is scored and billed regardless of top_n.",
+            "minimum": 1
+          },
+          "return_documents": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "model",
+          "query",
+          "documents"
+        ]
+      }
+    },
+    {
+      "name": "list_rerank_models",
+      "description": "List reranking models with capabilities and USD prices.",
+      "method": "GET",
+      "path": "/v1/rerank-models",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "create_moderation",
+      "description": "Classify text (and image, on supporting models) content for safety (OpenAI-compatible). Returns {id, model, results[{flagged, categories, category_scores}]}. See list_moderation_models.",
+      "method": "POST",
+      "path": "/v1/moderations",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Moderation model ID. Omit to use the default moderation model."
+          },
+          "input": {
+            "description": "Content to classify",
+            "oneOf": [
+              {
+                "type": "string",
+                "description": "Single text string to classify"
+              },
+              {
+                "type": "array",
+                "description": "Array of text strings or content parts to classify. Batch support and supported modalities depend on the selected model.",
+                "minItems": 1,
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "description": "Text content part",
+                          "enum": [
+                            "text"
+                          ]
+                        },
+                        "text": {
+                          "type": "string",
+                          "description": "Text to classify"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "text"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "description": "Image URL content part",
+                          "enum": [
+                            "image_url"
+                          ]
+                        },
+                        "image_url": {
+                          "type": "object"
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "image_url"
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "required": [
+          "input"
+        ]
+      }
+    },
+    {
+      "name": "list_moderation_models",
+      "description": "List content-moderation models.",
+      "method": "GET",
+      "path": "/v1/moderation-models",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "detailed": {
+            "type": "boolean",
+            "description": "When false, returns a compact OpenAI-style model list"
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "list_models",
+      "description": "List callable text models (OpenAI-compatible {object:'list', data[{id, ...}]}). Pass detailed=true for name, context_length, max_output_tokens, capabilities, supported_service_tiers and pricing (USD per million tokens). With detailed=true, skip entries marked available:false (paused TEE models). output_modalities=transcription lists sync STT models; decisions lists decision models.",
+      "method": "GET",
+      "path": "/v1/models",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "detailed": {
+            "type": "boolean",
+            "description": "Returns detailed model information including capabilities, `supported_service_tiers`, and pricing. Inspect `supported_service_tiers` to discover whether a model accepts `flex`, `fast`, or the legacy `priority` alias; an empty array means only the default tier is available. Detailed mode also retains paused TEE entries with available=false, status=paused, unavailable_reason=tee_verification and providers=[]. Exclude them when selecting a model."
+          },
+          "sort": {
+            "type": "string",
+            "enum": [
+              "favorites",
+              "mostused"
+            ],
+            "description": "Reorders the returned model list without adding or hiding models. `favorites` orders by the authenticated account's recent model usage and requires a valid API key; without one it falls back to normal ordering. `mostused` orders by global completed model usage and does not require authentication. Unused or unranked models remain after ranked models in normal catalog order. Invalid values are ignored."
+          },
+          "output_modalities": {
+            "type": "string",
+            "description": "Decision models are left out of this list by default because they reject plain chat requests. `decisions` lists only decision models; `text,decisions` lists chat models and decision models together."
+          }
+        },
+        "required": []
+      },
+      "mock_response": {
+        "object": "list",
+        "data": [
+          {
+            "id": "deepseek/deepseek-v4-flash-latest",
+            "object": "model",
+            "owned_by": "deepseek"
+          }
+        ]
+      }
+    },
+    {
+      "name": "get_model",
+      "description": "Retrieve one text model by id. Model ids containing '/' are URL-encoded into the path (e.g. deepseek%2Fdeepseek-v4-flash-latest).",
+      "method": "GET",
+      "path": "/v1/models/{id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "detailed": {
+            "type": "boolean"
+          },
+          "sort": {
+            "type": "string",
+            "enum": [
+              "favorites",
+              "mostused"
+            ]
+          },
+          "private": {
+            "type": "boolean",
+            "description": "When true, return only NanoGPT Private Mode models."
+          },
+          "include_private": {
+            "type": "boolean",
+            "description": "When true, include NanoGPT Private Mode models alongside the normal text model catalog."
+          },
+          "output_modalities": {
+            "type": "string",
+            "description": "Model discovery selector. Without it, text model lists leave out decision models. Use `decisions` by itself to list only decision models, or `text,decisions` to list both. Use `transcription` by itself to return public synchronous speech-to-text models, excluding voice-cloning tools and asynchronous transcription jobs that require a separate polling workflow. `private=true` or `mode=private` returns an empty list because there is no Private Mode transcription catalog. Comma-separated and repeated values are accepted and deduplicated. Mixed selectors such as `text,transcription` use the normal ..."
+          },
+          "include_aliases": {
+            "type": "boolean",
+            "description": "Include legacy text model IDs with canonical_id pointing to the recommended public ID. Account and visibility filters still apply."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "list_subscription_models",
+      "description": "List the text models included in the NanoGPT subscription.",
+      "method": "GET",
+      "path": "/subscription/v1/models",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "detailed": {
+            "type": "boolean"
+          },
+          "output_modalities": {
+            "type": "string",
+            "description": "Without it, this list leaves out decision models. Use `decisions` by itself to list only decision models, or `text,decisions` to list both."
+          },
+          "include_aliases": {
+            "type": "boolean",
+            "description": "Include legacy text model IDs with canonical_id pointing to the recommended public ID. Account and visibility filters still apply."
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "list_paid_models",
+      "description": "List the paid (pay-as-you-go only) text models.",
+      "method": "GET",
+      "path": "/paid/v1/models",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "detailed": {
+            "type": "boolean"
+          },
+          "output_modalities": {
+            "type": "string",
+            "description": "Without it, this list leaves out decision models. Use `decisions` by itself to list only decision models, or `text,decisions` to list both."
+          },
+          "include_aliases": {
+            "type": "boolean",
+            "description": "Include legacy text model IDs with canonical_id pointing to the recommended public ID. Account and visibility filters still apply."
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "list_model_providers",
+      "description": "List upstream providers that can serve a model, with provider ids usable in `provider`/X-Provider and per-provider pricing (Per1kTokens fields are USD per 1,000 tokens including selection markup). canonicalId is the model id; a '/' in it is URL-encoded.",
+      "method": "GET",
+      "path": "/models/{canonicalId}/providers",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "canonicalId": {
+            "type": "string",
+            "description": "Canonical model ID"
+          }
+        },
+        "required": [
+          "canonicalId"
+        ]
+      }
+    },
+    {
+      "name": "list_image_models",
+      "description": "List image generation and editing models with capabilities and supported parameters (detailed=true adds pricing).",
+      "method": "GET",
+      "path": "/v1/image-models",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "detailed": {
+            "type": "boolean",
+            "description": "Include capabilities, pricing, and prompt-length metadata. False returns the compact model list."
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "list_video_models",
+      "description": "List video generation models with capabilities and supported parameters.",
+      "method": "GET",
+      "path": "/v1/video-models",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "detailed": {
+            "type": "boolean",
+            "description": "Include capabilities, pricing, and prompt-length metadata. False returns the compact model list."
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "list_audio_models",
+      "description": "List text-to-speech and speech-to-text models.",
+      "method": "GET",
+      "path": "/v1/audio-models",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "generate_image_openai",
+      "description": "Generate an image with the OpenAI-compatible images endpoint. Supports img2img via imageDataUrl/imageDataUrls (base64 data URLs) and masks for inpainting. response_format 'b64_json' or 'url'. Returns {created, data[{b64_json | url}], cost, remainingBalance}. Image model ids from list_image_models.",
+      "method": "POST",
+      "path": "/v1/images/generations",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "The model to use for generation. Set it explicitly to select the intended model; use GET /api/v1/image-models to discover available IDs."
+          },
+          "prompt": {
+            "type": "string",
+            "description": "The text prompt to generate an image from"
+          },
+          "n": {
+            "type": "integer",
+            "description": "Number of images to generate"
+          },
+          "size": {
+            "type": "string",
+            "description": "Requested output size or model-specific resolution value. Use GET /api/v1/image-models?detailed=true and read supported_parameters.resolutions for the selected model's supported values."
+          },
+          "response_format": {
+            "type": "string",
+            "description": "The format in which the generated images are returned. Use \"b64_json\" (default) to receive base64-encoded image bytes in data[i].b64_json, or \"url\" to receive a time-limited, signed download URL in data[i].url (expires after 24 hours). Note: When requesting \"url\", the API may still return \"b64_json\" if URL generation (upload/presign) fails, as a fallback.",
+            "enum": [
+              "url",
+              "b64_json"
+            ]
+          },
+          "user": {
+            "type": "string",
+            "description": "A unique identifier representing your end-user"
+          },
+          "imageDataUrl": {
+            "type": "string",
+            "description": "Base64-encoded image data URL for img2img generation. Single image input for models that support image-to-image transformation. Format: data:image/[type];base64,[data]. Note: Direct URL input is not supported - images must be converted to base64 data URLs before submission."
+          },
+          "imageDataUrls": {
+            "type": "array",
+            "description": "Array of base64-encoded image data URLs for models supporting multiple image inputs (e.g., flux-kontext, gpt-4o-image, gpt-image-1). Each URL must follow the format: data:image/[type];base64,[data]",
+            "items": {
+              "type": "string"
+            }
+          },
+          "maskDataUrl": {
+            "type": "string",
+            "description": "Base64-encoded mask image data URL for inpainting models (e.g., flux-lora/inpainting). White areas indicate regions to edit. Format: data:image/[type];base64,[data]"
+          },
+          "strength": {
+            "type": "number",
+            "description": "Controls how much the output differs from the input image in img2img mode. Lower values produce outputs closer to the input.",
+            "minimum": 0.0,
+            "maximum": 1.0
+          },
+          "guidance_scale": {
+            "type": "number",
+            "description": "How closely the model follows the text prompt. Higher values result in images more closely aligned with the prompt.",
+            "minimum": 0.0,
+            "maximum": 20.0
+          },
+          "num_inference_steps": {
+            "type": "integer",
+            "description": "Number of denoising steps. More steps generally produce higher quality but take longer.",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "seed": {
+            "type": "integer",
+            "description": "Optional model-specific seed that may improve reproducibility where supported by the model/provider route. Identical results are not guaranteed. Check the selected model's supported_parameters metadata before using this field."
+          },
+          "kontext_max_mode": {
+            "type": "boolean",
+            "description": "Enable enhanced context mode for flux-kontext model. Provides better understanding of input images."
+          }
+        },
+        "required": [
+          "prompt"
+        ]
+      },
+      "timeout_ms": 600000,
+      "mock_response": {
+        "created": 123,
+        "data": [
+          {
+            "url": "https://...signed-url..."
+          }
+        ],
+        "cost": 123,
+        "paymentSource": "<string>",
+        "remainingBalance": 123
+      }
+    },
+    {
+      "name": "edit_image",
+      "description": "Edit an image (OpenAI-compatible, JSON variant): pass the source image(s) as base64 data URLs in imageDataUrl / imageDataUrls, optional maskDataUrl, and an edit prompt.",
+      "method": "POST",
+      "path": "/v1/images/edits",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "imageDataUrl": {
+            "type": "string"
+          },
+          "imageDataUrls": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "maskDataUrl": {
+            "type": "string"
+          },
+          "size": {
+            "type": "string"
+          },
+          "n": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "prompt"
+        ]
+      },
+      "timeout_ms": 600000
+    },
+    {
+      "name": "generate_image",
+      "description": "Generate images through NanoGPT's normalized Image API (JSON only; text-to-image and image-to-image). Fields beyond those listed are model-specific: check the model's supported_parameters via list_image_api_models. Provider selection and streaming are not supported here.",
+      "method": "POST",
+      "path": "/v1/images",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Image model id from list_image_api_models (e.g. openai/gpt-image-2.5/flare/text-to-image)."
+          },
+          "prompt": {
+            "type": "string",
+            "description": "Text prompt or edit instruction. Usually required; model requirements vary."
+          },
+          "n": {
+            "type": "integer",
+            "description": "Number of output images."
+          },
+          "resolution": {
+            "type": "string",
+            "description": "Output resolution when supported by the model (e.g. 1k)."
+          },
+          "aspect_ratio": {
+            "type": "string",
+            "description": "Output aspect ratio when supported by the model."
+          },
+          "quality": {
+            "type": "string",
+            "description": "Quality tier when supported by the model."
+          },
+          "output_format": {
+            "type": "string",
+            "description": "Output format when supported by the model."
+          },
+          "seed": {
+            "type": "integer",
+            "description": "Optional model-specific seed; identical results are not guaranteed."
+          },
+          "input_references": {
+            "type": "array",
+            "description": "Image references for image-to-image models: URL strings, data URLs, or {type:'image_url', image_url:{url}} objects. Do not mix with legacy imageDataUrl/image_url fields.",
+            "items": {}
+          }
+        },
+        "required": [
+          "model"
+        ]
+      },
+      "timeout_ms": 600000
+    },
+    {
+      "name": "list_image_api_models",
+      "description": "List models for the normalized Image API (generate_image): ids, capabilities, supported parameters, streaming support and a per-model endpoint metadata URL.",
+      "method": "GET",
+      "path": "/v1/images/models",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "create_speech",
+      "description": "Synchronous OpenAI-compatible text-to-speech (and music generation on music models). Returns the audio bytes as a binary envelope (format set by response_format). Voices and models from list_audio_models.",
+      "method": "POST",
+      "path": "/v1/audio/speech",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "input": {
+            "description": "Spoken text or supported ordered turns. For arrays, omitted/null turn voice inherits top-level voice (voiceId alias), then Kore. Voice names are case-sensitive; empty/invalid voices are rejected. Omitted/null/empty turn instructions inherit top-level instructions (style_instructions alias). Nonempty turn instructions override the default. Conflicting top-level aliases and unknown turn fields are rejected. Multi-turn single-voice arrays and more than two distinct voices are rejected.",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 100,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "text": {
+                      "type": "string",
+                      "description": "Non-whitespace spoken text, preserved verbatim."
+                    },
+                    "voice": {
+                      "type": "string",
+                      "description": "Case-sensitive Gemini voice; omitted or null inherits the default."
+                    },
+                    "instructions": {
+                      "type": "string",
+                      "description": "Native delivery directions. Omitted, null or empty inherits the default."
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ]
+                }
+              }
+            ]
+          },
+          "voice": {
+            "type": "string"
+          },
+          "response_format": {
+            "type": "string"
+          },
+          "speed": {
+            "type": "number"
+          },
+          "instructions": {
+            "type": "string"
+          },
+          "enable_ssml": {
+            "type": "boolean",
+            "description": "Qwen Audio 3.1 TTS Plus: enable SSML input. Defaults to false."
+          },
+          "word_timestamp_enabled": {
+            "type": "boolean",
+            "description": "Qwen Audio 3.1 TTS Plus: return JSON containing base64 audio, native per-sentence word timestamps in milliseconds, and final character usage. Defaults to false (audio bytes)."
+          },
+          "sample_rate": {
+            "type": "integer",
+            "description": "Qwen Audio 3.1 TTS Plus: 8000, 16000, 22050 (default), 24000, 44100, or 48000 Hz."
+          },
+          "language_hints": {
+            "type": "array",
+            "description": "Qwen Audio 3.1 TTS Plus: one target language code; must agree with language if both are supplied.",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "model",
+          "input"
+        ]
+      },
+      "timeout_ms": 300000
+    },
+    {
+      "name": "text_to_speech",
+      "description": "NanoGPT native text-to-speech (Kokoro, ElevenLabs, OpenAI tts-1/gpt-4o-mini-tts, MiniMax, Qwen TTS, Gemini TTS). Depending on model it returns audio bytes, JSON {audioUrl, contentType, cost}, or 202 {status:'pending', runId} for async models; poll get_tts_status with runId and model.",
+      "method": "POST",
+      "path": "/tts",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "The text to convert to speech"
+          },
+          "model": {
+            "type": "string",
+            "description": "The TTS model to use for generation",
+            "enum": [
+              "Kokoro-82m",
+              "Elevenlabs-Turbo-V2.5",
+              "tts-1",
+              "tts-1-hd",
+              "gpt-4o-mini-tts",
+              "Minimax-Speech-02-HD",
+              "Minimax-Speech-2.6-HD",
+              "Minimax-Speech-2.6-Turbo",
+              "Minimax-Speech-2.8-HD",
+              "Minimax-Speech-2.8-Turbo",
+              "Qwen-3-TTS-1.7B"
+            ]
+          },
+          "voice": {
+            "type": "string",
+            "description": "The voice to use for synthesis (available voices depend on selected model)"
+          },
+          "speaker_voice_embedding_file_url": {
+            "type": "string",
+            "description": "Speaker embedding file URL for Qwen TTS voice cloning (Qwen-3-TTS-1.7B only)"
+          },
+          "reference_text": {
+            "type": "string",
+            "description": "Optional transcript of the reference clip (Qwen TTS)"
+          },
+          "language": {
+            "type": "string",
+            "description": "Language hint (Qwen TTS). Example values: Auto, English, Chinese, Japanese"
+          },
+          "prompt": {
+            "type": "string",
+            "description": "Optional style prompt (Qwen TTS)"
+          },
+          "speed": {
+            "type": "number",
+            "description": "Speech speed multiplier (0.1-5, not supported for gpt-4o-mini-tts)",
+            "minimum": 0.1,
+            "maximum": 5
+          },
+          "response_format": {
+            "type": "string",
+            "description": "Audio output format (OpenAI models only)",
+            "enum": [
+              "mp3",
+              "opus",
+              "aac",
+              "flac",
+              "wav",
+              "pcm"
+            ]
+          },
+          "instructions": {
+            "type": "string",
+            "description": "Voice instructions for fine-tuning (gpt-4o-mini-tts and tts-1-hd only)"
+          },
+          "stability": {
+            "type": "number",
+            "description": "Voice stability (Elevenlabs-Turbo-V2.5 only, 0-1)",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "similarity_boost": {
+            "type": "number",
+            "description": "Voice similarity boost (Elevenlabs-Turbo-V2.5 only, 0-1)",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "style": {
+            "type": "number",
+            "description": "Style exaggeration (Elevenlabs-Turbo-V2.5 only, 0-1)",
+            "minimum": 0,
+            "maximum": 1
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "headers": {
+        "x-api-key": "{{token}}"
+      },
+      "timeout_ms": 300000
+    },
+    {
+      "name": "get_tts_status",
+      "description": "Poll an asynchronous text_to_speech job. Returns {status: pending|completed|error, audioUrl, contentType, queuePosition}. Pass cost, paymentSource and isApiRequest from the original ticket so failed jobs can be refunded automatically.",
+      "method": "GET",
+      "path": "/tts/status",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "description": "Job identifier from the text_to_speech response."
+          },
+          "model": {
+            "type": "string",
+            "description": "Model used for the job (e.g. Elevenlabs-Turbo-V2.5)."
+          },
+          "cost": {
+            "type": "number",
+            "description": "Cost from the original ticket (helps automatic refunds)."
+          },
+          "paymentSource": {
+            "type": "string",
+            "description": "Currency/source from the original ticket (e.g. USD)."
+          },
+          "isApiRequest": {
+            "type": "boolean",
+            "description": "Pass true when polling from an API client."
+          }
+        },
+        "required": [
+          "runId",
+          "model"
+        ]
+      },
+      "headers": {
+        "x-api-key": "{{token}}"
+      },
+      "mock_response": {
+        "status": "completed",
+        "audioUrl": "https://example.com/file.mp3",
+        "contentType": "audio/mpeg",
+        "model": "Elevenlabs-Turbo-V2.5"
+      }
+    },
+    {
+      "name": "create_transcription",
+      "description": "OpenAI-compatible speech-to-text, JSON variant: pass a public audio URL (file_url / audio_url) or input_audio base64. Returns {text, ...} synchronously; asynchronous models (Elevenlabs-STT) return 202 with a runId to poll via get_transcription_status.",
+      "method": "POST",
+      "path": "/v1/audio/transcriptions",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "file_url": {
+            "type": "string",
+            "description": "Remotely reachable audio URL or a supported base64 audio data URI. Alias of `audio_url` and `audioUrl`."
+          },
+          "audio_url": {
+            "type": "string",
+            "description": "Remotely reachable audio URL or a supported base64 audio data URI. Alias of `file_url` and `audioUrl`."
+          },
+          "audioUrl": {
+            "type": "string",
+            "description": "Camel-case alias for `file_url` and `audio_url`. Accepts a remote URL or supported base64 audio data URI."
+          },
+          "input_audio": {
+            "type": "object",
+            "description": "Structured inline audio. `data` must contain raw base64 bytes, without a `data:` prefix.",
+            "properties": {
+              "data": {
+                "type": "string",
+                "description": "Raw base64-encoded audio bytes. Whitespace and omitted base64 padding are accepted."
+              },
+              "format": {
+                "type": "string",
+                "enum": [
+                  "aac",
+                  "flac",
+                  "m4a",
+                  "mp3",
+                  "mp4",
+                  "mpeg",
+                  "mpga",
+                  "ogg",
+                  "opus",
+                  "wav",
+                  "webm"
+                ]
+              }
+            },
+            "required": [
+              "data",
+              "format"
+            ]
+          },
+          "inputAudio": {
+            "type": "object",
+            "description": "Structured inline audio. `data` must contain raw base64 bytes, without a `data:` prefix.",
+            "properties": {
+              "data": {
+                "type": "string",
+                "description": "Raw base64-encoded audio bytes. Whitespace and omitted base64 padding are accepted."
+              },
+              "format": {
+                "type": "string",
+                "enum": [
+                  "aac",
+                  "flac",
+                  "m4a",
+                  "mp3",
+                  "mp4",
+                  "mpeg",
+                  "mpga",
+                  "ogg",
+                  "opus",
+                  "wav",
+                  "webm"
+                ]
+              }
+            },
+            "required": [
+              "data",
+              "format"
+            ]
+          },
+          "model": {
+            "type": "string",
+            "description": "Speech-to-text model id. Defaults to `Whisper-Large-V3` when omitted. `elevenlabs/scribe-v3` transcribes recorded MP3/WAV/OGG/M4A/AAC audio up to 3600 seconds and 25 MiB via URL, with a 10-second minimum and proportional duration billing. It supports json, text, verbose_json and word timestamps; translation, streaming, prompt and temperature are unavailable."
+          },
+          "language": {
+            "type": "string"
+          },
+          "language_code": {
+            "type": "string",
+            "description": "Scribe v3 only: lowercase ISO-639-1 or ISO-639-3 spoken language. Omit for automatic detection. Supply this or language, not both."
+          },
+          "secondary_language_codes": {
+            "type": "array",
+            "description": "Scribe v3 only: additional languages expected in the recording.",
+            "maxItems": 100,
+            "items": {
+              "type": "string"
+            }
+          },
+          "numbers_format": {
+            "type": "string",
+            "description": "Scribe v3 only: write numbers as digits or words. Omit for the model default.",
+            "enum": [
+              "digits",
+              "words"
+            ]
+          },
+          "tag_audio_events": {
+            "type": "boolean",
+            "description": "Scribe v3 only: include audio events such as laughter. Defaults to true."
+          },
+          "keyterms": {
+            "type": "array",
+            "description": "Scribe v3 only: recognition hints. Any nonempty list changes the rate from USD0.01 to USD0.012 per input minute; charged once, not per term.",
+            "maxItems": 100,
+            "items": {
+              "type": "string"
+            }
+          },
+          "diarize": {
+            "type": "boolean",
+            "description": "Request speaker diarization on speech-to-text models that support it. When speaker assignments are available, the returned transcript is grouped and labeled by speaker."
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "task": {
+            "type": "string",
+            "description": "Requested speech task. Translation is executed by models that support it; unsupported models perform transcription and report the task actually executed in `verbose_json`.",
+            "enum": [
+              "transcribe",
+              "translate"
+            ]
+          },
+          "response_format": {
+            "type": "string",
+            "description": "Requested output format. Supported values vary by model. `text`, `srt`, and `vtt` return `text/plain`; `json` and `verbose_json` return JSON.",
+            "enum": [
+              "json",
+              "text",
+              "srt",
+              "verbose_json",
+              "vtt"
+            ]
+          },
+          "temperature": {
+            "type": "number"
+          },
+          "timestamp_granularities": {
+            "description": "Timestamp detail requested from models that support it.",
+            "oneOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "word",
+                    "segment"
+                  ]
+                }
+              },
+              {
+                "type": "string",
+                "description": "Comma-separated list containing `word` and/or `segment`."
+              }
+            ]
+          }
+        },
+        "required": []
+      },
+      "timeout_ms": 600000
+    },
+    {
+      "name": "transcribe",
+      "description": "NanoGPT native speech-to-text from an audio URL (JSON variant). Supports diarization and audio-event tagging on some models. Most models answer synchronously; Elevenlabs-STT returns {runId, status:'pending'} to poll with get_transcription_status.",
+      "method": "POST",
+      "path": "/transcribe",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "audioUrl": {
+            "type": "string",
+            "description": "URL to audio file to transcribe"
+          },
+          "model": {
+            "type": "string",
+            "description": "The STT model to use for transcription",
+            "enum": [
+              "Whisper-Large-V3",
+              "Wizper",
+              "Elevenlabs-STT",
+              "gpt-4o-mini-transcribe",
+              "gpt-4o-mini-transcribe-2025-03-20",
+              "gpt-4o-mini-transcribe-2025-12-15",
+              "gpt-4o-mini-transcribe-latest",
+              "openai-whisper-with-video",
+              "qwen-voice-clone",
+              "minimax-voice-clone"
+            ]
+          },
+          "language": {
+            "type": "string",
+            "description": "Language code for transcription (ISO 639-1 or ISO 639-3). Use 'auto' for auto-detection"
+          },
+          "actualDuration": {
+            "type": "string",
+            "description": "Actual audio duration in minutes for accurate billing"
+          },
+          "diarize": {
+            "type": "boolean",
+            "description": "Enable speaker diarization (Elevenlabs-STT only)"
+          },
+          "tagAudioEvents": {
+            "type": "boolean",
+            "description": "Tag non-speech audio events like [laughter], [applause] (Elevenlabs-STT only)"
+          }
+        },
+        "required": [
+          "audioUrl"
+        ]
+      },
+      "headers": {
+        "x-api-key": "{{token}}"
+      },
+      "timeout_ms": 600000
+    },
+    {
+      "name": "get_transcription_status",
+      "description": "Poll an asynchronous transcription job by runId (POST with JSON body). Returns status and, when completed, the transcription with segments/words.",
+      "method": "POST",
+      "path": "/transcribe/status",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "description": "Unique identifier for the transcription job"
+          },
+          "cost": {
+            "type": "number",
+            "description": "Cost of the transcription (from initial response)"
+          },
+          "paymentSource": {
+            "type": "string",
+            "description": "Payment source used (from initial response)"
+          },
+          "isApiRequest": {
+            "type": "boolean",
+            "description": "Whether this is an API request (from initial response)"
+          },
+          "fileName": {
+            "type": "string",
+            "description": "Original file name (from initial response)"
+          },
+          "fileSize": {
+            "type": "integer",
+            "description": "File size in bytes (from initial response)"
+          },
+          "chargedDuration": {
+            "type": "number",
+            "description": "Duration charged for billing (from initial response)"
+          },
+          "diarize": {
+            "type": "boolean",
+            "description": "Whether speaker diarization is enabled (from initial response)"
+          }
+        },
+        "required": [
+          "runId"
+        ]
+      },
+      "headers": {
+        "x-api-key": "{{token}}"
+      }
+    },
+    {
+      "name": "generate_video",
+      "description": "Submit a video generation job (text-to-video, image-to-video, video-to-video, extend/edit). Returns 202 {runId, id, model, status:'pending'} (runId == id, format vid_...); poll get_video_status with requestId=runId. Duration-based billing is charged after completion. Required inputs vary per model (see list_video_models): typically prompt, plus imageDataUrl/imageUrl for image-to-video, duration, aspect_ratio, resolution. callback_url gets a signed webhook on completion.",
+      "method": "POST",
+      "path": "/generate-video",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "callback_url": {
+            "type": "string",
+            "description": "Public HTTPS URL that receives a signed webhook when the job reaches a final status. Delivery can fail or repeat, so keep polling as a fallback. Needs an API key and a webhook signing secret, generated in Settings. See the Webhooks page."
+          },
+          "model": {
+            "type": "string",
+            "description": "The video model to use for generation. See the docs for the current model list and required inputs."
+          },
+          "prompt": {
+            "type": "string",
+            "description": "Text prompt describing the video to generate"
+          },
+          "script": {
+            "type": "string",
+            "description": "Fully-written script for LongStories models (takes precedence over prompt)"
+          },
+          "conversationUUID": {
+            "type": "string",
+            "description": "UUID for conversation tracking"
+          },
+          "projectId": {
+            "type": "string",
+            "description": "Project identifier for LongStories models"
+          },
+          "framework": {
+            "type": "string",
+            "description": "Story framework for LongStories models",
+            "enum": [
+              "default",
+              "emotional_story",
+              "product_showcase",
+              "tutorial"
+            ]
+          },
+          "shortRequestEnhancer": {
+            "type": "boolean",
+            "description": "Smart Enhancement: if true, automatically choose better framework and add Director Notes if necessary"
+          },
+          "targetLengthInWords": {
+            "type": "integer",
+            "description": "Target length in words for LongStories models (legacy parameter)"
+          },
+          "targetLengthInSeconds": {
+            "type": "integer",
+            "description": "Target length in seconds (alternative to words)"
+          },
+          "directorNotes": {
+            "type": "string",
+            "description": "Prompt for the image generation engine (LongStories). Example: 'Warm lighting' or 'Make the first image very impactful'"
+          },
+          "aspectRatio": {
+            "type": "string",
+            "description": "Video aspect ratio for LongStories",
+            "enum": [
+              "9:16",
+              "16:9"
+            ]
+          },
+          "scriptConfig": {
+            "type": "object",
+            "description": "Script generation configuration for LongStories"
+          },
+          "imageConfig": {
+            "type": "object",
+            "description": "Image generation configuration for LongStories"
+          },
+          "videoConfig": {
+            "type": "object",
+            "description": "Video generation configuration for LongStories"
+          },
+          "voiceoverConfig": {
+            "type": "object",
+            "description": "Voiceover configuration for LongStories"
+          },
+          "captionsConfig": {
+            "type": "object",
+            "description": "Captions configuration for LongStories"
+          },
+          "effectsConfig": {
+            "type": "object",
+            "description": "Effects configuration for LongStories"
+          },
+          "musicConfig": {
+            "type": "object",
+            "description": "Music configuration for LongStories"
+          },
+          "voice": {
+            "type": "string",
+            "description": "Legacy: Voice ID for narration (use voiceoverConfig.voiceId instead)"
+          },
+          "captionsShow": {
+            "type": "boolean",
+            "description": "Legacy: Whether to show captions (use captionsConfig.captionsEnabled instead)"
+          },
+          "captionsStyle": {
+            "type": "string",
+            "description": "Legacy: Style for captions (use captionsConfig.captionsStyle instead)",
+            "enum": [
+              "default",
+              "minimal",
+              "neon",
+              "cinematic",
+              "fancy",
+              "tiktok",
+              "highlight",
+              "gradient",
+              "instagram",
+              "vida",
+              "manuscripts"
+            ]
+          },
+          "effects": {
+            "type": "object",
+            "description": "Legacy: Video effects configuration (use effectsConfig instead)",
+            "properties": {
+              "transition": {
+                "type": "string"
+              },
+              "floating": {
+                "type": "boolean"
+              }
+            }
+          },
+          "quality": {
+            "type": "string",
+            "description": "Legacy: Video quality (handled by videoConfig now)",
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ]
+          },
+          "motion": {
+            "type": "object",
+            "description": "Legacy: Motion configuration (handled by videoConfig now)",
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "strength": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10
+              }
+            }
+          },
+          "music": {
+            "type": "string",
+            "description": "Legacy: Music track (use musicConfig instead)"
+          },
+          "duration": {
+            "description": "Video duration (format varies by model - '5s' for Veo2, '5' for Kling, etc.)",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              }
+            ]
+          },
+          "aspect_ratio": {
+            "type": "string",
+            "description": "Aspect ratio (supported by select models)",
+            "enum": [
+              "16:9",
+              "9:16",
+              "1:1",
+              "4:3",
+              "3:4"
+            ]
+          },
+          "negative_prompt": {
+            "type": "string",
+            "description": "Negative prompt to avoid certain elements"
+          },
+          "cfg_scale": {
+            "type": "number",
+            "description": "Classifier-free guidance scale",
+            "minimum": 0,
+            "maximum": 20
+          },
+          "imageDataUrl": {
+            "type": "string",
+            "description": "Base64 data URL of input image for image-to-video models. Aliases `image_data_url` and `image` are also accepted and normalized."
+          },
+          "imageUrl": {
+            "type": "string",
+            "description": "Public HTTPS URL of the input image (interchangeable with imageDataUrl)."
+          },
+          "imageAttachmentId": {
+            "type": "string",
+            "description": "Web app only: names a file in the NanoGPT web app's browser library, which the API cannot read. Send the image as imageUrl or imageDataUrl instead. A request that relies on this ID is refused with HTTP 400 (code attachment_id_not_supported) before any charge."
+          },
+          "videoUrl": {
+            "type": "string",
+            "description": "Public HTTPS URL of the input video (extend/edit/upscale). Preferred field name for source videos."
+          },
+          "videoDataUrl": {
+            "type": "string",
+            "description": "Base64 data URL of the input video."
+          },
+          "video": {
+            "type": "string",
+            "description": "Alternate video field accepted by select providers."
+          },
+          "videoAttachmentId": {
+            "type": "string",
+            "description": "Web app only: names a file in the NanoGPT web app's browser library, which the API cannot read. Send the video as videoUrl or videoDataUrl instead. A request that relies on this ID is refused with HTTP 400 (code attachment_id_not_supported) before any charge."
+          },
+          "prompt_optimizer": {
+            "type": "boolean",
+            "description": "Whether to optimize the prompt (MiniMax model)"
+          },
+          "num_inference_steps": {
+            "type": "integer",
+            "description": "Number of inference steps",
+            "minimum": 1,
+            "maximum": 50
+          },
+          "pro_mode": {
+            "type": "boolean",
+            "description": "Enable pro mode for Hunyuan Video"
+          },
+          "resolution": {
+            "type": "string",
+            "description": "Video resolution",
+            "enum": [
+              "720p",
+              "1080p",
+              "540p"
+            ]
+          },
+          "num_frames": {
+            "description": "Number of frames to generate",
+            "oneOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "frames_per_second": {
+            "type": "integer",
+            "description": "Frames per second",
+            "minimum": 5,
+            "maximum": 24
+          },
+          "seed": {
+            "type": "integer",
+            "description": "Optional seed forwarded on model/provider routes that support it. For models with returned seeds (see the video generation guide), omit it, leave it blank or send -1 for a random seed: NanoGPT picks one, sends it to the provider and returns it as `seed`. This may improve reproducibility but does not guarantee identical output."
+          },
+          "enable_safety_checker": {
+            "type": "boolean",
+            "description": "Enable safety content filtering"
+          },
+          "showExplicitContent": {
+            "type": "boolean",
+            "description": "Allow explicit content (inverse of safety checker)"
+          },
+          "enable_prompt_expansion": {
+            "type": "boolean",
+            "description": "Enable automatic prompt expansion"
+          },
+          "acceleration": {
+            "type": "boolean",
+            "description": "Enable acceleration for faster processing"
+          },
+          "shift": {
+            "type": "number",
+            "description": "Shift parameter for certain models"
+          },
+          "age_slider": {
+            "type": "integer",
+            "description": "Age setting for PromptChan model",
+            "minimum": 18,
+            "maximum": 60
+          },
+          "audioEnabled": {
+            "type": "boolean",
+            "description": "Enable audio for PromptChan model"
+          },
+          "video_quality": {
+            "type": "string",
+            "description": "Video quality for PromptChan model",
+            "enum": [
+              "Standard",
+              "High"
+            ]
+          },
+          "aspect": {
+            "type": "string",
+            "description": "Aspect setting for PromptChan model",
+            "enum": [
+              "Portrait",
+              "Landscape",
+              "Square"
+            ]
+          }
+        },
+        "required": [
+          "model"
+        ]
+      },
+      "headers": {
+        "x-api-key": "{{token}}"
+      },
+      "timeout_ms": 120000
+    },
+    {
+      "name": "get_video_status",
+      "description": "Unified video job status across all video backends. requestId is the job id (vid_...) returned as runId/id by generate_video. Poll until data.status is COMPLETED or FAILED; completed jobs carry data.output.video.url (signed NanoGPT URLs work without a key for 24 hours; stored videos are kept about a day, so download them).",
+      "method": "GET",
+      "path": "/video/status",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "requestId": {
+            "type": "string",
+            "description": "The unique request ID returned from any video generation endpoint"
+          }
+        },
+        "required": [
+          "requestId"
+        ]
+      },
+      "headers": {
+        "x-api-key": "{{token}}"
+      },
+      "mock_response": {
+        "requestId": "vid_m1abc123def456",
+        "model": "sora-2",
+        "data": {
+          "status": "COMPLETED",
+          "requestId": "vid_m1abc123def456",
+          "output": {
+            "video": {
+              "url": "https://storage.example.com/video.mp4"
+            }
+          },
+          "cost": 0.35
+        }
+      }
+    },
+    {
+      "name": "get_video_run_status",
+      "description": "Video status by runId on the legacy per-run endpoint, which NanoGPT documents as deprecated; prefer get_video_status.",
+      "method": "GET",
+      "path": "/generate-video/status",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "description": "Run ID returned from the POST /generate-video response"
+          },
+          "model": {
+            "type": "string",
+            "description": "Model identifier used in the generation request (e.g., 'veo2-video')"
+          }
+        },
+        "required": [
+          "runId"
+        ]
+      },
+      "headers": {
+        "x-api-key": "{{token}}"
+      }
+    },
+    {
+      "name": "recover_videos",
+      "description": "Recover recent video generation runs for the account (e.g. after losing a runId).",
+      "method": "GET",
+      "path": "/generate-video/recover",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Optional model filter"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "description": "Max results (default 10, max 50)"
+          },
+          "conversationUUID": {
+            "type": "string",
+            "description": "Filter by conversation"
+          }
+        },
+        "required": []
+      },
+      "headers": {
+        "x-api-key": "{{token}}"
+      }
+    },
+    {
+      "name": "download_video",
+      "description": "Download a stored generated video (binary envelope). runId and model come from the generation job; variant selects the output.",
+      "method": "GET",
+      "path": "/generate-video/content",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "runId": {
+            "type": "string",
+            "description": "Run ID returned from the POST /generate-video response"
+          },
+          "model": {
+            "type": "string",
+            "description": "The model, as in the URL a status response returned"
+          },
+          "variant": {
+            "type": "string",
+            "description": "video (default); for Sora 2 also thumbnail or spritesheet"
+          },
+          "expires": {
+            "type": "string",
+            "description": "Expiry (Unix seconds) of the signature a status response added"
+          },
+          "sig": {
+            "type": "string",
+            "description": "Signature a status response added; valid until expires"
+          }
+        },
+        "required": [
+          "runId",
+          "model"
+        ]
+      },
+      "headers": {
+        "x-api-key": "{{token}}"
+      },
+      "timeout_ms": 300000,
+      "response_type": "binary"
+    },
+    {
+      "name": "web_search",
+      "description": "Direct web search with explicit control: query, provider (linkup, tavily, brave, exa, sofya, ...), depth, outputType (searchResults | sourcedAnswer | structured with structuredOutputSchema), domain and date filters, max results. Sofya also supports fetch/extract/research operations. Billed per call.",
+      "method": "POST",
+      "path": "/web",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "The query to execute. Required for search and Sofya research; omitted for Sofya fetch and extract."
+          },
+          "provider": {
+            "type": "string",
+            "description": "Search provider. Defaults to 'linkup'. 'openai-native' is not supported on /api/web.",
+            "enum": [
+              "linkup",
+              "tavily",
+              "exa",
+              "kagi",
+              "perplexity",
+              "valyu",
+              "brave",
+              "sofya",
+              "firecrawl"
+            ]
+          },
+          "operation": {
+            "type": "string",
+            "description": "Operation to run. Fetch, extract, and research are supported only when provider is sofya.",
+            "enum": [
+              "search",
+              "fetch",
+              "extract",
+              "research"
+            ]
+          },
+          "depth": {
+            "type": "string",
+            "description": "Search depth. For Linkup: standard ($0.006) or deep ($0.06). Linkup standard is executed as fast under the hood.",
+            "enum": [
+              "standard",
+              "deep"
+            ]
+          },
+          "outputType": {
+            "type": "string",
+            "description": "Output format. Linkup supports searchResults, sourcedAnswer, and structured. Non-Linkup providers currently support searchResults only.",
+            "enum": [
+              "searchResults",
+              "sourcedAnswer",
+              "structured"
+            ]
+          },
+          "structuredOutputSchema": {
+            "type": "string",
+            "description": "JSON schema string defining the desired response format. Required when outputType is 'structured'"
+          },
+          "includeImages": {
+            "type": "boolean",
+            "description": "Whether to include image results in the search"
+          },
+          "fromDate": {
+            "type": "string",
+            "description": "Filter results from this date (YYYY-MM-DD format)"
+          },
+          "toDate": {
+            "type": "string",
+            "description": "Filter results until this date (YYYY-MM-DD format)"
+          },
+          "excludeDomains": {
+            "type": "array",
+            "description": "Array of domains to exclude from search results",
+            "items": {
+              "type": "string"
+            }
+          },
+          "includeDomains": {
+            "type": "array",
+            "description": "Array of domains to search exclusively",
+            "items": {
+              "type": "string"
+            }
+          },
+          "maxResults": {
+            "type": "integer",
+            "description": "Maximum results. Sofya search accepts 1-20.",
+            "minimum": 1,
+            "maximum": 20
+          },
+          "topic": {
+            "type": "string",
+            "description": "Sofya search or research topic.",
+            "enum": [
+              "general",
+              "news"
+            ]
+          },
+          "freshness": {
+            "type": "string",
+            "description": "Sofya freshness window: day, week, month, year, or YYYY-MM-DD:YYYY-MM-DD."
+          },
+          "urls": {
+            "type": "array",
+            "description": "One to ten URLs for Sofya fetch.",
+            "minItems": 1,
+            "maxItems": 10,
+            "items": {
+              "type": "string"
+            }
+          },
+          "includeRawHtml": {
+            "type": "boolean",
+            "description": "Whether Sofya fetch should include raw HTML."
+          },
+          "url": {
+            "type": "string",
+            "description": "URL for Sofya extract."
+          },
+          "prompt": {
+            "type": "string",
+            "description": "Instructions describing what Sofya should extract from the URL."
+          },
+          "maxSources": {
+            "type": "integer",
+            "description": "Maximum sources for Sofya research.",
+            "minimum": 5,
+            "maximum": 30
+          }
+        },
+        "required": []
+      },
+      "headers": {
+        "x-api-key": "{{token}}"
+      },
+      "timeout_ms": 300000
+    },
+    {
+      "name": "scrape_urls",
+      "description": "Scrape web pages: returns per-URL raw content and formatted markdown plus a summary with cost. Pass up to the documented maximum of public http(s) URLs.",
+      "method": "POST",
+      "path": "/scrape-urls",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "urls": {
+            "type": "array",
+            "description": "Array of URLs to scrape (maximum 5 URLs per request)",
+            "minItems": 1,
+            "maxItems": 5,
+            "items": {
+              "type": "string",
+              "description": "URL to scrape"
+            }
+          }
+        },
+        "required": [
+          "urls"
+        ]
+      },
+      "headers": {
+        "x-api-key": "{{token}}"
+      },
+      "timeout_ms": 300000
+    },
+    {
+      "name": "classify_nsfw_image",
+      "description": "Binary NSFW classification for up to 10 image URLs or data URLs per request.",
+      "method": "POST",
+      "path": "/nsfw/image",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "image_urls": {
+            "description": "Primary input field. One URL or an array of URLs (only the first 10 are processed).",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "imageUrls": {
+            "description": "Alias for image_urls. One URL or an array of URLs (only the first 10 are processed).",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "imageUrl": {
+            "type": "string",
+            "description": "Alias for a single image URL"
+          },
+          "imageDataUrl": {
+            "type": "string",
+            "description": "Base64 data URL for a single image (format: data:image/[type];base64,[data])"
+          },
+          "imageDataUrls": {
+            "type": "array",
+            "description": "Base64 data URLs for multiple images (only the first 10 are processed)",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          },
+          "model": {
+            "type": "string",
+            "description": "Only supported value is nsfw-classifier"
+          }
+        },
+        "required": []
+      },
+      "headers": {
+        "x-api-key": "{{token}}"
+      }
+    },
+    {
+      "name": "detect_ai_text",
+      "description": "AI-text detection or plagiarism detection on a text input (Pangram). Returns {mode, model, content (summary), result{score}, word_count, pricing}.",
+      "method": "POST",
+      "path": "/v1/ai-detection",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Text to analyze."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "ai",
+              "plagiarism"
+            ],
+            "description": "Detection mode (default ai)."
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "mock_response": {
+        "object": "ai_detection.result",
+        "mode": "ai",
+        "model": "pangram-ai-detection",
+        "content": "Human-readable summary",
+        "result": {
+          "score": 0.12
+        },
+        "word_count": 250,
+        "pricing": {
+          "amount": 0.01,
+          "currency": "USD"
+        }
+      }
+    },
+    {
+      "name": "check_balance",
+      "description": "Get the account balance: {usd_balance, nano_balance, nanoDepositAddress} (balances are strings).",
+      "method": "POST",
+      "path": "/check-balance",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "headers": {
+        "x-api-key": "{{token}}"
+      },
+      "mock_response": {
+        "usd_balance": "129.46956147",
+        "nano_balance": "26.71801147",
+        "nanoDepositAddress": "nano_1gx385nnj7rw67hsksa3pyxwnfr48zu13t35ncjmtnqb9zdebtjhh7ahks34"
+      }
+    },
+    {
+      "name": "get_usage",
+      "description": "Aggregate spend, request and token usage for the API key in use (not account-wide). Defaults to the last 30 UTC days grouped by day and model; from/to (YYYY-MM-DD, inclusive, max 366 days) must be sent together. group_by: day | model | day,model.",
+      "method": "GET",
+      "path": "/v1/usage",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "UTC start date in YYYY-MM-DD format. Must be provided together with `to`."
+          },
+          "to": {
+            "type": "string",
+            "description": "UTC end date in YYYY-MM-DD format, inclusive. Must be on or after `from` and cannot be in the future."
+          },
+          "group_by": {
+            "type": "string",
+            "enum": [
+              "day",
+              "model",
+              "day,model",
+              "model,day"
+            ],
+            "description": "Controls which aggregate arrays are returned. `model,day` is accepted as an alias for `day,model`."
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "current_key",
+              "api_key"
+            ],
+            "description": "Usage scope. `current_key` and `api_key` both return usage for the authenticated API key."
+          },
+          "api_key_id": {
+            "type": "integer",
+            "description": "Optional current API key ID. Requests for another API key are rejected."
+          }
+        },
+        "required": []
+      },
+      "mock_response": {
+        "object": "usage",
+        "scope": "current_key",
+        "from": "2026-05-01",
+        "to": "2026-05-31",
+        "groupBy": "day,model",
+        "totals": {
+          "requests": 1284,
+          "costUsd": 42.18,
+          "refundedUsd": 1.25,
+          "netCostUsd": 40.93,
+          "inputTokens": 1234567,
+          "outputTokens": 456789,
+          "totalTokens": 1691356
+        }
+      }
+    },
+    {
+      "name": "get_request_billing",
+      "description": "Look up the recorded primary charge and token usage for one request by its X-Request-ID (24-hour window, same API key). Does not subtract refunds or include separately billed extras.",
+      "method": "GET",
+      "path": "/v1/usage/requests/{request_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "description": "X-Request-ID captured from response headers before disconnect. Prefer omitting the incoming header so the server generates one. This is not an idempotency key: use a distinct ID for each inference execution, including retries; repeated IDs may return 409."
+          }
+        },
+        "required": [
+          "request_id"
+        ]
+      },
+      "mock_response": {
+        "object": "request_billing",
+        "request_id": "req_example",
+        "created_at": "2026-09-17T10:00:01.000000Z",
+        "expires_at": "2026-09-18T10:00:01.000000Z",
+        "as_of": "2026-09-17T10:00:05.000000Z",
+        "cost": "0.00123456",
+        "currency": "USD",
+        "cost_scope": "primary_charge",
+        "usage": {
+          "input_tokens": 123,
+          "output_tokens": 45,
+          "reasoning_tokens": null
+        }
+      }
+    },
+    {
+      "name": "get_current_api_key",
+      "description": "Get metadata and usage for the API key in use (limits, spend).",
+      "method": "GET",
+      "path": "/v1/api-keys/current",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "x_team_id": {
+            "type": "string",
+            "description": "Optional X-Team-Id header: team context for API-key requests (must be a team the caller belongs to)."
+          }
+        },
+        "required": []
+      },
+      "header_params": {
+        "x_team_id": "X-Team-Id"
+      }
+    },
+    {
+      "name": "get_subscription_usage",
+      "description": "Read subscription token quotas, current usage and billing-routing advice for this API key (for subscribers).",
+      "method": "GET",
+      "path": "/subscription/v1/usage",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    }
+  ]
+}

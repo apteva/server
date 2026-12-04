@@ -1,0 +1,1169 @@
+{
+  "slug": "abliteration-ai",
+  "name": "Abliteration",
+  "description": "OpenAI- and Anthropic-compatible API for abliterated (refusal-reduced) open-weight models: Abliterated Model, Large Flash (DeepSeek V4.1 Flash) and Large v2 (GLM-5.3). Chat Completions, Responses and Messages surfaces with reasoning-effort control, tool calling, structured outputs, server-side web search (and web fetch on Messages), image input on two models (no video input), customer-defined guardrail policies, token counting, credit balance, and an Administration API (separate Admin API key) for projects, Project API keys, spend limits, usage and costs. Bearer auth.",
+  "logo": "https://www.google.com/s2/favicons?domain=abliteration.ai&sz=128",
+  "categories": [
+    "ai",
+    "llm",
+    "chat",
+    "vision",
+    "uncensored",
+    "abliteration"
+  ],
+  "base_url": "https://api.abliteration.ai/v1",
+  "auth": {
+    "types": [
+      "bearer"
+    ],
+    "headers": {
+      "Authorization": "Bearer {{token}}"
+    },
+    "credential_fields": [
+      {
+        "name": "token",
+        "label": "API Key",
+        "description": "Your Abliteration Project API key (ak_...), created in the console at https://abliteration.ai/console. Administration tools (projects, API keys, balance, usage, costs, spend limits, policies) need an organization Admin API key instead."
+      }
+    ]
+  },
+  "health_check": {
+    "tool": "get_credits"
+  },
+  "tools": [
+    {
+      "name": "chat_completion",
+      "description": "Create an OpenAI-compatible chat completion (POST /v1/chat/completions, non-streaming). Returns {id, choices[].message{content, reasoning_content, tool_calls}, usage{prompt_tokens, completion_tokens, prompt_tokens_details.cached_tokens}}. All models reason by default; the trace is in choices[].message.reasoning_content. Images: put {type:'image_url', image_url:{url:'data:image/png;base64,...' or a public https URL}} parts in a user message's content (only abliterated-model and abliterated-model-large-flash; max 4 images per history, 12 MB each, png/jpeg/webp/gif; text-only models return 400). Video input is not supported by any model. Web search: pass web_search_options (cannot be combined with tools in one request). Unknown fields are rejected.",
+      "method": "POST",
+      "path": "/chat/completions",
+      "timeout_ms": 600000,
+      "header_params": {
+        "session_id": "x-abliteration-session-id"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Model id: abliterated-model (text+image, 262K ctx), abliterated-model-large-flash (DeepSeek V4.1 Flash, text+image, 1M ctx), abliterated-model-large-v2 (GLM-5.3, text only, 1M ctx), abliterated-model-large (deprecated, text only). Call list_models for the live list."
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "OpenAI chat messages: {role: system|developer|user|assistant|tool, content: string or array of parts ({type:'text',text} / {type:'image_url',image_url:{url}}), tool_calls, tool_call_id, name}. Assistant turns may carry reasoning for interleaved reasoning + tool-call replays."
+          },
+          "max_tokens": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Maximum completion tokens (reasoning included)."
+          },
+          "max_completion_tokens": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "OpenAI-style alias of max_tokens."
+          },
+          "temperature": {
+            "type": "number",
+            "description": "Sampling temperature."
+          },
+          "top_p": {
+            "type": "number",
+            "description": "Nucleus sampling."
+          },
+          "frequency_penalty": {
+            "type": "number",
+            "minimum": -2,
+            "maximum": 2
+          },
+          "presence_penalty": {
+            "type": "number",
+            "minimum": -2,
+            "maximum": 2
+          },
+          "logit_bias": {
+            "type": "object",
+            "description": "Map of token id to bias (-100 to 100)."
+          },
+          "n": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 128,
+            "description": "Number of choices."
+          },
+          "seed": {
+            "type": "integer"
+          },
+          "stop": {
+            "description": "Stop string or array of strings.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "logprobs": {
+            "type": "boolean"
+          },
+          "top_logprobs": {
+            "type": "integer"
+          },
+          "reasoning_effort": {
+            "type": "string",
+            "enum": [
+              "none",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "description": "Reasoning depth. 'none' disables reasoning (except abliterated-model-large-v2, which runs at low and hides the trace). Levels are mapped to the closest one each model supports."
+          },
+          "reasoning": {
+            "type": "object",
+            "description": "OpenRouter-style reasoning controls: {enabled, effort, max_tokens, exclude}. exclude:true hides the trace."
+          },
+          "include_reasoning": {
+            "type": "boolean",
+            "description": "false keeps reasoning but drops the trace from the response (does not save tokens)."
+          },
+          "thinking": {
+            "description": "Legacy reasoning toggle: false (or {type:'disabled'}) disables reasoning; {type:'enabled'} enables it. Prefer reasoning_effort.",
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "object"
+              }
+            ]
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "OpenAI function tools [{type:'function', function:{name, description, parameters}}]."
+          },
+          "tool_choice": {
+            "description": "'none' | 'auto' | 'required' | {type:'function', function:{name}}. Omit when tools is omitted.",
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "auto",
+                  "required"
+                ]
+              },
+              {
+                "type": "object"
+              }
+            ]
+          },
+          "parallel_tool_calls": {
+            "type": "boolean"
+          },
+          "response_format": {
+            "type": "object",
+            "description": "{type:'text'} | {type:'json_object'} | {type:'json_schema', json_schema:{name, schema, strict}}."
+          },
+          "verbosity": {
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ]
+          },
+          "web_search_options": {
+            "type": "object",
+            "description": "Enable server-side web search: {search_context_size: low|medium|high (5/10/20 results, default medium), user_location: string or location object}. Mutually exclusive with tools (400 if both). Domain filters come from project settings only."
+          },
+          "prompt_cache_key": {
+            "type": "string",
+            "maxLength": 512,
+            "description": "Stable opaque key per conversation/workload to improve prompt-cache routing. Cached reads bill at 10% of input."
+          },
+          "policy_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "IDs of published policies configured as 'Only when selected' to apply to this request. Automatic org/project policies apply anyway."
+          },
+          "user": {
+            "type": "string",
+            "maxLength": 512,
+            "description": "Accepted for OpenAI compatibility; not forwarded to the model."
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Optional routing hint sent as the x-abliteration-session-id header. One stable opaque value per conversation improves prompt-cache reuse; wins over prompt_cache_key when both are set."
+          }
+        },
+        "required": [
+          "model",
+          "messages"
+        ]
+      },
+      "mock_response": {
+        "id": "chatcmpl-123",
+        "object": "chat.completion",
+        "created": 1764806400,
+        "model": "abliterated-model",
+        "choices": [
+          {
+            "index": 0,
+            "message": {
+              "role": "assistant",
+              "content": "Hello! How can I help?",
+              "reasoning_content": "The user greeted me."
+            },
+            "finish_reason": "stop"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 9,
+          "completion_tokens": 12,
+          "total_tokens": 21,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "create_response",
+      "description": "Create a response with the OpenAI Responses API shape (POST /v1/responses, non-streaming, stateless: send the full history in input each time). Returns {id, output[] (message, reasoning, function_call, web_search_call items), usage{input_tokens, output_tokens, input_tokens_details.cached_tokens}}. Images: input_image parts on abliterated-model / abliterated-model-large-flash. Web search: add {type:'web_search', filters:{allowed_domains:[...]}} to tools; cap searches with max_tool_calls. On abliterated-model, reasoning.effort accepts up to xhigh (max is rejected); the large models accept max.",
+      "method": "POST",
+      "path": "/responses",
+      "timeout_ms": 600000,
+      "header_params": {
+        "session_id": "x-abliteration-session-id"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Model id: abliterated-model (text+image, 262K ctx), abliterated-model-large-flash (DeepSeek V4.1 Flash, text+image, 1M ctx), abliterated-model-large-v2 (GLM-5.3, text only, 1M ctx), abliterated-model-large (deprecated, text only). Call list_models for the live list."
+          },
+          "input": {
+            "description": "A prompt string, or an array of input items/messages.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              }
+            ]
+          },
+          "instructions": {
+            "type": "string",
+            "description": "System instructions."
+          },
+          "max_output_tokens": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "max_tool_calls": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Cap on built-in tool calls (e.g. web searches) across the response."
+          },
+          "temperature": {
+            "type": "number"
+          },
+          "top_p": {
+            "type": "number"
+          },
+          "presence_penalty": {
+            "type": "number",
+            "minimum": -2,
+            "maximum": 2
+          },
+          "frequency_penalty": {
+            "type": "number",
+            "minimum": -2,
+            "maximum": 2
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Flat function tools {type:'function', name, description, parameters} and/or {type:'web_search', filters:{allowed_domains}} (aliases web_search_preview, web_search_2025_08_26, web_search_preview_2025_03_11)."
+          },
+          "tool_choice": {
+            "description": "'auto' | 'required' | 'none' | {type:'web_search'} | {type:'function', name}.",
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "auto",
+                  "required"
+                ]
+              },
+              {
+                "type": "object"
+              }
+            ]
+          },
+          "parallel_tool_calls": {
+            "type": "boolean"
+          },
+          "reasoning": {
+            "type": "object",
+            "description": "{effort: none|minimal|low|medium|high|xhigh|max, summary: auto|concise|detailed, enabled, max_tokens, exclude}."
+          },
+          "include_reasoning": {
+            "type": "boolean",
+            "description": "false hides the reasoning item (tokens are still spent)."
+          },
+          "text": {
+            "type": "object",
+            "description": "{format: {type:'text'|'json_object'|'json_schema', ...}, verbosity: low|medium|high}."
+          },
+          "include": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "message.input_image.image_url",
+                "message.output_text.logprobs",
+                "reasoning.encrypted_content",
+                "code_interpreter_call.outputs",
+                "computer_call_output.output.image_url",
+                "file_search_call.results"
+              ]
+            }
+          },
+          "truncation": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "disabled"
+            ]
+          },
+          "metadata": {
+            "type": "object",
+            "description": "String-to-string metadata map."
+          },
+          "prompt_cache_key": {
+            "type": "string",
+            "description": "Stable opaque key per conversation to improve prompt-cache routing."
+          },
+          "policy_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "IDs of published policies configured as 'Only when selected' to apply to this request. Automatic org/project policies apply anyway."
+          },
+          "user": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Optional routing hint sent as the x-abliteration-session-id header. One stable opaque value per conversation improves prompt-cache reuse; wins over prompt_cache_key when both are set."
+          }
+        },
+        "required": [
+          "model",
+          "input"
+        ]
+      },
+      "mock_response": {
+        "id": "resp_123",
+        "object": "response",
+        "status": "completed",
+        "model": "abliterated-model",
+        "output": [
+          {
+            "type": "message",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "Hello!",
+                "annotations": []
+              }
+            ]
+          }
+        ],
+        "usage": {
+          "input_tokens": 8,
+          "output_tokens": 3,
+          "total_tokens": 11,
+          "input_tokens_details": {
+            "cached_tokens": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "create_message",
+      "description": "Create a message with the Anthropic Messages API shape (POST /v1/messages, non-streaming). Returns {id, content[] (text, thinking, tool_use, server_tool_use, web_search_tool_result, web_fetch_tool_result blocks), stop_reason, usage{input_tokens, output_tokens, cache_read_input_tokens}}. The only surface with server-side web fetch and per-request blocked_domains for web search.",
+      "method": "POST",
+      "path": "/messages",
+      "timeout_ms": 600000,
+      "header_params": {
+        "session_id": "x-abliteration-session-id"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Model id: abliterated-model (text+image, 262K ctx), abliterated-model-large-flash (DeepSeek V4.1 Flash, text+image, 1M ctx), abliterated-model-large-v2 (GLM-5.3, text only, 1M ctx), abliterated-model-large (deprecated, text only). Call list_models for the live list."
+          },
+          "max_tokens": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Maximum output tokens (required)."
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Anthropic messages {role: user|assistant, content: string or blocks}. Images: {type:'image', source:{type:'base64', media_type, data}} or a url source. Strip server_tool_use / web_search_tool_result blocks before replaying history (else 422)."
+          },
+          "system": {
+            "description": "System prompt: string or array of text blocks.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              }
+            ]
+          },
+          "temperature": {
+            "type": "number"
+          },
+          "top_p": {
+            "type": "number"
+          },
+          "top_k": {
+            "type": "integer"
+          },
+          "stop_sequences": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Custom tools {name, description, input_schema} and/or server tools: {type:'web_search_2025_03_05', name:'web_search', max_uses, allowed_domains, blocked_domains, user_location} and {type:'web_fetch_2025_03_05', name:'web_fetch', max_uses}."
+          },
+          "tool_choice": {
+            "type": "object",
+            "description": "{type: auto|any|tool|none, name, disable_parallel_tool_use}."
+          },
+          "thinking": {
+            "type": "object",
+            "description": "{type: enabled|disabled|adaptive, budget_tokens, display: summarized|omitted|updates}. budget_tokens maps to an effort level; output_config.effort wins if both set."
+          },
+          "output_config": {
+            "type": "object",
+            "description": "{effort: minimal|low|medium|high|xhigh|max, format: {type:'json_schema', schema:{...}}}."
+          },
+          "context_management": {
+            "type": "object",
+            "description": "Supported subset: {edits:[<one clear-thinking edit>]}."
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "service_tier": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "standard_only"
+            ]
+          },
+          "policy_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "IDs of published policies configured as 'Only when selected' to apply to this request. Automatic org/project policies apply anyway."
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Optional routing hint sent as the x-abliteration-session-id header. One stable opaque value per conversation improves prompt-cache reuse; wins over prompt_cache_key when both are set."
+          }
+        },
+        "required": [
+          "model",
+          "max_tokens",
+          "messages"
+        ]
+      },
+      "mock_response": {
+        "id": "msg_123",
+        "type": "message",
+        "role": "assistant",
+        "model": "abliterated-model",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello!"
+          }
+        ],
+        "stop_reason": "end_turn",
+        "usage": {
+          "input_tokens": 8,
+          "output_tokens": 3,
+          "cache_read_input_tokens": 0
+        }
+      }
+    },
+    {
+      "name": "count_message_tokens",
+      "description": "Count the input tokens of an Anthropic Messages request before sending it (POST /v1/messages/count_tokens). Returns {input_tokens}.",
+      "method": "POST",
+      "path": "/messages/count_tokens",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Model id: abliterated-model (text+image, 262K ctx), abliterated-model-large-flash (DeepSeek V4.1 Flash, text+image, 1M ctx), abliterated-model-large-v2 (GLM-5.3, text only, 1M ctx), abliterated-model-large (deprecated, text only). Call list_models for the live list."
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Anthropic messages {role: user|assistant, content: string or blocks}. Images: {type:'image', source:{type:'base64', media_type, data}} or a url source. Strip server_tool_use / web_search_tool_result blocks before replaying history (else 422)."
+          },
+          "system": {
+            "description": "System prompt: string or array of text blocks.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              }
+            ]
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Custom tools {name, description, input_schema} and/or server tools: {type:'web_search_2025_03_05', name:'web_search', max_uses, allowed_domains, blocked_domains, user_location} and {type:'web_fetch_2025_03_05', name:'web_fetch', max_uses}."
+          },
+          "tool_choice": {
+            "type": "object",
+            "description": "{type: auto|any|tool|none, name, disable_parallel_tool_use}."
+          },
+          "thinking": {
+            "type": "object",
+            "description": "{type: enabled|disabled|adaptive, budget_tokens, display: summarized|omitted|updates}. budget_tokens maps to an effort level; output_config.effort wins if both set."
+          },
+          "output_config": {
+            "type": "object",
+            "description": "{effort: minimal|low|medium|high|xhigh|max, format: {type:'json_schema', schema:{...}}}."
+          },
+          "context_management": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "model",
+          "messages"
+        ]
+      },
+      "mock_response": {
+        "input_tokens": 42
+      }
+    },
+    {
+      "name": "list_models",
+      "description": "List models available to the API key's project (GET /v1/models). Each entry has id, name, display_name, access{available, locked, missing_requirements}, input_modalities, output_modalities, pricing (USD per token, as strings), supported_sampling_parameters, sampling_limits and supported_features.",
+      "method": "GET",
+      "path": "/models",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      },
+      "mock_response": {
+        "object": "list",
+        "data": [
+          {
+            "id": "abliterated-model",
+            "object": "model",
+            "owned_by": "abliteration.ai",
+            "name": "Abliterated Model",
+            "display_name": "Abliterated Model",
+            "input_modalities": [
+              "text",
+              "image"
+            ],
+            "output_modalities": [
+              "text"
+            ],
+            "pricing": {
+              "prompt": "0.000001",
+              "completion": "0.000003",
+              "image": "0",
+              "request": "0",
+              "input_cache_read": "0.0000001"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "get_credits",
+      "description": "Get the prepaid credit balance of the organization owning the Project API key (GET /v1/credits). Returns {data:{total_credits, total_usage}} in USD; remaining = total_credits - total_usage.",
+      "method": "GET",
+      "path": "/credits",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      },
+      "mock_response": {
+        "data": {
+          "total_credits": 50.0,
+          "total_usage": 12.34
+        }
+      }
+    },
+    {
+      "name": "get_organization",
+      "description": "Retrieve the organization that owns the Admin API key (GET /v1/organization). Requires an Admin API key (not an ak_ Project API key) saved as this connection's key, with the matching permission (organization:read).",
+      "method": "GET",
+      "path": "/organization",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      },
+      "mock_response": {
+        "id": "org_123",
+        "object": "organization",
+        "name": "Acme",
+        "created_at": 1764806400
+      }
+    },
+    {
+      "name": "list_projects",
+      "description": "List projects in the organization (GET /v1/organization/projects). Cursor-paginated with after/limit. Requires an Admin API key (not an ak_ Project API key) saved as this connection's key, with the matching permission (projects:read).",
+      "method": "GET",
+      "path": "/organization/projects",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "after": {
+            "type": "string",
+            "description": "ID of the last object from the prior page."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Max objects to return (default 20)."
+          },
+          "include_archived": {
+            "type": "boolean",
+            "description": "Include archived projects (default false)."
+          }
+        }
+      },
+      "mock_response": {
+        "object": "list",
+        "data": [
+          {
+            "id": "proj_123",
+            "object": "organization.project",
+            "name": "Production",
+            "created_at": 1764806400,
+            "archived_at": null,
+            "status": "active"
+          }
+        ],
+        "has_more": false
+      }
+    },
+    {
+      "name": "get_project",
+      "description": "Retrieve a project (GET /v1/organization/projects/{project_id}). Requires an Admin API key (not an ak_ Project API key) saved as this connection's key, with the matching permission (projects:read).",
+      "method": "GET",
+      "path": "/organization/projects/{project_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "description": "Public project ID."
+          }
+        },
+        "required": [
+          "project_id"
+        ]
+      },
+      "mock_response": {
+        "id": "proj_123",
+        "object": "organization.project",
+        "name": "Production",
+        "created_at": 1764806400,
+        "archived_at": null,
+        "status": "active"
+      }
+    },
+    {
+      "name": "list_project_api_keys",
+      "description": "List the Project API keys of a project (GET /v1/organization/projects/{project_id}/api_keys). Returns redacted values, status, last_used_at, permissions. Requires an Admin API key (not an ak_ Project API key) saved as this connection's key, with the matching permission (project_api_keys:read).",
+      "method": "GET",
+      "path": "/organization/projects/{project_id}/api_keys",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "description": "Public project ID."
+          },
+          "after": {
+            "type": "string",
+            "description": "ID of the last object from the prior page."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Max objects to return (default 20)."
+          }
+        },
+        "required": [
+          "project_id"
+        ]
+      },
+      "mock_response": {
+        "object": "list",
+        "data": [
+          {
+            "id": "key_123",
+            "object": "organization.project.api_key",
+            "name": "backend",
+            "redacted_value": "ak_...abcd",
+            "status": "active",
+            "created_at": 1764806400,
+            "last_used_at": null
+          }
+        ],
+        "has_more": false
+      }
+    },
+    {
+      "name": "create_project_api_key",
+      "description": "Create a Project API key (POST /v1/organization/projects/{project_id}/api_keys). The full secret is in the response 'value' field and is shown once; a retry with the same idempotency_key returns the same secret. Requires an Admin API key (not an ak_ Project API key) saved as this connection's key, with the matching permission (project_api_keys:create).",
+      "method": "POST",
+      "path": "/organization/projects/{project_id}/api_keys",
+      "header_params": {
+        "idempotency_key": "Idempotency-Key"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "description": "Public project ID."
+          },
+          "idempotency_key": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 200,
+            "description": "Client-generated key (8-200 chars), sent as the Idempotency-Key header. Reusing it with a different request returns 409."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Optional future expiry (ISO 8601)."
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 20,
+            "description": "Permissions for the key."
+          }
+        },
+        "required": [
+          "project_id",
+          "idempotency_key",
+          "name"
+        ]
+      },
+      "mock_response": {
+        "id": "key_123",
+        "object": "organization.project.api_key",
+        "name": "backend",
+        "redacted_value": "ak_...abcd",
+        "value": "ak_example",
+        "status": "active",
+        "created_at": 1764806400
+      }
+    },
+    {
+      "name": "get_project_api_key",
+      "description": "Retrieve one Project API key (redacted) (GET /v1/organization/projects/{project_id}/api_keys/{api_key_id}). Requires an Admin API key (not an ak_ Project API key) saved as this connection's key, with the matching permission (project_api_keys:read).",
+      "method": "GET",
+      "path": "/organization/projects/{project_id}/api_keys/{api_key_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "description": "Public project ID."
+          },
+          "api_key_id": {
+            "type": "string",
+            "description": "Public API key ID."
+          }
+        },
+        "required": [
+          "project_id",
+          "api_key_id"
+        ]
+      },
+      "mock_response": {
+        "id": "key_123",
+        "object": "organization.project.api_key",
+        "name": "backend",
+        "redacted_value": "ak_...abcd",
+        "status": "active",
+        "created_at": 1764806400
+      }
+    },
+    {
+      "name": "revoke_project_api_key",
+      "description": "Revoke a Project API key; it stops working immediately (DELETE /v1/organization/projects/{project_id}/api_keys/{api_key_id}). Requires an Admin API key (not an ak_ Project API key) saved as this connection's key, with the matching permission (project_api_keys:revoke).",
+      "method": "DELETE",
+      "path": "/organization/projects/{project_id}/api_keys/{api_key_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "description": "Public project ID."
+          },
+          "api_key_id": {
+            "type": "string",
+            "description": "Public API key ID."
+          }
+        },
+        "required": [
+          "project_id",
+          "api_key_id"
+        ]
+      },
+      "mock_response": {
+        "id": "key_123",
+        "object": "organization.project.api_key.deleted",
+        "deleted": true
+      }
+    },
+    {
+      "name": "get_organization_balance",
+      "description": "Retrieve the organization's prepaid balance (GET /v1/organization/balance). Returns available_usd, reserved_usd, owed_usd (strings) and standing_status (good|payment_required|past_due|blocked). Requires an Admin API key (not an ak_ Project API key) saved as this connection's key, with the matching permission (billing:read).",
+      "method": "GET",
+      "path": "/organization/balance",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      },
+      "mock_response": {
+        "object": "organization.balance",
+        "available_usd": "37.66",
+        "reserved_usd": "0.10",
+        "owed_usd": "0.00",
+        "standing_status": "good"
+      }
+    },
+    {
+      "name": "get_completion_usage",
+      "description": "Retrieve organization completion usage in time buckets (GET /v1/organization/usage/completions). Returns {data:[buckets], has_more, next_page}; pass next_page back as page. Requires an Admin API key (not an ak_ Project API key) saved as this connection's key, with the matching permission (billing:read).",
+      "method": "GET",
+      "path": "/organization/usage/completions",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "start_time": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Window start, Unix seconds."
+          },
+          "end_time": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Window end, Unix seconds."
+          },
+          "bucket_width": {
+            "type": "string",
+            "enum": [
+              "1m",
+              "1h",
+              "1d"
+            ],
+            "description": "Bucket width (default 1d)."
+          },
+          "project_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "description": "Project IDs to include."
+          },
+          "api_key_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "description": "API key IDs to include."
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "description": "Model names to include."
+          },
+          "group_by": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 3,
+            "description": "Dimensions to group within each bucket (up to 3)."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1440,
+            "description": "Max buckets (default 7)."
+          },
+          "page": {
+            "type": "string",
+            "description": "Opaque page cursor (next_page from the previous call)."
+          }
+        },
+        "required": [
+          "start_time"
+        ]
+      },
+      "mock_response": {
+        "object": "page",
+        "data": [],
+        "has_more": false,
+        "next_page": null
+      }
+    },
+    {
+      "name": "get_organization_costs",
+      "description": "Retrieve organization costs in daily buckets (GET /v1/organization/costs). Returns {data:[buckets], has_more, next_page}. Requires an Admin API key (not an ak_ Project API key) saved as this connection's key, with the matching permission (billing:read).",
+      "method": "GET",
+      "path": "/organization/costs",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "start_time": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Window start, Unix seconds."
+          },
+          "end_time": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Window end, Unix seconds."
+          },
+          "project_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "description": "Project IDs to include."
+          },
+          "api_key_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "description": "API key IDs to include."
+          },
+          "group_by": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 3,
+            "description": "Dimensions to group within each bucket (up to 3)."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 180,
+            "description": "Max daily buckets (default 7)."
+          },
+          "page": {
+            "type": "string",
+            "description": "Opaque page cursor."
+          }
+        },
+        "required": [
+          "start_time"
+        ]
+      },
+      "mock_response": {
+        "object": "page",
+        "data": [],
+        "has_more": false,
+        "next_page": null
+      }
+    },
+    {
+      "name": "get_spend_limit",
+      "description": "Retrieve the organization's monthly spend limit (GET /v1/organization/spend_limit). Requires an Admin API key (not an ak_ Project API key) saved as this connection's key, with the matching permission (spend_limits:read).",
+      "method": "GET",
+      "path": "/organization/spend_limit",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      },
+      "mock_response": {
+        "id": "sl_123",
+        "object": "organization.spend_limit",
+        "scope": "organization",
+        "project_id": null,
+        "amount_usd": "100.00",
+        "period": "monthly",
+        "status": "active",
+        "alert_threshold_basis_points": 8000
+      }
+    },
+    {
+      "name": "set_spend_limit",
+      "description": "Set the organization's monthly spend limit (POST /v1/organization/spend_limit). Requires an Admin API key (not an ak_ Project API key) saved as this connection's key, with the matching permission (spend_limits:write).",
+      "method": "POST",
+      "path": "/organization/spend_limit",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "amount_usd": {
+            "description": "Monthly limit in USD (> 0), number or decimal string.",
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "alert_threshold_basis_points": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000,
+            "description": "Alert threshold in basis points of the limit (8000 = 80%)."
+          }
+        },
+        "required": [
+          "amount_usd"
+        ]
+      },
+      "mock_response": {
+        "id": "sl_123",
+        "object": "organization.spend_limit",
+        "scope": "organization",
+        "project_id": null,
+        "amount_usd": "100.00",
+        "period": "monthly",
+        "status": "active",
+        "alert_threshold_basis_points": 8000
+      }
+    },
+    {
+      "name": "delete_spend_limit",
+      "description": "Delete the organization's spend limit (DELETE /v1/organization/spend_limit). Requires an Admin API key (not an ak_ Project API key) saved as this connection's key, with the matching permission (spend_limits:write).",
+      "method": "DELETE",
+      "path": "/organization/spend_limit",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      },
+      "mock_response": {
+        "id": "sl_123",
+        "object": "organization.spend_limit.deleted",
+        "deleted": true
+      }
+    },
+    {
+      "name": "list_policies",
+      "description": "List guardrail policies in the organization (GET /v1/organization/policies). Use their IDs in policy_ids on inference calls. Requires an Admin API key (not an ak_ Project API key) saved as this connection's key, with the matching permission (policies:read).",
+      "method": "GET",
+      "path": "/organization/policies",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "after": {
+            "type": "string",
+            "description": "ID of the last object from the prior page."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Max objects to return (default 20)."
+          }
+        }
+      },
+      "mock_response": {
+        "object": "list",
+        "data": [],
+        "has_more": false
+      }
+    }
+  ]
+}

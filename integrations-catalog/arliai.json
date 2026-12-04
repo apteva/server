@@ -1,0 +1,2402 @@
+{
+  "slug": "arliai",
+  "name": "Arli AI",
+  "description": "Flat-rate, no-log inference for open-weight and fine-tuned models on vLLM: OpenAI-compatible chat and text completions with the full vLLM sampler set (top_k, min_p, repetition_penalty, bad_words, structured outputs, reasoning controls) plus multi_models and hide_thinking extensions, embeddings, tokenization, image generation and editing (vLLM-Omni and SD.Next: txt2img, img2img, ControlNet, upscaling, captioning, tagging), and live model status/busyness.",
+  "logo": "https://www.google.com/s2/favicons?domain=arliai.com&sz=128",
+  "categories": [
+    "ai",
+    "llm",
+    "chat",
+    "embeddings",
+    "image-generation",
+    "open-models",
+    "arliai"
+  ],
+  "base_url": "https://api.arliai.com",
+  "auth": {
+    "types": [
+      "bearer"
+    ],
+    "headers": {
+      "Authorization": "Bearer {{token}}"
+    },
+    "credential_fields": [
+      {
+        "name": "token",
+        "label": "API Key",
+        "description": "Your Arli AI API key - create one on your account page at https://www.arliai.com"
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "chat_completion",
+      "description": "Create a chat completion (non-streaming) via POST /v1/chat/completions on Arli AI's vLLM backend. Returns {choices:[{message:{role, content, reasoning?, tool_calls?}}], usage}. Exposes the full vLLM sampler set (top_k, min_p, repetition_penalty, bad_words, logit_bias, structured_outputs, repetition_detection) plus Arli extensions multi_models and hide_thinking. API-key parameter overrides set in the Arli account take precedence over request values. Requests beyond your plan's parallel-request limit are blocked.",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "timeout_ms": 600000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Model name, e.g. 'Gemma-4-31B-Lilith-v1.0'. Required unless multi_models is given. Use list_models for models available to your key."
+          },
+          "multi_models": {
+            "type": "array",
+            "description": "Pick one model at random from this list per request (Arli AI extension). Takes precedence over model; every model must be available to your key.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "messages": {
+            "type": "array",
+            "description": "Conversation messages [{role, content, tool_calls?, name?}]. For vision models (vlm), content may be an array of {type:'text'} and {type:'image_url', image_url:{url:'data:image/jpeg;base64,...'}} parts.",
+            "items": {
+              "type": "object"
+            }
+          },
+          "user": {
+            "type": "string",
+            "description": "OpenAI-style end-user id; accepted for compatibility, no effect."
+          },
+          "temperature": {
+            "type": "number",
+            "description": "Randomness, 0-2. 0 = greedy. Default 1.0 (model defaults may apply)."
+          },
+          "top_p": {
+            "type": "number",
+            "description": "Nucleus sampling in (0, 1]. 1.0 disables."
+          },
+          "top_k": {
+            "type": "integer",
+            "description": "Sample only from the top k tokens. 0 or -1 disables."
+          },
+          "min_p": {
+            "type": "number",
+            "description": "Keep tokens with probability >= min_p x top token probability. 0 disables; typical 0.05-0.1."
+          },
+          "n": {
+            "type": "integer",
+            "description": "Number of independent completions. Each counts against your parallel-request limit. Default 1."
+          },
+          "seed": {
+            "type": "integer",
+            "description": "RNG seed. null or -1 = nondeterministic."
+          },
+          "presence_penalty": {
+            "type": "number",
+            "description": "OpenAI-style additive penalty for tokens already present, typically -2..2."
+          },
+          "frequency_penalty": {
+            "type": "number",
+            "description": "OpenAI-style additive penalty scaled by token frequency, typically -2..2."
+          },
+          "repetition_penalty": {
+            "type": "number",
+            "description": "HuggingFace-style multiplicative penalty on seen tokens. 1.0 = none; >1 discourages repetition. Must be > 0."
+          },
+          "length_penalty": {
+            "type": "number",
+            "description": "Beam-search length penalty (with use_beam_search). >1 favours longer sequences."
+          },
+          "min_tokens": {
+            "type": "integer",
+            "description": "Generate at least this many tokens before stop strings / stop_token_ids can end generation."
+          },
+          "stop": {
+            "description": "Stop string or list of stop strings (excluded from output unless include_stop_str_in_output).",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "stop_token_ids": {
+            "type": "array",
+            "description": "Token ids that stop generation (merged with model defaults).",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "include_stop_str_in_output": {
+            "type": "boolean",
+            "description": "Keep the matched stop string/token in the output. Default false."
+          },
+          "ignore_eos": {
+            "type": "boolean",
+            "description": "Keep generating past EOS until max_tokens or a stop condition. Default false."
+          },
+          "use_beam_search": {
+            "type": "boolean",
+            "description": "Use beam search instead of sampling; n becomes beam width; top_p/top_k/min_p ignored."
+          },
+          "bad_words": {
+            "type": "array",
+            "description": "Substrings that are banned from the output.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "allowed_token_ids": {
+            "type": "array",
+            "description": "Restrict generation to these token ids.",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "logit_bias": {
+            "type": "object",
+            "description": "Map of token id (string) -> bias added to its logit, typically -100..100."
+          },
+          "max_tokens": {
+            "type": "integer",
+            "description": "Max tokens to generate. Default null for chat (deprecated there in favour of max_completion_tokens), 16 for text completions."
+          },
+          "truncate_prompt_tokens": {
+            "type": "integer",
+            "description": "Truncate the prompt to this many tokens (-1 keeps all)."
+          },
+          "truncation_side": {
+            "type": "string",
+            "enum": [
+              "left",
+              "right"
+            ],
+            "description": "Which end to keep when truncating: right keeps the first N tokens, left keeps the last N."
+          },
+          "echo": {
+            "type": "boolean",
+            "description": "Text: prepend the prompt to the output. Chat: prepend the last message if same role."
+          },
+          "logprobs": {
+            "type": "boolean",
+            "description": "Return log probabilities of sampled tokens. Integer counts are not supported."
+          },
+          "prompt_logprobs": {
+            "type": "integer",
+            "description": "Return this many top logprobs per prompt token (-1 = all)."
+          },
+          "logprob_token_ids": {
+            "type": "array",
+            "description": "Return logprobs for these token ids at each position (requires logprobs).",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "skip_special_tokens": {
+            "type": "boolean",
+            "description": "Strip special tokens from output text. Default true."
+          },
+          "spaces_between_special_tokens": {
+            "type": "boolean",
+            "description": "Insert spaces between special tokens when detokenizing. Default true."
+          },
+          "add_special_tokens": {
+            "type": "boolean",
+            "description": "Add model special tokens (e.g. BOS) to the prompt. Default false for chat, true for text."
+          },
+          "response_format": {
+            "type": "object",
+            "description": "Output constraint: {type:'text'}, {type:'json_object'}, {type:'json_schema', json_schema:{name, schema}} (name required), or {type:'structural_tag', ...}."
+          },
+          "structured_outputs": {
+            "type": "object",
+            "description": "Lower-level structured output: set exactly one of json (schema), regex, choice (list of strings), grammar (Lark-style), json_object (bool), structural_tag; plus options disable_any_whitespace, disable_additional_properties, whitespace_pattern."
+          },
+          "repetition_detection": {
+            "type": "object",
+            "description": "Stop early on repeating n-grams: {max_pattern_size, min_pattern_size, min_count (>=2 when enabled)}."
+          },
+          "hide_thinking": {
+            "type": "boolean",
+            "description": "Arli AI extension: strip the reasoning/thinking span from the response. Default false."
+          },
+          "return_tokens_as_token_ids": {
+            "type": "boolean",
+            "description": "With logprobs, represent tokens as 'token_id:{id}' strings."
+          },
+          "return_token_ids": {
+            "type": "boolean",
+            "description": "Include generated token ids (and prompt_token_ids) in the response."
+          },
+          "max_completion_tokens": {
+            "type": "integer",
+            "description": "Max output tokens (preferred over max_tokens for chat; wins when both are set)."
+          },
+          "top_logprobs": {
+            "type": "integer",
+            "description": "Number of top alternative tokens with logprobs per position (requires logprobs: true, max ~20)."
+          },
+          "reasoning_effort": {
+            "type": "string",
+            "enum": [
+              "none",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "description": "Reasoning effort for thinking models; none disables thinking; max is DeepSeek V4-specific."
+          },
+          "include_reasoning": {
+            "type": "boolean",
+            "description": "Include the reasoning trace in message.reasoning. Default true."
+          },
+          "tools": {
+            "type": "array",
+            "description": "Function tools: [{type:'function', function:{name, description, parameters, strict?}}].",
+            "items": {
+              "type": "object"
+            }
+          },
+          "tool_choice": {
+            "description": "'none' (default), 'auto', 'required', or {type:'function', function:{name}}.",
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "auto",
+                  "required"
+                ]
+              },
+              {
+                "type": "object"
+              }
+            ]
+          },
+          "parallel_tool_calls": {
+            "type": "boolean",
+            "description": "Allow several tool calls in one response. Default true."
+          },
+          "add_generation_prompt": {
+            "type": "boolean",
+            "description": "Append the assistant turn header. Default true; cannot combine with continue_final_message."
+          },
+          "continue_final_message": {
+            "type": "boolean",
+            "description": "Leave the final (assistant) message open so the model continues it (prefill). Default false."
+          },
+          "chat_template_kwargs": {
+            "type": "object",
+            "description": "Chat template variables: enable_thinking, thinking (bool), thinking_mode (enabled|disabled|auto), thinking_effort (low|medium|high), reasoning_effort, tools, date_string, current_date, bos_token, eos_token, system_prompt."
+          },
+          "return_prompt_text": {
+            "type": "boolean",
+            "description": "Include prompt_text (the exact templated prompt) in the response."
+          }
+        },
+        "required": [
+          "messages"
+        ]
+      },
+      "mock_response": {
+        "id": "chatcmpl-1",
+        "object": "chat.completion",
+        "created": 1764800000,
+        "model": "Gemma-4-31B-Lilith-v1.0",
+        "choices": [
+          {
+            "index": 0,
+            "message": {
+              "role": "assistant",
+              "content": "Hello! How can I help?"
+            },
+            "finish_reason": "stop"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 20,
+          "completion_tokens": 9,
+          "total_tokens": 29
+        }
+      }
+    },
+    {
+      "name": "text_completion",
+      "description": "Raw text completion (non-streaming) via POST /v1/completions: no chat template is applied. prompt is a single string or one token-id list (no batching). Same vLLM samplers as chat_completion. Returns {choices:[{text, finish_reason}], usage}.",
+      "method": "POST",
+      "path": "/v1/completions",
+      "timeout_ms": 600000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Model name, e.g. 'Gemma-4-31B-Lilith-v1.0'. Required unless multi_models is given. Use list_models for models available to your key."
+          },
+          "multi_models": {
+            "type": "array",
+            "description": "Pick one model at random from this list per request (Arli AI extension). Takes precedence over model; every model must be available to your key.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "prompt": {
+            "description": "A single prompt string or one pre-tokenized list of token ids. Batched prompts are not allowed.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              }
+            ]
+          },
+          "user": {
+            "type": "string",
+            "description": "OpenAI-style end-user id; accepted for compatibility, no effect."
+          },
+          "temperature": {
+            "type": "number",
+            "description": "Randomness, 0-2. 0 = greedy. Default 1.0 (model defaults may apply)."
+          },
+          "top_p": {
+            "type": "number",
+            "description": "Nucleus sampling in (0, 1]. 1.0 disables."
+          },
+          "top_k": {
+            "type": "integer",
+            "description": "Sample only from the top k tokens. 0 or -1 disables."
+          },
+          "min_p": {
+            "type": "number",
+            "description": "Keep tokens with probability >= min_p x top token probability. 0 disables; typical 0.05-0.1."
+          },
+          "n": {
+            "type": "integer",
+            "description": "Number of independent completions. Each counts against your parallel-request limit. Default 1."
+          },
+          "seed": {
+            "type": "integer",
+            "description": "RNG seed. null or -1 = nondeterministic."
+          },
+          "presence_penalty": {
+            "type": "number",
+            "description": "OpenAI-style additive penalty for tokens already present, typically -2..2."
+          },
+          "frequency_penalty": {
+            "type": "number",
+            "description": "OpenAI-style additive penalty scaled by token frequency, typically -2..2."
+          },
+          "repetition_penalty": {
+            "type": "number",
+            "description": "HuggingFace-style multiplicative penalty on seen tokens. 1.0 = none; >1 discourages repetition. Must be > 0."
+          },
+          "length_penalty": {
+            "type": "number",
+            "description": "Beam-search length penalty (with use_beam_search). >1 favours longer sequences."
+          },
+          "min_tokens": {
+            "type": "integer",
+            "description": "Generate at least this many tokens before stop strings / stop_token_ids can end generation."
+          },
+          "stop": {
+            "description": "Stop string or list of stop strings (excluded from output unless include_stop_str_in_output).",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "stop_token_ids": {
+            "type": "array",
+            "description": "Token ids that stop generation (merged with model defaults).",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "include_stop_str_in_output": {
+            "type": "boolean",
+            "description": "Keep the matched stop string/token in the output. Default false."
+          },
+          "ignore_eos": {
+            "type": "boolean",
+            "description": "Keep generating past EOS until max_tokens or a stop condition. Default false."
+          },
+          "use_beam_search": {
+            "type": "boolean",
+            "description": "Use beam search instead of sampling; n becomes beam width; top_p/top_k/min_p ignored."
+          },
+          "bad_words": {
+            "type": "array",
+            "description": "Substrings that are banned from the output.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "allowed_token_ids": {
+            "type": "array",
+            "description": "Restrict generation to these token ids.",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "logit_bias": {
+            "type": "object",
+            "description": "Map of token id (string) -> bias added to its logit, typically -100..100."
+          },
+          "max_tokens": {
+            "type": "integer",
+            "description": "Max tokens to generate. Default null for chat (deprecated there in favour of max_completion_tokens), 16 for text completions."
+          },
+          "truncate_prompt_tokens": {
+            "type": "integer",
+            "description": "Truncate the prompt to this many tokens (-1 keeps all)."
+          },
+          "truncation_side": {
+            "type": "string",
+            "enum": [
+              "left",
+              "right"
+            ],
+            "description": "Which end to keep when truncating: right keeps the first N tokens, left keeps the last N."
+          },
+          "echo": {
+            "type": "boolean",
+            "description": "Text: prepend the prompt to the output. Chat: prepend the last message if same role."
+          },
+          "logprobs": {
+            "type": "boolean",
+            "description": "Return log probabilities of sampled tokens. Integer counts are not supported."
+          },
+          "prompt_logprobs": {
+            "type": "integer",
+            "description": "Return this many top logprobs per prompt token (-1 = all)."
+          },
+          "logprob_token_ids": {
+            "type": "array",
+            "description": "Return logprobs for these token ids at each position (requires logprobs).",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "skip_special_tokens": {
+            "type": "boolean",
+            "description": "Strip special tokens from output text. Default true."
+          },
+          "spaces_between_special_tokens": {
+            "type": "boolean",
+            "description": "Insert spaces between special tokens when detokenizing. Default true."
+          },
+          "add_special_tokens": {
+            "type": "boolean",
+            "description": "Add model special tokens (e.g. BOS) to the prompt. Default false for chat, true for text."
+          },
+          "response_format": {
+            "type": "object",
+            "description": "Output constraint: {type:'text'}, {type:'json_object'}, {type:'json_schema', json_schema:{name, schema}} (name required), or {type:'structural_tag', ...}."
+          },
+          "structured_outputs": {
+            "type": "object",
+            "description": "Lower-level structured output: set exactly one of json (schema), regex, choice (list of strings), grammar (Lark-style), json_object (bool), structural_tag; plus options disable_any_whitespace, disable_additional_properties, whitespace_pattern."
+          },
+          "repetition_detection": {
+            "type": "object",
+            "description": "Stop early on repeating n-grams: {max_pattern_size, min_pattern_size, min_count (>=2 when enabled)}."
+          },
+          "hide_thinking": {
+            "type": "boolean",
+            "description": "Arli AI extension: strip the reasoning/thinking span from the response. Default false."
+          },
+          "return_tokens_as_token_ids": {
+            "type": "boolean",
+            "description": "With logprobs, represent tokens as 'token_id:{id}' strings."
+          },
+          "return_token_ids": {
+            "type": "boolean",
+            "description": "Include generated token ids (and prompt_token_ids) in the response."
+          }
+        },
+        "required": [
+          "prompt"
+        ]
+      },
+      "mock_response": {
+        "id": "cmpl-1",
+        "object": "text_completion",
+        "created": 1764800000,
+        "model": "Gemma-4-31B-Lilith-v1.0",
+        "choices": [
+          {
+            "index": 0,
+            "text": " there was a quiet village.",
+            "finish_reason": "length"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 20,
+          "completion_tokens": 9,
+          "total_tokens": 29
+        }
+      }
+    },
+    {
+      "name": "tokenize",
+      "description": "Tokenize a prompt or chat messages with a model's tokenizer via POST /v1/tokenize. The docs do not publish the response shape.",
+      "method": "POST",
+      "path": "/v1/tokenize",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Model whose tokenizer to use."
+          },
+          "multi_models": {
+            "type": "array",
+            "description": "List of models to choose from.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "prompt": {
+            "type": "string",
+            "description": "Text to tokenize."
+          },
+          "messages": {
+            "type": "array",
+            "description": "Chat messages to tokenize (templated).",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "list_models",
+      "description": "List the text-generation models available to this API key via GET /v1/models (OpenAI list shape). If the key has a Model Filter set in the Arli account, only those models are returned.",
+      "method": "GET",
+      "path": "/v1/models",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "mock_response": {
+        "object": "list",
+        "data": [
+          {
+            "id": "Gemma-4-31B-Lilith-v1.0",
+            "object": "model",
+            "owned_by": "arliai"
+          }
+        ]
+      }
+    },
+    {
+      "name": "list_embedding_models",
+      "description": "List embedding models available to your account via GET /v1/embedding-models, with context limits (max_input_tokens), parameter size, usage counts and performance metadata.",
+      "method": "GET",
+      "path": "/v1/embedding-models",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "mock_response": {
+        "object": "list",
+        "data": [
+          {
+            "id": "EMBEDDING_MODEL_NAME",
+            "object": "model",
+            "owned_by": "arliai",
+            "type": "embedding",
+            "embedding": true,
+            "max_input_tokens": 32768,
+            "engine": "vllm",
+            "parameters": "8B"
+          }
+        ]
+      }
+    },
+    {
+      "name": "get_parallel_requests",
+      "description": "Get your account's parallel (concurrent) request limits via GET /v1/parallel-requests. The docs do not publish the response shape.",
+      "method": "GET",
+      "path": "/v1/parallel-requests",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "get_model_status",
+      "description": "Public, unauthenticated GET /model/all: every text model with live status (true = online), reasoning and vlm flags, contextSize, parameters, quant, promptFormat, modelGroup, default systemPrompt, 24h performance (avgResponseTime, avgTimeToFirstToken ms, tokens/s) and usage counts. Check status before sending requests. Do not poll at high frequency.",
+      "method": "GET",
+      "path": "/model/all",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "mock_response": [
+        {
+          "name": "Gemma-4-31B-Lilith-v1.0",
+          "reasoning": true,
+          "vlm": true,
+          "promptFormat": "Gemma4",
+          "quant": "r64",
+          "engine": "vllm",
+          "parameters": "31B",
+          "contextSize": "262144",
+          "modelGroup": "Gemma-4-31B",
+          "baseModel": false,
+          "avgResponseTime": 8218,
+          "avgTimeToFirstToken": 4743,
+          "avgGenerationTokensPerSecond": 20.9,
+          "status": true
+        }
+      ]
+    },
+    {
+      "name": "get_model_busyness",
+      "description": "Public, unauthenticated GET /model/busyness/live: current server busyness percentage per base model group (0 = idle). Use it to pick the least busy model.",
+      "method": "GET",
+      "path": "/model/busyness/live",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "mock_response": {
+        "Gemma-4-31B": 37.5,
+        "GLM-4.7": 6.25
+      }
+    },
+    {
+      "name": "create_embedding",
+      "description": "Create embeddings via POST /v1/embeddings. Send exactly one of input or messages (max 20 items/conversations). messages supports multimodal content parts; images must be base64 data URIs (remote URLs rejected, 20MB total). Returns {data:[{index, embedding}], usage}; base64 output follows embed_dtype and endianness.",
+      "method": "POST",
+      "path": "/v1/embeddings",
+      "timeout_ms": 120000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Embedding model (see list_embedding_models)."
+          },
+          "input": {
+            "description": "String, list of strings, token ids, or list of token-id lists (max 20 items). Exclusive with messages."
+          },
+          "messages": {
+            "type": "array",
+            "description": "One conversation (list of messages) or a batch of conversations (list of lists, max 20). Exclusive with input."
+          },
+          "encoding_format": {
+            "type": "string",
+            "enum": [
+              "float",
+              "base64"
+            ],
+            "description": "Default float."
+          },
+          "dimensions": {
+            "type": "integer",
+            "description": "Requested embedding size (model-dependent)."
+          },
+          "embed_dtype": {
+            "type": "string",
+            "enum": [
+              "float32",
+              "float16",
+              "bfloat16",
+              "fp8_e4m3",
+              "fp8_e5m2"
+            ],
+            "description": "Dtype for base64 output. Default float32."
+          },
+          "endianness": {
+            "type": "string",
+            "enum": [
+              "native",
+              "big",
+              "little"
+            ],
+            "description": "Byte order for base64 output. Default native."
+          },
+          "use_activation": {
+            "type": "boolean",
+            "description": "Apply the pooler activation (null = model default)."
+          },
+          "truncate_prompt_tokens": {
+            "type": "integer",
+            "description": "Truncate each input to this many tokens (-1 keeps all)."
+          },
+          "truncation_side": {
+            "type": "string",
+            "enum": [
+              "left",
+              "right"
+            ],
+            "description": "Side to keep when truncating."
+          },
+          "padding": {
+            "type": "string",
+            "enum": [
+              "max_length",
+              "do_not_pad"
+            ],
+            "description": "Tokenizer padding; max_length is needed by fixed-length models such as SigLIP."
+          },
+          "add_special_tokens": {
+            "type": "boolean",
+            "description": "Add special tokens. Default true for text, false for messages."
+          }
+        },
+        "required": [
+          "model"
+        ]
+      },
+      "mock_response": {
+        "id": "embd-2c0a5f6e",
+        "object": "list",
+        "created": 1760000000,
+        "model": "EMBEDDING_MODEL_NAME",
+        "data": [
+          {
+            "index": 0,
+            "object": "embedding",
+            "embedding": [
+              0.0123,
+              -0.0456,
+              0.0789
+            ]
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 12,
+          "total_tokens": 12
+        }
+      }
+    },
+    {
+      "name": "generate_image",
+      "description": "OpenAI-compatible text-to-image via POST /v1/images/generations for vLLM-Omni image models. Always returns base64 images in data[].b64_json (response_format is ignored). SD.Next models must use txt2img instead. Not accepted: lora, background, stream, user.",
+      "method": "POST",
+      "path": "/v1/images/generations",
+      "timeout_ms": 600000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Image model name (see list_image_models); 'auto' is not accepted."
+          },
+          "prompt": {
+            "type": "string",
+            "description": "Text prompt."
+          },
+          "negative_prompt": {
+            "type": "string",
+            "description": "What to avoid (ignored by models without CFG)."
+          },
+          "size": {
+            "type": "string",
+            "description": "WIDTHxHEIGHT, e.g. '1024x1024'. Defaults to the model default."
+          },
+          "width": {
+            "type": "integer",
+            "description": "Alias for size width (give with height)."
+          },
+          "height": {
+            "type": "integer",
+            "description": "Alias for size height."
+          },
+          "n": {
+            "type": "integer",
+            "description": "Number of images, 1-10, capped by the model limit. Default 1."
+          },
+          "seed": {
+            "type": "integer",
+            "description": "Seed; negative = random."
+          },
+          "num_inference_steps": {
+            "type": "integer",
+            "description": "Diffusion steps 1-200, capped by the model maximum (default 40)."
+          },
+          "guidance_scale": {
+            "type": "number",
+            "description": "CFG scale 0-20, capped by the model maximum."
+          },
+          "true_cfg_scale": {
+            "type": "number",
+            "description": "True-CFG scale for models that support it."
+          },
+          "generator_device": {
+            "type": "string",
+            "description": "'cpu' or 'cuda'."
+          },
+          "output_format": {
+            "type": "string",
+            "enum": [
+              "png",
+              "jpeg",
+              "webp"
+            ],
+            "description": "Encoded image format. Default png."
+          },
+          "output_compression": {
+            "type": "integer",
+            "description": "Quality/compression 0-100. Default 100."
+          },
+          "layers": {
+            "type": "integer",
+            "description": "Layered models only: number of layers 2-10."
+          },
+          "resolution": {
+            "type": "integer",
+            "description": "Layered models only: 640 or 1024."
+          },
+          "bot_task": {
+            "type": "string",
+            "description": "Model-specific task mode, e.g. 'cot'."
+          },
+          "system_prompt": {
+            "type": "string",
+            "description": "Custom system prompt for prompt-augmenting models."
+          },
+          "return_stage_metrics": {
+            "type": "boolean",
+            "description": "Include per-stage timing and memory metrics."
+          },
+          "flow_shift": {
+            "type": "number",
+            "description": "Flow-matching sigma shift (text-to-image only)."
+          },
+          "extra_params": {
+            "type": "object",
+            "description": "SLG keys only: slg_layers, uncond_skip_layers, slg_scale, slg_rescaling_scale, slg_start, slg_stop."
+          },
+          "strength": {
+            "type": "number",
+            "description": "Denoising strength."
+          },
+          "sigmas": {
+            "type": "array",
+            "description": "Custom sigma schedule (max 200 entries).",
+            "items": {
+              "type": "number"
+            }
+          },
+          "num_frames": {
+            "type": "integer",
+            "description": "Video/animation models only: frames 1-300."
+          },
+          "use_system_prompt": {
+            "type": "string",
+            "enum": [
+              "dynamic",
+              "en_vanilla",
+              "en_recaption",
+              "en_think_recaption",
+              "en_unified",
+              "custom"
+            ],
+            "description": "Prompt augmentation mode."
+          }
+        },
+        "required": [
+          "model",
+          "prompt"
+        ]
+      },
+      "mock_response": {
+        "created": 1764800000,
+        "data": [
+          {
+            "b64_json": "iVBORw0KGgo..."
+          }
+        ]
+      }
+    },
+    {
+      "name": "edit_image",
+      "description": "OpenAI-compatible image edit via POST /v1/images/edits, sent as JSON with base64 image(s). Only edit-capable models. Returns data[].b64_json. flow_shift and extra_params do not apply to edits.",
+      "method": "POST",
+      "path": "/v1/images/edits",
+      "timeout_ms": 600000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Image model name (see list_image_models); 'auto' is not accepted."
+          },
+          "prompt": {
+            "type": "string",
+            "description": "Text prompt."
+          },
+          "negative_prompt": {
+            "type": "string",
+            "description": "What to avoid (ignored by models without CFG)."
+          },
+          "size": {
+            "type": "string",
+            "description": "WIDTHxHEIGHT; defaults to the input image size or 'auto'."
+          },
+          "width": {
+            "type": "integer",
+            "description": "Alias for size width (give with height)."
+          },
+          "height": {
+            "type": "integer",
+            "description": "Alias for size height."
+          },
+          "n": {
+            "type": "integer",
+            "description": "Number of images, 1-10, capped by the model limit. Default 1."
+          },
+          "seed": {
+            "type": "integer",
+            "description": "Seed; negative = random."
+          },
+          "num_inference_steps": {
+            "type": "integer",
+            "description": "Diffusion steps 1-200, capped by the model maximum (default 40)."
+          },
+          "guidance_scale": {
+            "type": "number",
+            "description": "CFG scale 0-20, capped by the model maximum."
+          },
+          "true_cfg_scale": {
+            "type": "number",
+            "description": "True-CFG scale for models that support it."
+          },
+          "generator_device": {
+            "type": "string",
+            "description": "'cpu' or 'cuda'."
+          },
+          "output_format": {
+            "type": "string",
+            "enum": [
+              "png",
+              "jpeg",
+              "webp"
+            ],
+            "description": "Encoded image format. Default png."
+          },
+          "output_compression": {
+            "type": "integer",
+            "description": "Quality/compression 0-100. Default 100."
+          },
+          "layers": {
+            "type": "integer",
+            "description": "Layered models only: number of layers 2-10."
+          },
+          "resolution": {
+            "type": "integer",
+            "description": "Layered models only: 640 or 1024."
+          },
+          "bot_task": {
+            "type": "string",
+            "description": "Model-specific task mode, e.g. 'cot'."
+          },
+          "system_prompt": {
+            "type": "string",
+            "description": "Custom system prompt for prompt-augmenting models."
+          },
+          "return_stage_metrics": {
+            "type": "boolean",
+            "description": "Include per-stage timing and memory metrics."
+          },
+          "image": {
+            "type": "string",
+            "description": "Base64 input image (required)."
+          },
+          "images": {
+            "type": "array",
+            "description": "Multiple base64 input images (alias; count capped by model).",
+            "items": {
+              "type": "string"
+            }
+          },
+          "mask": {
+            "type": "string",
+            "description": "Base64 inpainting mask (only mask-capable models such as FLUX2 Klein use it)."
+          },
+          "reference_image": {
+            "type": "string",
+            "description": "Base64 reference image for models that support one."
+          },
+          "strength": {
+            "type": "number",
+            "description": "Denoising strength, typically 0-1; higher changes the input more."
+          }
+        },
+        "required": [
+          "model",
+          "prompt",
+          "image"
+        ]
+      },
+      "mock_response": {
+        "created": 1764800000,
+        "data": [
+          {
+            "b64_json": "iVBORw0KGgo..."
+          }
+        ]
+      }
+    },
+    {
+      "name": "list_image_models",
+      "description": "List image models currently available to this key for /v1/images/* via GET /v1/images/models ({object:'list', data:[{id, object, created, owned_by}]}).",
+      "method": "GET",
+      "path": "/v1/images/models",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "mock_response": {
+        "object": "list",
+        "data": [
+          {
+            "id": "MODEL_NAME",
+            "object": "model",
+            "created": 1764800000,
+            "owned_by": "arliai"
+          }
+        ]
+      }
+    },
+    {
+      "name": "get_image_model_catalog",
+      "description": "Full image model catalog via GET /v1/img-models: per-model limits (max steps, cfg, image count, sizeMultiple), capability flags (img2img, inpainting, ControlNet, IP-Adapter, edits) and recommended defaults.",
+      "method": "GET",
+      "path": "/v1/img-models",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "txt2img",
+      "description": "SD.Next-style text-to-image via POST /v1/txt2img (works for SD.Next and vLLM-Omni models; SD.Next-only fields are ignored by vLLM-Omni). Returns {images:[base64], parameters, info}. Model defaults fill omitted fields; API-key overrides win.",
+      "method": "POST",
+      "path": "/v1/txt2img",
+      "timeout_ms": 600000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "sd_model_checkpoint": {
+            "type": "string",
+            "description": "Image model name (see get_image_model_catalog)."
+          },
+          "prompt": {
+            "type": "string",
+            "description": "Text prompt."
+          },
+          "negative_prompt": {
+            "type": "string",
+            "description": "Negative prompt."
+          },
+          "width": {
+            "type": "integer",
+            "description": "Output width in px; must be a multiple of the model's sizeMultiple if configured."
+          },
+          "height": {
+            "type": "integer",
+            "description": "Output height in px; must be a multiple of the model's sizeMultiple if configured."
+          },
+          "steps": {
+            "type": "integer",
+            "description": "Sampling steps, 1-200, capped by the model maximum (default 40)."
+          },
+          "sampler_name": {
+            "type": "string",
+            "description": "Sampler (SD.Next models only; see list_image_samplers)."
+          },
+          "clip_skip": {
+            "type": "integer",
+            "description": "CLIP layers to skip (SD.Next only)."
+          },
+          "seed": {
+            "type": "integer",
+            "description": "Seed; negative (e.g. -1) = random."
+          },
+          "cfg_scale": {
+            "type": "number",
+            "description": "CFG scale 0-20, capped by the model maximum."
+          },
+          "flow_shift": {
+            "type": "number",
+            "description": "Flow-matching shift for vLLM-Omni text-to-image."
+          },
+          "true_cfg_scale": {
+            "type": "number",
+            "description": "True-CFG scale for vLLM-Omni models that support it."
+          },
+          "generator_device": {
+            "type": "string",
+            "description": "'cpu' or 'cuda' for the seeded generator (vLLM-Omni)."
+          },
+          "extra_params": {
+            "type": "object",
+            "description": "vLLM-Omni SLG options: slg_layers, uncond_skip_layers, slg_scale, slg_rescaling_scale, slg_start, slg_stop."
+          },
+          "batch_size": {
+            "type": "integer",
+            "description": "Images per batch, capped by the model image limit."
+          },
+          "hr_sampler_name": {
+            "type": "string",
+            "description": "Sampler for the hi-res pass (SD.Next)."
+          },
+          "enable_hr": {
+            "type": "boolean",
+            "description": "Enable the high-res fix pass (SD.Next)."
+          },
+          "hr_scale": {
+            "type": "number",
+            "description": "Hi-res upscale factor 1-8."
+          },
+          "hr_upscaler": {
+            "type": "string",
+            "description": "Hi-res upscaler."
+          },
+          "hr_force": {
+            "type": "boolean",
+            "description": "Force hi-res pass at scale 1."
+          },
+          "hr_resize_mode": {
+            "type": "integer",
+            "description": "0 = scale, 1 = resize to hr_resize_x/hr_resize_y."
+          },
+          "hr_resize_x": {
+            "type": "integer",
+            "description": "Hi-res target width."
+          },
+          "hr_resize_y": {
+            "type": "integer",
+            "description": "Hi-res target height."
+          },
+          "hr_refiner_start": {
+            "type": "number",
+            "description": "Refiner start fraction in hi-res pass."
+          },
+          "hr_second_pass_steps": {
+            "type": "integer",
+            "description": "Hi-res pass steps."
+          },
+          "hr_denoising_strength": {
+            "type": "number",
+            "description": "Hi-res denoising strength."
+          },
+          "refiner_steps": {
+            "type": "integer",
+            "description": "Refiner steps."
+          },
+          "refiner_start": {
+            "type": "number",
+            "description": "Refiner start fraction."
+          },
+          "refiner_prompt": {
+            "type": "string",
+            "description": "Refiner prompt."
+          },
+          "refiner_negative": {
+            "type": "string",
+            "description": "Refiner negative prompt."
+          },
+          "ip_adapter": {
+            "type": "array",
+            "description": "IP-Adapter conditioning: [{adapter, images:[base64], scale, crop, start, end}] (SD.Next, supporting models).",
+            "items": {
+              "type": "object"
+            }
+          },
+          "detailer_enabled": {
+            "type": "boolean",
+            "description": "Enable the detailer pass."
+          },
+          "detailer_prompt": {
+            "type": "string",
+            "description": "Detailer prompt."
+          },
+          "detailer_negative": {
+            "type": "string",
+            "description": "Detailer negative prompt."
+          },
+          "detailer_steps": {
+            "type": "integer",
+            "description": "Detailer steps."
+          },
+          "detailer_strength": {
+            "type": "number",
+            "description": "Detailer strength."
+          },
+          "detailer_include_detections": {
+            "type": "boolean",
+            "description": "Include detection boxes in debug output (SD.Next)."
+          },
+          "detailer_sort": {
+            "type": "boolean",
+            "description": "Sort detections before processing (SD.Next)."
+          },
+          "detailer_augment": {
+            "type": "boolean",
+            "description": "Augment detailer prompts with detected class tags (SD.Next)."
+          },
+          "detailer_model": {
+            "type": "string",
+            "description": "Detailer model."
+          },
+          "detailer_models": {
+            "type": "array",
+            "description": "Detailer model names to load.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "detailer_classes": {
+            "type": "string",
+            "description": "Detailer classes."
+          },
+          "detailer_conf": {
+            "type": "number",
+            "description": "Detection confidence."
+          },
+          "detailer_max": {
+            "type": "integer",
+            "description": "Max detections."
+          },
+          "detailer_iou": {
+            "type": "number",
+            "description": "IoU threshold."
+          },
+          "detailer_padding": {
+            "type": "integer",
+            "description": "Padding."
+          },
+          "detailer_blur": {
+            "type": "integer",
+            "description": "Blur."
+          },
+          "detailer_merge": {
+            "type": "boolean",
+            "description": "Merge mode."
+          },
+          "detailer_min_size": {
+            "type": "integer",
+            "description": "Min bbox size."
+          },
+          "detailer_max_size": {
+            "type": "integer",
+            "description": "Max bbox size."
+          },
+          "detailer_sigma_adjust": {
+            "type": "number",
+            "description": "Sigma adjustment."
+          },
+          "detailer_sigma_adjust_max": {
+            "type": "number",
+            "description": "Max sigma adjustment."
+          },
+          "schedulers_rescale_betas": {
+            "type": "boolean",
+            "description": "Rescale betas."
+          },
+          "schedulers_use_thresholding": {
+            "type": "boolean",
+            "description": "Use thresholding."
+          },
+          "schedulers_sigma": {
+            "type": "number",
+            "description": "Scheduler sigma."
+          },
+          "schedulers_beta_schedule": {
+            "type": "string",
+            "description": "Beta schedule."
+          },
+          "scheduler_eta": {
+            "type": "number",
+            "description": "Scheduler eta."
+          },
+          "schedulers_solver_order": {
+            "type": "integer",
+            "description": "Solver order."
+          },
+          "schedulers_use_loworder": {
+            "type": "boolean",
+            "description": "Use low-order solver."
+          },
+          "schedulers_prediction_type": {
+            "type": "string",
+            "description": "Prediction type."
+          },
+          "schedulers_timestep_spacing": {
+            "type": "string",
+            "description": "Timestep spacing."
+          },
+          "schedulers_beta_start": {
+            "type": "number",
+            "description": "Beta start."
+          },
+          "schedulers_beta_end": {
+            "type": "number",
+            "description": "Beta end."
+          },
+          "schedulers_timesteps_range": {
+            "type": "string",
+            "description": "Timesteps range."
+          },
+          "schedulers_shift": {
+            "type": "number",
+            "description": "Scheduler shift (fallback for flow_shift)."
+          },
+          "schedulers_sigma_adjust": {
+            "type": "boolean",
+            "description": "Sigma adjustment."
+          },
+          "schedulers_sigma_adjust_min": {
+            "type": "number",
+            "description": "Min sigma adjustment."
+          },
+          "schedulers_sigma_adjust_max": {
+            "type": "number",
+            "description": "Max sigma adjustment."
+          }
+        },
+        "required": [
+          "sd_model_checkpoint",
+          "prompt",
+          "width",
+          "height"
+        ]
+      },
+      "mock_response": {
+        "images": [
+          "iVBORw0KGgo..."
+        ],
+        "parameters": {},
+        "info": "{}"
+      }
+    },
+    {
+      "name": "img2img",
+      "description": "SD.Next-style image-to-image / inpainting via POST /v1/img2img. The model must support img2img; a mask needs an inpainting-capable model. Returns {images:[base64], parameters, info}.",
+      "method": "POST",
+      "path": "/v1/img2img",
+      "timeout_ms": 600000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "sd_model_checkpoint": {
+            "type": "string",
+            "description": "Image model name (see get_image_model_catalog)."
+          },
+          "prompt": {
+            "type": "string",
+            "description": "Text prompt."
+          },
+          "negative_prompt": {
+            "type": "string",
+            "description": "Negative prompt."
+          },
+          "width": {
+            "type": "integer",
+            "description": "Output width in px; must be a multiple of the model's sizeMultiple if configured."
+          },
+          "height": {
+            "type": "integer",
+            "description": "Output height in px; must be a multiple of the model's sizeMultiple if configured."
+          },
+          "steps": {
+            "type": "integer",
+            "description": "Sampling steps, 1-200, capped by the model maximum (default 40)."
+          },
+          "sampler_name": {
+            "type": "string",
+            "description": "Sampler (SD.Next models only; see list_image_samplers)."
+          },
+          "clip_skip": {
+            "type": "integer",
+            "description": "CLIP layers to skip (SD.Next only)."
+          },
+          "seed": {
+            "type": "integer",
+            "description": "Seed; negative (e.g. -1) = random."
+          },
+          "cfg_scale": {
+            "type": "number",
+            "description": "CFG scale 0-20, capped by the model maximum."
+          },
+          "flow_shift": {
+            "type": "number",
+            "description": "Flow-matching shift for vLLM-Omni text-to-image."
+          },
+          "true_cfg_scale": {
+            "type": "number",
+            "description": "True-CFG scale for vLLM-Omni models that support it."
+          },
+          "generator_device": {
+            "type": "string",
+            "description": "'cpu' or 'cuda' for the seeded generator (vLLM-Omni)."
+          },
+          "extra_params": {
+            "type": "object",
+            "description": "vLLM-Omni SLG options: slg_layers, uncond_skip_layers, slg_scale, slg_rescaling_scale, slg_start, slg_stop."
+          },
+          "batch_size": {
+            "type": "integer",
+            "description": "Images per batch, capped by the model image limit."
+          },
+          "init_images": {
+            "type": "array",
+            "description": "Base64-encoded initial images.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "denoising_strength": {
+            "type": "number",
+            "description": "Denoising strength."
+          },
+          "mask": {
+            "type": "string",
+            "description": "Base64 inpainting mask (edit models that accept masks)."
+          },
+          "mask_blur": {
+            "type": "integer",
+            "description": "Mask blur (SD.Next)."
+          },
+          "inpainting_fill": {
+            "type": "integer",
+            "description": "Inpainting fill mode (SD.Next)."
+          },
+          "inpaint_full_res": {
+            "type": "boolean",
+            "description": "Inpaint at full resolution (SD.Next)."
+          },
+          "inpaint_full_res_padding": {
+            "type": "integer",
+            "description": "Full-res inpaint padding (SD.Next)."
+          },
+          "inpainting_mask_invert": {
+            "type": "integer",
+            "description": "Invert mask (SD.Next)."
+          },
+          "initial_noise_multiplier": {
+            "type": "number",
+            "description": "Initial noise multiplier (SD.Next)."
+          },
+          "enable_hr": {
+            "type": "boolean",
+            "description": "Enable the high-res fix pass (SD.Next)."
+          },
+          "hr_scale": {
+            "type": "number",
+            "description": "Hi-res upscale factor 1-8."
+          },
+          "hr_upscaler": {
+            "type": "string",
+            "description": "Hi-res upscaler."
+          },
+          "hr_force": {
+            "type": "boolean",
+            "description": "Force hi-res pass at scale 1."
+          },
+          "hr_resize_mode": {
+            "type": "integer",
+            "description": "0 = scale, 1 = resize to hr_resize_x/hr_resize_y."
+          },
+          "hr_resize_x": {
+            "type": "integer",
+            "description": "Hi-res target width."
+          },
+          "hr_resize_y": {
+            "type": "integer",
+            "description": "Hi-res target height."
+          },
+          "hr_refiner_start": {
+            "type": "number",
+            "description": "Refiner start fraction in hi-res pass."
+          },
+          "hr_second_pass_steps": {
+            "type": "integer",
+            "description": "Hi-res pass steps."
+          },
+          "hr_denoising_strength": {
+            "type": "number",
+            "description": "Hi-res denoising strength."
+          },
+          "refiner_steps": {
+            "type": "integer",
+            "description": "Refiner steps."
+          },
+          "refiner_start": {
+            "type": "number",
+            "description": "Refiner start fraction."
+          },
+          "refiner_prompt": {
+            "type": "string",
+            "description": "Refiner prompt."
+          },
+          "refiner_negative": {
+            "type": "string",
+            "description": "Refiner negative prompt."
+          },
+          "ip_adapter": {
+            "type": "array",
+            "description": "IP-Adapter conditioning: [{adapter, images:[base64], scale, crop, start, end}] (SD.Next, supporting models).",
+            "items": {
+              "type": "object"
+            }
+          },
+          "detailer_enabled": {
+            "type": "boolean",
+            "description": "Enable the detailer pass."
+          },
+          "detailer_prompt": {
+            "type": "string",
+            "description": "Detailer prompt."
+          },
+          "detailer_negative": {
+            "type": "string",
+            "description": "Detailer negative prompt."
+          },
+          "detailer_steps": {
+            "type": "integer",
+            "description": "Detailer steps."
+          },
+          "detailer_strength": {
+            "type": "number",
+            "description": "Detailer strength."
+          },
+          "detailer_include_detections": {
+            "type": "boolean",
+            "description": "Include detection boxes in debug output (SD.Next)."
+          },
+          "detailer_sort": {
+            "type": "boolean",
+            "description": "Sort detections before processing (SD.Next)."
+          },
+          "detailer_augment": {
+            "type": "boolean",
+            "description": "Augment detailer prompts with detected class tags (SD.Next)."
+          },
+          "detailer_model": {
+            "type": "string",
+            "description": "Detailer model."
+          },
+          "detailer_models": {
+            "type": "array",
+            "description": "Detailer model names to load.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "detailer_classes": {
+            "type": "string",
+            "description": "Detailer classes."
+          },
+          "detailer_conf": {
+            "type": "number",
+            "description": "Detection confidence."
+          },
+          "detailer_max": {
+            "type": "integer",
+            "description": "Max detections."
+          },
+          "detailer_iou": {
+            "type": "number",
+            "description": "IoU threshold."
+          },
+          "detailer_padding": {
+            "type": "integer",
+            "description": "Padding."
+          },
+          "detailer_blur": {
+            "type": "integer",
+            "description": "Blur."
+          },
+          "detailer_merge": {
+            "type": "boolean",
+            "description": "Merge mode."
+          },
+          "detailer_min_size": {
+            "type": "integer",
+            "description": "Min bbox size."
+          },
+          "detailer_max_size": {
+            "type": "integer",
+            "description": "Max bbox size."
+          },
+          "detailer_sigma_adjust": {
+            "type": "number",
+            "description": "Sigma adjustment."
+          },
+          "detailer_sigma_adjust_max": {
+            "type": "number",
+            "description": "Max sigma adjustment."
+          },
+          "schedulers_rescale_betas": {
+            "type": "boolean",
+            "description": "Rescale betas."
+          },
+          "schedulers_use_thresholding": {
+            "type": "boolean",
+            "description": "Use thresholding."
+          },
+          "schedulers_sigma": {
+            "type": "number",
+            "description": "Scheduler sigma."
+          },
+          "schedulers_beta_schedule": {
+            "type": "string",
+            "description": "Beta schedule."
+          },
+          "scheduler_eta": {
+            "type": "number",
+            "description": "Scheduler eta."
+          },
+          "schedulers_solver_order": {
+            "type": "integer",
+            "description": "Solver order."
+          },
+          "schedulers_use_loworder": {
+            "type": "boolean",
+            "description": "Use low-order solver."
+          },
+          "schedulers_prediction_type": {
+            "type": "string",
+            "description": "Prediction type."
+          },
+          "schedulers_timestep_spacing": {
+            "type": "string",
+            "description": "Timestep spacing."
+          },
+          "schedulers_beta_start": {
+            "type": "number",
+            "description": "Beta start."
+          },
+          "schedulers_beta_end": {
+            "type": "number",
+            "description": "Beta end."
+          },
+          "schedulers_timesteps_range": {
+            "type": "string",
+            "description": "Timesteps range."
+          },
+          "schedulers_shift": {
+            "type": "number",
+            "description": "Scheduler shift (fallback for flow_shift)."
+          },
+          "schedulers_sigma_adjust": {
+            "type": "boolean",
+            "description": "Sigma adjustment."
+          },
+          "schedulers_sigma_adjust_min": {
+            "type": "number",
+            "description": "Min sigma adjustment."
+          },
+          "schedulers_sigma_adjust_max": {
+            "type": "number",
+            "description": "Max sigma adjustment."
+          }
+        },
+        "required": [
+          "sd_model_checkpoint",
+          "prompt",
+          "init_images",
+          "width",
+          "height"
+        ]
+      },
+      "mock_response": {
+        "images": [
+          "iVBORw0KGgo..."
+        ],
+        "parameters": {},
+        "info": "{}"
+      }
+    },
+    {
+      "name": "control_generate",
+      "description": "ControlNet-guided generation (SD.Next models with ControlNet support) via POST /v1/control. Returns {images:[base64], processed:[preprocessed control maps], info}.",
+      "method": "POST",
+      "path": "/v1/control",
+      "timeout_ms": 600000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "sd_model_checkpoint": {
+            "type": "string",
+            "description": "ControlNet-capable SD.Next model name."
+          },
+          "prompt": {
+            "type": "string",
+            "description": "Text prompt."
+          },
+          "negative_prompt": {
+            "type": "string",
+            "description": "Negative prompt."
+          },
+          "control": {
+            "type": "array",
+            "description": "Control units (at least one enabled unit with an image): {unit_type, process (preprocessor, see list_preprocessors), model (see list_control_models), image (base64), override (base64), strength 0-2, start 0-1, end 0-1, mode (see list_control_modes), guess, factor, attention, fidelity, query_weight, adain_weight, process_params}.",
+            "items": {
+              "type": "object"
+            }
+          },
+          "unit_type": {
+            "type": "string",
+            "enum": [
+              "controlnet",
+              "t2i adapter",
+              "xs",
+              "lite",
+              "reference"
+            ],
+            "description": "Default unit type for units without one. Default controlnet."
+          },
+          "inputs": {
+            "type": "array",
+            "description": "Base64 control input images, preprocessed per active unit.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sampler_name": {
+            "type": "string",
+            "description": "Sampler."
+          },
+          "steps": {
+            "type": "integer",
+            "description": "Steps, capped by model maximum."
+          },
+          "seed": {
+            "type": "integer",
+            "description": "Seed (-1 = random)."
+          },
+          "cfg_scale": {
+            "type": "number",
+            "description": "CFG scale."
+          },
+          "batch_size": {
+            "type": "integer",
+            "description": "Images per batch."
+          },
+          "clip_skip": {
+            "type": "integer",
+            "description": "CLIP layers to skip."
+          },
+          "input_type": {
+            "type": "integer",
+            "description": "0 = control only (default), 1 = init image is the first control image, 2 = separate init image."
+          },
+          "init_control": {
+            "type": "array",
+            "description": "Base64 init image(s) for input_type 1/2.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "inits": {
+            "type": "array",
+            "description": "Base64 init image(s) (low-level alias).",
+            "items": {
+              "type": "string"
+            }
+          },
+          "mask": {
+            "type": "string",
+            "description": "Base64 mask for inpaint-style edits."
+          },
+          "denoising_strength": {
+            "type": "number",
+            "description": "Denoising strength when editing an init image."
+          },
+          "width_before": {
+            "type": "integer",
+            "description": "Control image width."
+          },
+          "height_before": {
+            "type": "integer",
+            "description": "Control image height."
+          },
+          "width_after": {
+            "type": "integer",
+            "description": "Output width."
+          },
+          "height_after": {
+            "type": "integer",
+            "description": "Output height."
+          },
+          "width_mask": {
+            "type": "integer",
+            "description": "Mask width."
+          },
+          "height_mask": {
+            "type": "integer",
+            "description": "Mask height."
+          },
+          "scale_by_before": {
+            "type": "number",
+            "description": "Scale factor for the control stage."
+          },
+          "scale_by_after": {
+            "type": "number",
+            "description": "Scale factor for the output stage."
+          },
+          "scale_by_mask": {
+            "type": "number",
+            "description": "Scale factor for the mask stage."
+          },
+          "enable_hr": {
+            "type": "boolean",
+            "description": "Enable the high-res fix pass (SD.Next)."
+          },
+          "hr_scale": {
+            "type": "number",
+            "description": "Hi-res upscale factor 1-8."
+          },
+          "hr_upscaler": {
+            "type": "string",
+            "description": "Hi-res upscaler."
+          },
+          "hr_force": {
+            "type": "boolean",
+            "description": "Force hi-res pass at scale 1."
+          },
+          "hr_resize_mode": {
+            "type": "integer",
+            "description": "0 = scale, 1 = resize to hr_resize_x/hr_resize_y."
+          },
+          "hr_resize_x": {
+            "type": "integer",
+            "description": "Hi-res target width."
+          },
+          "hr_resize_y": {
+            "type": "integer",
+            "description": "Hi-res target height."
+          },
+          "hr_refiner_start": {
+            "type": "number",
+            "description": "Refiner start fraction in hi-res pass."
+          },
+          "hr_second_pass_steps": {
+            "type": "integer",
+            "description": "Hi-res pass steps."
+          },
+          "hr_denoising_strength": {
+            "type": "number",
+            "description": "Hi-res denoising strength."
+          },
+          "refiner_steps": {
+            "type": "integer",
+            "description": "Refiner steps."
+          },
+          "refiner_start": {
+            "type": "number",
+            "description": "Refiner start fraction."
+          },
+          "refiner_prompt": {
+            "type": "string",
+            "description": "Refiner prompt."
+          },
+          "refiner_negative": {
+            "type": "string",
+            "description": "Refiner negative prompt."
+          },
+          "ip_adapter": {
+            "type": "array",
+            "description": "IP-Adapter conditioning: [{adapter, images:[base64], scale, crop, start, end}] (SD.Next, supporting models).",
+            "items": {
+              "type": "object"
+            }
+          },
+          "detailer_enabled": {
+            "type": "boolean",
+            "description": "Enable the detailer pass."
+          },
+          "detailer_prompt": {
+            "type": "string",
+            "description": "Detailer prompt."
+          },
+          "detailer_negative": {
+            "type": "string",
+            "description": "Detailer negative prompt."
+          },
+          "detailer_steps": {
+            "type": "integer",
+            "description": "Detailer steps."
+          },
+          "detailer_strength": {
+            "type": "number",
+            "description": "Detailer strength."
+          },
+          "detailer_include_detections": {
+            "type": "boolean",
+            "description": "Include detection boxes in debug output (SD.Next)."
+          },
+          "detailer_sort": {
+            "type": "boolean",
+            "description": "Sort detections before processing (SD.Next)."
+          },
+          "detailer_augment": {
+            "type": "boolean",
+            "description": "Augment detailer prompts with detected class tags (SD.Next)."
+          },
+          "detailer_model": {
+            "type": "string",
+            "description": "Detailer model."
+          },
+          "detailer_models": {
+            "type": "array",
+            "description": "Detailer model names to load.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "detailer_classes": {
+            "type": "string",
+            "description": "Detailer classes."
+          },
+          "detailer_conf": {
+            "type": "number",
+            "description": "Detection confidence."
+          },
+          "detailer_max": {
+            "type": "integer",
+            "description": "Max detections."
+          },
+          "detailer_iou": {
+            "type": "number",
+            "description": "IoU threshold."
+          },
+          "detailer_padding": {
+            "type": "integer",
+            "description": "Padding."
+          },
+          "detailer_blur": {
+            "type": "integer",
+            "description": "Blur."
+          },
+          "detailer_merge": {
+            "type": "boolean",
+            "description": "Merge mode."
+          },
+          "detailer_min_size": {
+            "type": "integer",
+            "description": "Min bbox size."
+          },
+          "detailer_max_size": {
+            "type": "integer",
+            "description": "Max bbox size."
+          },
+          "detailer_sigma_adjust": {
+            "type": "number",
+            "description": "Sigma adjustment."
+          },
+          "detailer_sigma_adjust_max": {
+            "type": "number",
+            "description": "Max sigma adjustment."
+          },
+          "schedulers_rescale_betas": {
+            "type": "boolean",
+            "description": "Rescale betas."
+          },
+          "schedulers_use_thresholding": {
+            "type": "boolean",
+            "description": "Use thresholding."
+          },
+          "schedulers_sigma": {
+            "type": "number",
+            "description": "Scheduler sigma."
+          },
+          "schedulers_beta_schedule": {
+            "type": "string",
+            "description": "Beta schedule."
+          },
+          "scheduler_eta": {
+            "type": "number",
+            "description": "Scheduler eta."
+          },
+          "schedulers_solver_order": {
+            "type": "integer",
+            "description": "Solver order."
+          },
+          "schedulers_use_loworder": {
+            "type": "boolean",
+            "description": "Use low-order solver."
+          },
+          "schedulers_prediction_type": {
+            "type": "string",
+            "description": "Prediction type."
+          },
+          "schedulers_timestep_spacing": {
+            "type": "string",
+            "description": "Timestep spacing."
+          },
+          "schedulers_beta_start": {
+            "type": "number",
+            "description": "Beta start."
+          },
+          "schedulers_beta_end": {
+            "type": "number",
+            "description": "Beta end."
+          },
+          "schedulers_timesteps_range": {
+            "type": "string",
+            "description": "Timesteps range."
+          },
+          "schedulers_shift": {
+            "type": "number",
+            "description": "Scheduler shift (fallback for flow_shift)."
+          },
+          "schedulers_sigma_adjust": {
+            "type": "boolean",
+            "description": "Sigma adjustment."
+          },
+          "schedulers_sigma_adjust_min": {
+            "type": "number",
+            "description": "Min sigma adjustment."
+          },
+          "schedulers_sigma_adjust_max": {
+            "type": "number",
+            "description": "Max sigma adjustment."
+          }
+        },
+        "required": [
+          "sd_model_checkpoint",
+          "prompt",
+          "control"
+        ]
+      },
+      "mock_response": {
+        "images": [
+          "iVBORw0KGgo..."
+        ],
+        "processed": [
+          "iVBORw0KGgo..."
+        ],
+        "info": "{}"
+      }
+    },
+    {
+      "name": "preprocess_image",
+      "description": "Run one control preprocessor (Canny, OpenPose, Depth Anything, MLSD...) on an image via POST /v1/preprocess and return the control map (SD.Next only).",
+      "method": "POST",
+      "path": "/v1/preprocess",
+      "timeout_ms": 120000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Preprocessor name (see list_preprocessors)."
+          },
+          "image": {
+            "type": "string",
+            "description": "Base64 input image."
+          },
+          "params": {
+            "type": "object",
+            "description": "Preprocessor parameter overrides, e.g. {low_threshold:50, high_threshold:150}."
+          }
+        },
+        "required": [
+          "model",
+          "image"
+        ]
+      }
+    },
+    {
+      "name": "upscale_image",
+      "description": "Upscale one image with an SD.Next upscaler via POST /v1/upscale-img (vLLM-Omni has no upscaling). Returns the upscaled image as base64.",
+      "method": "POST",
+      "path": "/v1/upscale-img",
+      "timeout_ms": 300000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "image": {
+            "type": "string",
+            "description": "Base64 PNG/JPEG/WebP/GIF image."
+          },
+          "upscaler_1": {
+            "type": "string",
+            "description": "Upscaler name (see list_upscalers). Default 'Nearest'."
+          },
+          "resize_mode": {
+            "type": "integer",
+            "description": "0 = scale by upscaling_resize (default), 1 = fixed 512x512."
+          },
+          "upscaling_resize": {
+            "type": "number",
+            "description": "Scale factor 1-8 when resize_mode=0. Default 2."
+          }
+        },
+        "required": [
+          "image"
+        ]
+      }
+    },
+    {
+      "name": "caption_image",
+      "description": "Generate a descriptive prompt (OpenCLIP/BLIP) from an image via POST /v1/caption.",
+      "method": "POST",
+      "path": "/v1/caption",
+      "timeout_ms": 120000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "image": {
+            "type": "string",
+            "description": "Base64 image."
+          },
+          "model": {
+            "type": "string",
+            "description": "Caption model (see list_caption_models)."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "best",
+              "fast",
+              "classic",
+              "caption",
+              "negative"
+            ],
+            "description": "Caption mode."
+          },
+          "analyze": {
+            "type": "boolean",
+            "description": "Also return medium, artist, movement, trending and flavor."
+          }
+        },
+        "required": [
+          "image",
+          "model"
+        ]
+      }
+    },
+    {
+      "name": "tag_image",
+      "description": "Generate booru-style tags (WaifuDiffusion/DeepBooru) for an image via POST /v1/tagger.",
+      "method": "POST",
+      "path": "/v1/tagger",
+      "timeout_ms": 120000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "image": {
+            "type": "string",
+            "description": "Base64 image."
+          },
+          "model": {
+            "type": "string",
+            "description": "Tagger model (see list_tagger_models)."
+          },
+          "threshold": {
+            "type": "number",
+            "description": "Min general confidence. Default 0.50."
+          },
+          "character_threshold": {
+            "type": "number",
+            "description": "Min character confidence. Default 0.85."
+          },
+          "max_tags": {
+            "type": "integer",
+            "description": "Max tags. Default 74."
+          },
+          "include_rating": {
+            "type": "boolean",
+            "description": "Include rating tags."
+          },
+          "sort_alpha": {
+            "type": "boolean",
+            "description": "Sort alphabetically instead of by confidence."
+          },
+          "use_spaces": {
+            "type": "boolean",
+            "description": "Spaces instead of underscores."
+          },
+          "escape_brackets": {
+            "type": "boolean",
+            "description": "Escape brackets. Default true."
+          },
+          "exclude_tags": {
+            "type": "string",
+            "description": "Comma-separated tags to exclude."
+          },
+          "show_scores": {
+            "type": "boolean",
+            "description": "Include per-tag scores."
+          }
+        },
+        "required": [
+          "image",
+          "model"
+        ]
+      }
+    },
+    {
+      "name": "list_upscalers",
+      "description": "List SD.Next upscalers available to your account via GET /v1/upscalers.",
+      "method": "GET",
+      "path": "/v1/upscalers",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "list_caption_models",
+      "description": "List caption models via GET /v1/caption/models.",
+      "method": "GET",
+      "path": "/v1/caption/models",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "list_tagger_models",
+      "description": "List tagger models via GET /v1/tagger/models.",
+      "method": "GET",
+      "path": "/v1/tagger/models",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "get_image_options",
+      "description": "Get the image checkpoint identifier via GET /v1/img-options (only sd_model_checkpoint is returned).",
+      "method": "GET",
+      "path": "/v1/img-options",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "mock_response": {
+        "sd_model_checkpoint": "MODEL_NAME"
+      }
+    },
+    {
+      "name": "list_image_samplers",
+      "description": "List image samplers via GET /v1/img-samplers (vLLM-Omni-only models return a single static Euler entry).",
+      "method": "GET",
+      "path": "/v1/img-samplers",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "list_ip_adapters",
+      "description": "List SD.Next IP-Adapter models for a checkpoint via GET /v1/ip-adapters. Empty array if unsupported.",
+      "method": "GET",
+      "path": "/v1/ip-adapters",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Checkpoint to resolve against; defaults to the currently loaded checkpoint."
+          }
+        },
+        "required": []
+      },
+      "mock_response": []
+    },
+    {
+      "name": "list_control_models",
+      "description": "List SD.Next control models for a unit type via GET /v1/control-models. Empty array if the model does not support control.",
+      "method": "GET",
+      "path": "/v1/control-models",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Checkpoint to resolve against; defaults to the currently loaded checkpoint."
+          },
+          "unit_type": {
+            "type": "string",
+            "enum": [
+              "controlnet",
+              "t2i adapter",
+              "xs",
+              "lite",
+              "reference"
+            ],
+            "description": "Control unit type."
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "list_preprocessors",
+      "description": "List SD.Next control preprocessors (name, group, configurable params) via GET /v1/preprocessors.",
+      "method": "GET",
+      "path": "/v1/preprocessors",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Checkpoint to resolve against; defaults to the currently loaded checkpoint."
+          }
+        },
+        "required": []
+      },
+      "mock_response": [
+        {
+          "name": "Canny",
+          "group": "Edge",
+          "params": {}
+        }
+      ]
+    },
+    {
+      "name": "list_control_modes",
+      "description": "List control modes (Union/ProMax predefines) per control model via GET /v1/control-modes.",
+      "method": "GET",
+      "path": "/v1/control-modes",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Checkpoint to resolve against; defaults to the currently loaded checkpoint."
+          }
+        },
+        "required": []
+      }
+    }
+  ]
+}
