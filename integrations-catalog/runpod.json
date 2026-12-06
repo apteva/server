@@ -20,8 +20,9 @@
     ]
   },
   "health_check": {
-    "tool": "list_pods",
-    "input": {},
+    "method": "GET",
+    "base_url": "https://api.runpod.io/v2",
+    "path": "/serverless",
     "expect_status": [200]
   },
   "tools": [
