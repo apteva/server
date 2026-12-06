@@ -48,6 +48,11 @@ var binaryMIMEPrefixes = []string{
 	"font/",
 }
 
+const runPodChatOriginTemplate = "https://{endpointId}.api.runpod.ai"
+const runPodChatOperation = "chat_completion"
+
+var runPodEndpointLabel = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+
 var integrationProxyEnvNameRE = regexp.MustCompile(`[^A-Z0-9]+`)
 
 var integrationToolRateLimits = struct {
@@ -2152,6 +2157,29 @@ func executeIntegrationToolOnce(app *AppTemplate, tool *AppToolDef, credentials 
 	if tool.BaseURL != "" {
 		baseURL = tool.BaseURL
 	}
+	runPodChat := app.Slug == "runpod" && tool.Name == runPodChatOperation
+	if runPodChat {
+		endpointID, ok := input["endpointId"].(string)
+		if !ok || !runPodEndpointLabel.MatchString(endpointID) {
+			return nil, fmt.Errorf("RunPod endpointId must be a DNS label")
+		}
+		if baseURL != runPodChatOriginTemplate || tool.Path != "/v1/chat/completions" {
+			return nil, fmt.Errorf("update the RunPod catalog to the supported chat_completion operation")
+		}
+		if value, present := input["stream"]; present {
+			if stream, ok := value.(bool); !ok || stream {
+				return nil, fmt.Errorf("RunPod chat_completion requires a non-streaming request")
+			}
+		}
+		baseURL = strings.Replace(runPodChatOriginTemplate, "{endpointId}", endpointID, 1)
+		chatInput := make(map[string]any, len(input))
+		for key, value := range input {
+			if key != "endpointId" {
+				chatInput[key] = value
+			}
+		}
+		input = chatInput
+	}
 	resolvedBase := resolveTemplate(baseURL, credentials)
 	resolvedPath := resolveTemplate(tool.Path, credentials)
 	url := buildURL(resolvedBase, resolvedPath, input)
@@ -2586,11 +2614,11 @@ func executeIntegrationToolOnce(app *AppTemplate, tool *AppToolDef, credentials 
 	}
 
 	timeout := integrationTimeoutFromContext(requestCtx, tool, 30*time.Second)
-	client, err := integrationHTTPClient(app, credentials, timeout, integrationURLHostIsTemplated(baseURL))
+	client, err := integrationHTTPClient(app, credentials, timeout, runPodChat || integrationURLHostIsTemplated(baseURL))
 	if err != nil {
 		return nil, err
 	}
-	if tool.MCPTool != "" {
+	if runPodChat || tool.MCPTool != "" {
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
 	if err := waitForIntegrationToolRateLimit(req.Context(), app, tool, credentials); err != nil {

@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -1103,7 +1104,15 @@ func (s *Server) handleRuntimeCatalog(w http.ResponseWriter, r *http.Request, pa
 			}
 			out := make([]sdk.RuntimeCatalogIntegrationTool, 0, len(app.Tools))
 			for _, tool := range app.Tools {
-				out = append(out, sdk.RuntimeCatalogIntegrationTool{Name: tool.Name, Description: tool.Description, InputSchema: tool.InputSchema, MockResponse: tool.MockResponse})
+				schema := tool.InputSchema
+				if app.Slug == "runpod" && tool.Name == runPodChatOperation && tool.BaseURL == runPodChatOriginTemplate && tool.Path == "/v1/chat/completions" {
+					schema = maps.Clone(schema)
+					if schema == nil {
+						schema = map[string]any{}
+					}
+					schema["x-apteva-runpod-direct"] = true
+				}
+				out = append(out, sdk.RuntimeCatalogIntegrationTool{Name: tool.Name, Description: tool.Description, InputSchema: schema, MockResponse: tool.MockResponse})
 			}
 			writeJSON(w, out)
 			return
