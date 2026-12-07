@@ -1,0 +1,913 @@
+{
+  "slug": "featherless-ai",
+  "name": "Featherless AI",
+  "description": "Serverless inference for thousands of open-weight Hugging Face models behind an OpenAI-compatible API: chat and text completions with vLLM samplers (top_k, min_p, repetition_penalty), embeddings, text-to-speech, a typed classifier endpoint, tokenization, model catalogue with live availability and pricing, plus plan, credit, usage and concurrency endpoints. Flat-rate concurrency plans or Pay-As-You-Go credits; prompts are not logged.",
+  "logo": "https://www.google.com/s2/favicons?domain=featherless.ai&sz=128",
+  "categories": [
+    "ai",
+    "llm",
+    "chat",
+    "embeddings",
+    "tts",
+    "open-models",
+    "featherless"
+  ],
+  "base_url": "https://api.featherless.ai",
+  "auth": {
+    "types": [
+      "bearer"
+    ],
+    "headers": {
+      "Authorization": "Bearer {{token}}"
+    },
+    "credential_fields": [
+      {
+        "name": "token",
+        "label": "API Key",
+        "description": "Your Featherless API key - create one at https://featherless.ai/account/api-keys"
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "chat_completion",
+      "description": "Create a chat completion (non-streaming) via POST /v1/chat/completions. Returns {id, choices:[{message:{role, content, tool_calls?}, finish_reason}], usage:{prompt_tokens, completion_tokens, total_tokens, cached_tokens, cost}}. usage.cost (USD) appears only on Pay-As-You-Go plans. Supports vLLM samplers (top_k, min_p, repetition_penalty, min_tokens, stop_token_ids) and chat_template_kwargs for toggling reasoning. Each request consumes the model's concurrency cost; exceeding your plan's concurrent units returns 429.",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "timeout_ms": 600000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Model id from list_models, e.g. 'Qwen/Qwen3-32B' (Hugging Face owner/name)."
+          },
+          "messages": {
+            "type": "array",
+            "description": "Conversation messages: [{role: 'system'|'user'|'assistant'|'tool', content}]. For vision models, content may be an array of {type:'text'} and {type:'image_url', image_url:{url}} parts.",
+            "items": {
+              "type": "object"
+            }
+          },
+          "presence_penalty": {
+            "type": "number",
+            "description": "Penalizes tokens already present in the output. >0 encourages new tokens, <0 encourages repetition."
+          },
+          "frequency_penalty": {
+            "type": "number",
+            "description": "Penalizes tokens by how often they appear in the output. >0 encourages new tokens, <0 encourages repetition."
+          },
+          "repetition_penalty": {
+            "type": "number",
+            "description": "Multiplicative penalty on tokens seen in the prompt and output. >1 discourages repetition, <1 encourages it."
+          },
+          "temperature": {
+            "type": "number",
+            "description": "Sampling randomness. 0 is greedy; higher is more random."
+          },
+          "top_p": {
+            "type": "number",
+            "description": "Nucleus sampling cutoff in (0, 1]. 1 considers all tokens."
+          },
+          "top_k": {
+            "type": "integer",
+            "description": "Number of top tokens to consider. -1 considers all tokens."
+          },
+          "min_p": {
+            "type": "number",
+            "description": "Minimum token probability relative to the most likely token, in [0, 1]. 0 disables."
+          },
+          "seed": {
+            "type": "integer",
+            "description": "Random seed. Not reliable on Featherless because requests may be served by different servers."
+          },
+          "stop": {
+            "type": "array",
+            "description": "Strings that stop generation. They are excluded from the output.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "stop_token_ids": {
+            "type": "array",
+            "description": "Token ids that stop generation. They may appear in the output unless they are special tokens.",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "include_stop_str_in_output": {
+            "type": "boolean",
+            "description": "Include the matched stop string in the output text. Default false."
+          },
+          "max_tokens": {
+            "type": "integer",
+            "description": "Max tokens to generate. Above the model's max_completion_tokens (see list_models) returns 400; if prompt + max_tokens exceeds context length it is lowered to fit."
+          },
+          "max_completion_tokens": {
+            "type": "integer",
+            "description": "Same as max_tokens (newer OpenAI name); takes precedence when both are set. Values above the model limit are lowered instead of erroring."
+          },
+          "min_tokens": {
+            "type": "integer",
+            "description": "Minimum tokens to generate before EOS or stop_token_ids can end generation."
+          },
+          "chat_template_kwargs": {
+            "type": "object",
+            "description": "Model-specific chat template variables. Toggle reasoning with enable_thinking / thinking / do_reasoning (synonyms; false wins on conflict), thinking_budget (int), preserve_thinking (Kimi, Qwen3.5/3.6), clear_thinking (GLM), or custom template vars such as date_string."
+          },
+          "tools": {
+            "type": "array",
+            "description": "OpenAI-style function tools: [{type:'function', function:{name, description, parameters}}]. Natively supported on Qwen3 and Kimi-K2 families; the model returns choices[].message.tool_calls.",
+            "items": {
+              "type": "object"
+            }
+          },
+          "response_format": {
+            "type": "object",
+            "description": "Output format constraint, e.g. {type:'json_object'} for valid JSON output (the docs use this for JSON-mode function-calling workarounds)."
+          }
+        },
+        "required": [
+          "model",
+          "messages"
+        ]
+      },
+      "mock_response": {
+        "id": "chatcmpl-1",
+        "object": "chat.completion",
+        "created": 1764800000,
+        "model": "Qwen/Qwen3-32B",
+        "choices": [
+          {
+            "index": 0,
+            "message": {
+              "role": "assistant",
+              "content": "Hello! How can I help?"
+            },
+            "finish_reason": "stop"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 5,
+          "completion_tokens": 15,
+          "total_tokens": 20,
+          "cached_tokens": 0,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "cost": 2.3e-05
+        }
+      }
+    },
+    {
+      "name": "text_completion",
+      "description": "Raw text completion (non-streaming) via POST /v1/completions: no chat template is applied, so you control the prompt format. Featherless has ended official support for this endpoint but it remains available. Returns {choices:[{text, finish_reason}], usage}.",
+      "method": "POST",
+      "path": "/v1/completions",
+      "timeout_ms": 600000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Model id from list_models."
+          },
+          "prompt": {
+            "description": "Prompt string, or an array of strings. Each array item runs as a parallel request that consumes the model's concurrency cost, so the array must fit your plan's concurrent units.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "presence_penalty": {
+            "type": "number",
+            "description": "Penalizes tokens already present in the output. >0 encourages new tokens, <0 encourages repetition."
+          },
+          "frequency_penalty": {
+            "type": "number",
+            "description": "Penalizes tokens by how often they appear in the output. >0 encourages new tokens, <0 encourages repetition."
+          },
+          "repetition_penalty": {
+            "type": "number",
+            "description": "Multiplicative penalty on tokens seen in the prompt and output. >1 discourages repetition, <1 encourages it."
+          },
+          "temperature": {
+            "type": "number",
+            "description": "Sampling randomness. 0 is greedy; higher is more random."
+          },
+          "top_p": {
+            "type": "number",
+            "description": "Nucleus sampling cutoff in (0, 1]. 1 considers all tokens."
+          },
+          "top_k": {
+            "type": "integer",
+            "description": "Number of top tokens to consider. -1 considers all tokens."
+          },
+          "min_p": {
+            "type": "number",
+            "description": "Minimum token probability relative to the most likely token, in [0, 1]. 0 disables."
+          },
+          "seed": {
+            "type": "integer",
+            "description": "Random seed. Not reliable on Featherless because requests may be served by different servers."
+          },
+          "stop": {
+            "type": "array",
+            "description": "Strings that stop generation. They are excluded from the output.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "stop_token_ids": {
+            "type": "array",
+            "description": "Token ids that stop generation. They may appear in the output unless they are special tokens.",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "include_stop_str_in_output": {
+            "type": "boolean",
+            "description": "Include the matched stop string in the output text. Default false."
+          },
+          "max_tokens": {
+            "type": "integer",
+            "description": "Max tokens to generate."
+          },
+          "min_tokens": {
+            "type": "integer",
+            "description": "Minimum tokens to generate before EOS or stop_token_ids can end generation."
+          }
+        },
+        "required": [
+          "model",
+          "prompt"
+        ]
+      },
+      "mock_response": {
+        "id": "cmpl-6YgK3ASw92kT14L5f8zJQ7yY",
+        "object": "text_completion",
+        "created": 1630569482,
+        "model": "GalrionSoftworks/Margnum-12B-v1",
+        "choices": [
+          {
+            "text": " in a land far, far away, there lived a wise old owl.",
+            "index": 0,
+            "logprobs": null,
+            "finish_reason": "stop"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 5,
+          "completion_tokens": 15,
+          "total_tokens": 20,
+          "cached_tokens": 0,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "cost": 2.3e-05
+        }
+      }
+    },
+    {
+      "name": "list_models",
+      "description": "List catalogue models via GET /v1/models. With no parameters it returns the 50 most trending active models (or your pinned models, for an authenticated key with pins). Pass all=true for every active model; filters, search, sort and paging always search the whole catalogue. Each entry has id, model_class, context_length, max_completion_tokens, is_gated, and available_on_current_plan (authenticated only). Multi-value filters take comma-separated values.",
+      "method": "GET",
+      "path": "/v1/models",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "q": {
+            "type": "string",
+            "description": "Search by model name or id."
+          },
+          "all": {
+            "type": "boolean",
+            "description": "true returns every active model instead of the 50 most trending."
+          },
+          "available_on_current_plan": {
+            "type": "boolean",
+            "description": "true limits results to models available on your plan."
+          },
+          "tags": {
+            "type": "string",
+            "description": "Legacy filter: require all listed tags (comma-separated)."
+          },
+          "status": {
+            "type": "string",
+            "description": "One or more of active, pending_deploy, not_deployed (comma-separated). Defaults to active only."
+          },
+          "license": {
+            "type": "string",
+            "description": "Filter by license. Comma-separated for multiple values."
+          },
+          "family": {
+            "type": "string",
+            "description": "Filter by model family, comma-separated, e.g. 'llama3,qwen2'."
+          },
+          "model_class": {
+            "type": "string",
+            "description": "Filter by model class. Comma-separated for multiple values."
+          },
+          "languages": {
+            "type": "string",
+            "description": "Filter by language codes, comma-separated, e.g. 'en,ja'."
+          },
+          "tasks": {
+            "type": "string",
+            "description": "Filter by tasks. Comma-separated for multiple values."
+          },
+          "architectures": {
+            "type": "string",
+            "description": "Filter by architectures. Comma-separated for multiple values."
+          },
+          "training": {
+            "type": "string",
+            "description": "Filter by training. Comma-separated for multiple values."
+          },
+          "capabilities": {
+            "type": "string",
+            "description": "Filter by capabilities, comma-separated, e.g. 'chat,tool-use'."
+          },
+          "modalities": {
+            "type": "string",
+            "description": "Filter by modality, e.g. 'vision', 'embedding', 'classifier'."
+          },
+          "domains": {
+            "type": "string",
+            "description": "Filter by domains. Comma-separated for multiple values."
+          },
+          "creative": {
+            "type": "string",
+            "description": "Filter by creative. Comma-separated for multiple values."
+          },
+          "content_flags": {
+            "type": "string",
+            "description": "Filter by content flags. Comma-separated for multiple values."
+          },
+          "parameter_bucket": {
+            "type": "string",
+            "description": "Filter by parameter bucket. Comma-separated for multiple values."
+          },
+          "popularity_level": {
+            "type": "string",
+            "description": "Filter by popularity level. Comma-separated for multiple values."
+          },
+          "gated": {
+            "type": "boolean",
+            "description": "Filter by Hugging Face gating."
+          },
+          "conversational": {
+            "type": "boolean",
+            "description": "Filter to conversational (chat) models or not."
+          },
+          "context_length_min": {
+            "type": "integer",
+            "description": "Minimum context length in tokens."
+          },
+          "context_length_max": {
+            "type": "integer",
+            "description": "Maximum context length in tokens."
+          },
+          "sort": {
+            "type": "string",
+            "description": "Sort key; the docs' example uses '-popularity' (descending popularity)."
+          },
+          "page": {
+            "type": "integer",
+            "description": "Page number."
+          },
+          "per_page": {
+            "type": "integer",
+            "description": "Results per page (max 1000)."
+          }
+        },
+        "required": []
+      },
+      "mock_response": {
+        "data": [
+          {
+            "id": "vicgalle/Roleplay-Llama-3-8B",
+            "name": "vicgalle/Roleplay-Llama-3-8B",
+            "model_class": "llama3-8b-8k",
+            "context_length": 8192,
+            "max_completion_tokens": 4096
+          }
+        ]
+      }
+    },
+    {
+      "name": "get_model",
+      "description": "Get one model via GET /v1/models/{model_id}. Returns the list entry plus live availability (tier warm/loading/cold, is_hot_live), deployment status, per-token USD pricing, concurrency_cost (plan slots per in-flight request), features (tool_use, image_input), and Hugging Face metadata (license, parameter_size, is_moe, modalities, tasks). Unknown ids return 404 model_not_found.",
+      "method": "GET",
+      "path": "/v1/models/{model_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model_id": {
+            "type": "string",
+            "description": "Model id in owner/name form, e.g. 'meta-llama/Meta-Llama-3-8B-Instruct'. Sent URL-encoded (owner%2Fname), which Featherless accepts."
+          }
+        },
+        "required": [
+          "model_id"
+        ]
+      },
+      "mock_response": {
+        "id": "meta-llama/Meta-Llama-3-8B-Instruct",
+        "object": "model",
+        "owned_by": "Feather",
+        "model_class": "llama3-8b",
+        "context_length": 8192,
+        "max_completion_tokens": 4096,
+        "concurrency_cost": 1,
+        "is_gated": false,
+        "available_on_current_plan": true,
+        "pricing": {
+          "prompt": "0.0000001",
+          "completion": "0.0000001",
+          "image": "0",
+          "request": "0"
+        },
+        "features": {
+          "tool_use": true
+        },
+        "status": "active",
+        "availability": {
+          "tier": "warm",
+          "is_hot_live": true
+        }
+      }
+    },
+    {
+      "name": "get_plan",
+      "description": "Get the plan the API key is on via GET /v1/plan: {id, name, max_context_length (null = model limit applies), max_model_size (billions of params, null = unlimited), concurrency (concurrent units), api_access, credits}. Your effective context limit is min(model context_length, max_context_length).",
+      "method": "GET",
+      "path": "/v1/plan",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "mock_response": {
+        "id": "feather_request_pricing",
+        "name": "Pay-As-You-Go",
+        "max_context_length": null,
+        "max_model_size": null,
+        "concurrency": 100,
+        "api_access": true,
+        "credits": "50.00"
+      }
+    },
+    {
+      "name": "get_credit_balance",
+      "description": "Get the Pay-As-You-Go credit balance via GET /credits/balance. Requires an organization Admin key (manage_billing), otherwise 403 organization_permission_denied. Amounts are strings: *_nano_usd are exact integers in billionths of a dollar, *_usd are decimal strings. available = balance - reserved (in-flight holds) and decides whether new requests are accepted. Settled in 5-minute windows.",
+      "method": "GET",
+      "path": "/credits/balance",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "mock_response": {
+        "balance_nano_usd": "42500000000",
+        "balance_usd": "42.500000000",
+        "reserved_nano_usd": "12000000",
+        "reserved_usd": "0.012000000",
+        "available_nano_usd": "42488000000",
+        "available_usd": "42.488000000",
+        "currency": "usd"
+      }
+    },
+    {
+      "name": "get_usage_summary",
+      "description": "Usage totals for a date range via GET /usage/activity/summary: totals, a per-UTC-day breakdown, and a per-model breakdown (request_count, input/output/total tokens, total_cost_nano_usd as a string, null for flat-rate requests). Requires an organization Admin key. For speech models token counts are character counts.",
+      "method": "GET",
+      "path": "/usage/activity/summary",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "start": {
+            "type": "integer",
+            "description": "Range start, Unix seconds (inclusive)."
+          },
+          "end": {
+            "type": "integer",
+            "description": "Range end, Unix seconds (exclusive); must be after start."
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ]
+      },
+      "mock_response": {
+        "start_date": "2026-09-01T00:00:00.000Z",
+        "end_date": "2026-10-01T00:00:00.000Z",
+        "totals": {
+          "request_count": 2,
+          "input_tokens": 500,
+          "output_tokens": 125,
+          "total_tokens": 625,
+          "total_cost_nano_usd": "24500000"
+        },
+        "daily": [],
+        "models": []
+      }
+    },
+    {
+      "name": "list_usage_requests",
+      "description": "Individual requests in a date range, newest first, via GET /usage/activity/requests: model, token counts (cached_input_tokens is a subset of input_tokens), unit prices and costs in nano USD, billing_mode, cost_status. Paginate with next_cursor. Requires an organization Admin key.",
+      "method": "GET",
+      "path": "/usage/activity/requests",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "start": {
+            "type": "integer",
+            "description": "Range start, Unix seconds (inclusive)."
+          },
+          "end": {
+            "type": "integer",
+            "description": "Range end, Unix seconds (exclusive)."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Requests per page, 1-200. Default 50."
+          },
+          "cursor": {
+            "type": "string",
+            "description": "next_cursor from the previous page."
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ]
+      },
+      "mock_response": {
+        "start_date": "2026-09-01T00:00:00.000Z",
+        "end_date": "2026-10-01T00:00:00.000Z",
+        "requests": [
+          {
+            "request_id": "ca6a6bb0-114c-400b-82a7-6f348ed04389",
+            "created_at": "2026-09-08T18:13:39.412Z",
+            "model": "Qwen/Qwen3-30B-A3B-Instruct-2507",
+            "input_tokens": 10,
+            "cached_input_tokens": 0,
+            "output_tokens": 5,
+            "total_tokens": 15,
+            "billing_mode": "request_pricing",
+            "total_cost_nano_usd": "3500",
+            "cost_status": "final",
+            "modality": "text"
+          }
+        ],
+        "next_cursor": null
+      }
+    },
+    {
+      "name": "get_concurrency",
+      "description": "Snapshot of in-flight requests via GET /account/concurrency: {limit (plan concurrent units, null = unlimited), used_cost, request_count, requests:[{id, cost, model, started_at, duration_ms}]}. A new request is rejected with 429 if it would push used_cost above limit. (The SSE variant /account/concurrency/stream is not exposed.)",
+      "method": "GET",
+      "path": "/account/concurrency",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "mock_response": {
+        "limit": 8,
+        "used_cost": 4,
+        "request_count": 1,
+        "requests": [
+          {
+            "id": "5c4e82ea-2023-46ac-b6a5-025cf2f312fe",
+            "cost": 4,
+            "model": "moonshotai/Kimi-K2.6",
+            "started_at": 1776783127496,
+            "duration_ms": 4084
+          }
+        ]
+      }
+    },
+    {
+      "name": "classify",
+      "description": "Score a batch of typed questions against one shared context via POST /v1/classifier (always non-streaming). Send exactly one of messages or state, plus questions keyed by your own ids. Question types: choice (criteria = object of 2-50 named options; returns choice + per-option probabilities), score (criteria = ordered array of 2-50 levels; returns score, probabilities, legend), noul (yes/no scalar 0.01-0.99). Question objects are strict (unknown keys rejected); validation errors return 422. Only classifier models work, e.g. featherless-ai/Qwen3.6-35B-A3B-classifier (list with list_models modalities=classifier).",
+      "method": "POST",
+      "path": "/v1/classifier",
+      "timeout_ms": 300000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Classifier model id, e.g. 'featherless-ai/Qwen3.6-35B-A3B-classifier'."
+          },
+          "messages": {
+            "type": "array",
+            "description": "Shared context as chat messages. Provide this or state, not both.",
+            "items": {
+              "type": "object"
+            }
+          },
+          "state": {
+            "description": "Shared context as a state value instead of messages. Provide this or messages, not both."
+          },
+          "questions": {
+            "type": "object",
+            "description": "Map of question id -> {type:'choice'|'score'|'noul', instructions, criteria}. Each id becomes a key in the response answers."
+          },
+          "options": {
+            "type": "object",
+            "description": "Optional output options: score_format, raw_logits, choice_mode, score_mode."
+          }
+        },
+        "required": [
+          "model",
+          "questions"
+        ]
+      },
+      "mock_response": {
+        "model": "featherless-ai/Qwen3.6-35B-A3B-classifier",
+        "answers": {
+          "sentiment": {
+            "type": "choice",
+            "choice": "positive",
+            "confidence": 0.94,
+            "probabilities": {
+              "positive": 0.94,
+              "negative": 0.06
+            }
+          },
+          "mentions_dog": {
+            "type": "noul",
+            "noul": 0.97
+          }
+        },
+        "usage": {
+          "input_tokens": 407,
+          "output_tokens": 3,
+          "cost": 4e-06
+        }
+      }
+    },
+    {
+      "name": "tokenize",
+      "description": "Apply a model's tokenizer to text via POST /v1/tokenize. Returns {tokens:[ids]}; the count may differ slightly from completion usage because strings can tokenize in more than one way.",
+      "method": "POST",
+      "path": "/v1/tokenize",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Model id whose tokenizer to use."
+          },
+          "text": {
+            "type": "string",
+            "description": "Text to tokenize."
+          }
+        },
+        "required": [
+          "model",
+          "text"
+        ]
+      },
+      "mock_response": {
+        "tokens": [
+          9241,
+          574,
+          279,
+          220,
+          2366,
+          15,
+          1917,
+          4101,
+          6476,
+          30
+        ]
+      }
+    },
+    {
+      "name": "create_embedding",
+      "description": "Create embeddings via POST /v1/embeddings for embedding models (find them with list_models modalities=embedding, e.g. Qwen/Qwen3-Embedding-8B). Returns {data:[{index, embedding}], usage}; one embedding per input in order.",
+      "method": "POST",
+      "path": "/v1/embeddings",
+      "timeout_ms": 120000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Embedding model id, e.g. 'Qwen/Qwen3-Embedding-8B'."
+          },
+          "input": {
+            "description": "A string or an array of strings to embed.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "encoding_format": {
+            "type": "string",
+            "description": "Optional, usually 'float'."
+          },
+          "dimensions": {
+            "type": "integer",
+            "description": "Output dimensions; only for models that support it."
+          }
+        },
+        "required": [
+          "model",
+          "input"
+        ]
+      },
+      "mock_response": {
+        "object": "list",
+        "model": "Qwen/Qwen3-Embedding-8B",
+        "data": [
+          {
+            "object": "embedding",
+            "index": 0,
+            "embedding": [
+              0.0123,
+              -0.0456,
+              0.0789
+            ]
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 8,
+          "total_tokens": 8,
+          "cost": 6e-06
+        }
+      }
+    },
+    {
+      "name": "create_speech",
+      "description": "Text-to-speech via POST /v1/audio/speech (e.g. hexgrad/Kokoro-82M, Chatterbox, F5-TTS, Orpheus). By default (delivery 'bulk') returns raw audio bytes; set delivery='json' to get {object:'audio.speech', format, usage, audio:<base64>}. Streaming (delivery 'stream') is not supported here. response_format is a request, not a guarantee: Featherless only rewraps PCM as WAV and never transcodes. Unknown fields are accepted and silently discarded. Billed on input characters.",
+      "method": "POST",
+      "path": "/v1/audio/speech",
+      "timeout_ms": 300000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Speech model id, e.g. 'hexgrad/Kokoro-82M'."
+          },
+          "input": {
+            "type": "string",
+            "description": "Text to synthesize (model-specific length limit; expression/speaker syntax goes inline)."
+          },
+          "voice": {
+            "description": "Preset voice name string (see list_voices), 'default', {id:'custom_voice_id'}, or a clone object {clone:{audio:{data:<bare base64>, format:'wav'}, reference_text}}. Omit for the model's default voice."
+          },
+          "response_format": {
+            "type": "string",
+            "enum": [
+              "mp3",
+              "opus",
+              "aac",
+              "flac",
+              "wav",
+              "pcm"
+            ],
+            "description": "Requested audio format. Default mp3."
+          },
+          "speed": {
+            "type": "number",
+            "description": "0.25-4, default 1. Not every model honours it."
+          },
+          "instructions": {
+            "type": "string",
+            "description": "Speaking-style guidance; only for models whose guide says it is exposed."
+          },
+          "delivery": {
+            "type": "string",
+            "enum": [
+              "bulk",
+              "json"
+            ],
+            "description": "bulk (default) returns audio bytes; json returns one base64 envelope."
+          },
+          "encoding": {
+            "type": "string",
+            "enum": [
+              "binary",
+              "base64"
+            ],
+            "description": "For bulk delivery: binary (default) or base64."
+          }
+        },
+        "required": [
+          "model",
+          "input"
+        ]
+      },
+      "mock_response": {
+        "object": "audio.speech",
+        "format": "wav",
+        "usage": {
+          "input_characters": 18,
+          "output": [
+            {
+              "unit": "byte",
+              "quantity": 42144
+            },
+            {
+              "unit": "second",
+              "quantity": 2.63
+            }
+          ]
+        },
+        "audio": "UklGRg=="
+      }
+    },
+    {
+      "name": "list_voices",
+      "description": "List voices and audio capabilities for a speech model via GET /v1/audio/voices: {model, voices:[names], default_voice, formats, cloning:{supported, required, accepted_formats, reference_text}}. When cloning.required is true, create_speech needs a clone voice.",
+      "method": "GET",
+      "path": "/v1/audio/voices",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Speech model id, e.g. 'hexgrad/Kokoro-82M'."
+          }
+        },
+        "required": [
+          "model"
+        ]
+      },
+      "mock_response": {
+        "model": "hexgrad/Kokoro-82M",
+        "voices": [
+          "af_bella",
+          "af_heart"
+        ],
+        "default_voice": "af_bella",
+        "formats": [
+          "mp3",
+          "wav"
+        ],
+        "cloning": {
+          "supported": false,
+          "required": false,
+          "accepted_formats": [],
+          "reference_text": false
+        }
+      }
+    },
+    {
+      "name": "preview_chat_format",
+      "description": "Preview how a chat request is rendered by the model's chat template via POST /debug/chat-format, without generating. Returns {formatted_prompt, token_count, template_info}. Useful to check chat_template_kwargs effects (e.g. enable_thinking).",
+      "method": "POST",
+      "path": "/debug/chat-format",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Model id."
+          },
+          "messages": {
+            "type": "array",
+            "description": "Chat messages to render.",
+            "items": {
+              "type": "object"
+            }
+          },
+          "chat_template_kwargs": {
+            "type": "object",
+            "description": "Template variables, as in chat_completion."
+          }
+        },
+        "required": [
+          "model",
+          "messages"
+        ]
+      },
+      "mock_response": {
+        "formatted_prompt": "<|im_start|>user\nAnswer briefly: what is a Bloom filter?<|im_end|>\n<|im_start|>assistant\n",
+        "token_count": 18,
+        "template_info": {}
+      }
+    }
+  ]
+}

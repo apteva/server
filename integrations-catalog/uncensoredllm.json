@@ -1,0 +1,3254 @@
+{
+  "slug": "uncensoredllm",
+  "name": "UncensoredLLM",
+  "description": "Uncensored LLM API: 300+ abliterated and uncensored open-weight models (plus mainstream models) on one prepaid key, in the OpenAI and Anthropic wire formats. Chat, Responses, Messages, legacy completions, embeddings, rerank, moderation, web search, image/video/speech generation, transcription, batches, cost lookups and key management. Pay per token; refusals and invalid JSON are refunded.",
+  "logo": "https://www.google.com/s2/favicons?domain=uncensoredllm.ai&sz=128",
+  "categories": [
+    "ai",
+    "llm",
+    "chat",
+    "uncensored",
+    "embeddings",
+    "image-generation",
+    "tts",
+    "transcription"
+  ],
+  "base_url": "https://api.uncensoredllm.ai",
+  "auth": {
+    "types": [
+      "bearer"
+    ],
+    "headers": {
+      "Authorization": "Bearer {{token}}"
+    },
+    "credential_fields": [
+      {
+        "name": "token",
+        "label": "API Key",
+        "description": "Your UncensoredLLM API key (sk-ullm-live-...). Create one at https://app.uncensoredllm.ai/console/keys. Key-management, session and usage-export tools need an admin key instead, which cannot call models."
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "chat_completion",
+      "description": "Create a non-streaming chat completion (POST /v1/chat/completions, OpenAI format) on any of 300+ uncensored/abliterated models or the mainstream models in the catalog. Returns OpenAI's chat.completion object; usage.cost is the charge in USD, and response headers carry x-request-id and x-charge (use get_request with the request id for the settled cost). Gateway extras: `models` fallbacks, `auto` router, `routing`, `transforms: ['middle-out']`, presets, and server tools (web_search, web_fetch, code_interpreter, remote MCP) run inside the request. Answers flagged as refusals, or invalid JSON when response_format/require=json is set, are refunded. Any other OpenAI field passes through unchanged. Streaming is not supported by this tool.",
+      "method": "POST",
+      "path": "/v1/chat/completions",
+      "timeout_ms": 600000,
+      "header_params": {
+        "session_id_header": "x-session-id",
+        "customer_id": "x-customer-id",
+        "require": "x-require",
+        "redact": "x-redact",
+        "response_cache": "x-response-cache",
+        "response_cache_ttl": "x-response-cache-ttl",
+        "response_cache_clear": "x-response-cache-clear",
+        "crowd_cache": "x-crowd-cache",
+        "app_slug": "x-app-slug"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Model id from get_catalog (chat/embedding/moderation/rerank/transcription models) or get_media_catalog (media), one of your organization's aliases, '@preset/<name>', or 'auto' (also 'auto/uncensored', 'auto/abliterated', 'auto/security', 'auto/roleplay') to let the auto router pick. Example: glm-5.3-uncensored. Append ':online' (e.g. 'gpt-6.1-sol:online') to run with web search declared."
+          },
+          "messages": {
+            "type": "array",
+            "description": "Conversation in OpenAI's message format: [{role: system|user|assistant|tool, content}]. content may be a string or a list of text/image_url parts on vision models.",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "max_tokens": {
+            "type": "integer",
+            "description": "Caps the output and sizes the balance hold (4,096 assumed when neither max_tokens nor max_completion_tokens is set)."
+          },
+          "max_completion_tokens": {
+            "type": "integer",
+            "description": "OpenAI's newer name for the output cap."
+          },
+          "temperature": {
+            "type": "number",
+            "description": "Sampling temperature (OpenAI field, passed through to the model)."
+          },
+          "top_p": {
+            "type": "number",
+            "description": "Nucleus sampling (passed through)."
+          },
+          "presence_penalty": {
+            "type": "number",
+            "description": "Presence penalty (passed through)."
+          },
+          "frequency_penalty": {
+            "type": "number",
+            "description": "Frequency penalty (passed through)."
+          },
+          "stop": {
+            "description": "Stop sequence(s) (passed through).",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "seed": {
+            "type": "integer",
+            "description": "Seed for repeatable sampling where the model supports it (passed through)."
+          },
+          "n": {
+            "type": "integer",
+            "description": "Number of choices (passed through; not every model supports more than 1)."
+          },
+          "logprobs": {
+            "type": "boolean",
+            "description": "Return log probabilities where supported (passed through)."
+          },
+          "top_logprobs": {
+            "type": "integer",
+            "description": "Top log probabilities per token where supported (passed through)."
+          },
+          "logit_bias": {
+            "type": "object",
+            "description": "Token-id to bias map (passed through).",
+            "additionalProperties": true
+          },
+          "response_format": {
+            "type": "object",
+            "description": "{type: 'json_object'} or {type: 'json_schema', json_schema: {...}}. The answer is billed only if it matches (non-streamed).",
+            "additionalProperties": true
+          },
+          "tools": {
+            "type": "array",
+            "description": "OpenAI function tools, and/or gateway server tools run inside this one request: {type:'web_search'}, {type:'web_fetch'}, {type:'code_interpreter'} (bash/javascript/python sandbox), or remote MCP {type:'mcp', server_label, server_url, headers, allowed_tools, require_approval:'never'} (also 'uplink:web_search' etc.). Tool fees per call are in get_catalog server_tools.",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "tool_choice": {
+            "description": "OpenAI tool_choice: 'none', 'auto', 'required', or {type:'function', function:{name}}.",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object",
+                "additionalProperties": true
+              }
+            ]
+          },
+          "parallel_tool_calls": {
+            "type": "boolean",
+            "description": "Allow parallel function calls (passed through)."
+          },
+          "web_search_options": {
+            "type": "object",
+            "description": "OpenAI chat web_search_options; declares the gateway's web_search server tool.",
+            "additionalProperties": true
+          },
+          "reasoning_effort": {
+            "type": "string",
+            "description": "OpenAI reasoning effort for reasoning models (passed through), e.g. low, medium, high."
+          },
+          "reasoning": {
+            "type": "object",
+            "description": "Reasoning option for thinking models, e.g. {effort: 'high'}. Thinking tokens are billed as output.",
+            "additionalProperties": true
+          },
+          "user": {
+            "type": "string",
+            "description": "End-user id; used as the customer id when no customer_id header is sent."
+          },
+          "metadata": {
+            "type": "object",
+            "description": "OpenAI metadata (passed through).",
+            "additionalProperties": true
+          },
+          "models": {
+            "type": "array",
+            "description": "Fallback list: up to 5 model ids/aliases tried in order after `model` if every route of the one before failed before any byte was sent. The answering model is billed at its own price.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5
+          },
+          "preset": {
+            "type": "string",
+            "description": "'@preset/<name>': one of your organization's presets merged under this request."
+          },
+          "auto": {
+            "type": "object",
+            "description": "With model 'auto': {tier_max: fast|balanced|frontier} caps the tier the auto router may pick.",
+            "properties": {
+              "tier_max": {
+                "type": "string",
+                "enum": [
+                  "fast",
+                  "balanced",
+                  "frontier"
+                ]
+              }
+            }
+          },
+          "routing": {
+            "description": "Route order for this request: 'price' (default), 'latency', 'throughput' (also 'cheapest', 'fastest'), or {sort: price|latency|throughput}. The price you pay is the same.",
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "price",
+                  "latency",
+                  "throughput",
+                  "cheapest",
+                  "fastest"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "sort": {
+                    "type": "string",
+                    "enum": [
+                      "price",
+                      "latency",
+                      "throughput"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          "provider": {
+            "type": "object",
+            "description": "OpenRouter-style {sort: price|latency|throughput}, read as `routing`. Other members are ignored.",
+            "additionalProperties": true
+          },
+          "transforms": {
+            "type": "array",
+            "description": "['middle-out'] drops whole messages from the middle when the prompt is too long for the context window; [] turns the key's context_overflow default off.",
+            "items": {
+              "type": "string",
+              "enum": [
+                "middle-out"
+              ]
+            }
+          },
+          "max_tool_rounds": {
+            "type": "integer",
+            "description": "Server tools (web_search, web_fetch, code_execution, remote MCP declared in `tools`): the most tool rounds the gateway runs inside this request, 1-8 (default 8). Each round is billed as its own request.",
+            "minimum": 1,
+            "maximum": 8
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Groups the request into a session; with code_execution it also keeps the sandbox's files between requests."
+          },
+          "session_id_header": {
+            "type": "string",
+            "description": "x-session-id header: groups requests into a session (1-128 visible ASCII chars) for sessions, caps and the loop guard. With model 'auto' it also pins the chosen model for 30 minutes."
+          },
+          "customer_id": {
+            "type": "string",
+            "description": "x-customer-id header: the end user this request is for (1-128 visible ASCII chars); counted against the key's user budget."
+          },
+          "require": {
+            "type": "string",
+            "description": "x-require header: 'json' bills only an answer that parses as JSON (a miss on a non-streamed request is retried once, free).",
+            "enum": [
+              "json"
+            ]
+          },
+          "redact": {
+            "type": "string",
+            "description": "x-redact header: override the key's redaction for this request. 'secrets' swaps keys/tokens for placeholders before forwarding, 'secrets_pii' also emails/phones/cards/SSNs/IBANs; originals are restored in the answer.",
+            "enum": [
+              "off",
+              "secrets",
+              "secrets_pii"
+            ]
+          },
+          "response_cache": {
+            "type": "string",
+            "description": "x-response-cache header: 'on' answers an exact repeat from the response cache for a tenth of the charge; 'off' skips the key's cache default.",
+            "enum": [
+              "on",
+              "off",
+              "true",
+              "false"
+            ]
+          },
+          "response_cache_ttl": {
+            "type": "string",
+            "description": "x-response-cache-ttl header: seconds to keep this answer, 60-86400 (300 default)."
+          },
+          "response_cache_clear": {
+            "type": "string",
+            "description": "x-response-cache-clear header: 'true' drops the kept answer and asks the model again.",
+            "enum": [
+              "true"
+            ]
+          },
+          "crowd_cache": {
+            "type": "string",
+            "description": "x-crowd-cache header: 'off' leaves this request out of shared prompt caching.",
+            "enum": [
+              "off"
+            ]
+          },
+          "app_slug": {
+            "type": "string",
+            "description": "x-app-slug header: slug of an approved app the request is made through (recorded only)."
+          }
+        },
+        "required": [
+          "model",
+          "messages"
+        ]
+      },
+      "mock_response": {
+        "id": "chatcmpl-123",
+        "object": "chat.completion",
+        "created": 1764835200,
+        "model": "glm-5.3-uncensored",
+        "choices": [
+          {
+            "index": 0,
+            "message": {
+              "role": "assistant",
+              "content": "Hello! How can I help?"
+            },
+            "finish_reason": "stop"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 9,
+          "completion_tokens": 7,
+          "total_tokens": 16,
+          "cost": 1.2e-05
+        }
+      }
+    },
+    {
+      "name": "text_completion",
+      "description": "Legacy OpenAI text completion (POST /v1/completions), non-streaming. Returns OpenAI's text_completion object with choices[].text and usage. Fields beyond the listed ones pass through to the model.",
+      "method": "POST",
+      "path": "/v1/completions",
+      "timeout_ms": 600000,
+      "header_params": {
+        "session_id_header": "x-session-id",
+        "customer_id": "x-customer-id",
+        "require": "x-require",
+        "redact": "x-redact",
+        "response_cache": "x-response-cache",
+        "response_cache_ttl": "x-response-cache-ttl",
+        "response_cache_clear": "x-response-cache-clear",
+        "crowd_cache": "x-crowd-cache",
+        "app_slug": "x-app-slug"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Model id from get_catalog (chat/embedding/moderation/rerank/transcription models) or get_media_catalog (media), one of your organization's aliases, '@preset/<name>', or 'auto' (also 'auto/uncensored', 'auto/abliterated', 'auto/security', 'auto/roleplay') to let the auto router pick. Example: glm-5.3-uncensored."
+          },
+          "prompt": {
+            "description": "Prompt text, or a list of prompts.",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "max_tokens": {
+            "type": "integer",
+            "description": "Output cap (passed through)."
+          },
+          "temperature": {
+            "type": "number",
+            "description": "Passed through."
+          },
+          "top_p": {
+            "type": "number",
+            "description": "Passed through."
+          },
+          "stop": {
+            "description": "Stop sequence(s).",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "seed": {
+            "type": "integer",
+            "description": "Passed through."
+          },
+          "presence_penalty": {
+            "type": "number",
+            "description": "Passed through."
+          },
+          "frequency_penalty": {
+            "type": "number",
+            "description": "Passed through."
+          },
+          "suffix": {
+            "type": "string",
+            "description": "Passed through where the model supports it."
+          },
+          "echo": {
+            "type": "boolean",
+            "description": "Passed through."
+          },
+          "n": {
+            "type": "integer",
+            "description": "Passed through."
+          },
+          "user": {
+            "type": "string",
+            "description": "End-user id."
+          },
+          "models": {
+            "type": "array",
+            "description": "Fallback list: up to 5 model ids/aliases tried in order after `model` if every route of the one before failed before any byte was sent. The answering model is billed at its own price.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5
+          },
+          "preset": {
+            "type": "string",
+            "description": "'@preset/<name>': one of your organization's presets merged under this request."
+          },
+          "auto": {
+            "type": "object",
+            "description": "With model 'auto': {tier_max: fast|balanced|frontier} caps the tier the auto router may pick.",
+            "properties": {
+              "tier_max": {
+                "type": "string",
+                "enum": [
+                  "fast",
+                  "balanced",
+                  "frontier"
+                ]
+              }
+            }
+          },
+          "routing": {
+            "description": "Route order for this request: 'price' (default), 'latency', 'throughput' (also 'cheapest', 'fastest'), or {sort: price|latency|throughput}. The price you pay is the same.",
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "price",
+                  "latency",
+                  "throughput",
+                  "cheapest",
+                  "fastest"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "sort": {
+                    "type": "string",
+                    "enum": [
+                      "price",
+                      "latency",
+                      "throughput"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          "provider": {
+            "type": "object",
+            "description": "OpenRouter-style {sort: price|latency|throughput}, read as `routing`. Other members are ignored.",
+            "additionalProperties": true
+          },
+          "transforms": {
+            "type": "array",
+            "description": "['middle-out'] drops whole messages from the middle when the prompt is too long for the context window; [] turns the key's context_overflow default off.",
+            "items": {
+              "type": "string",
+              "enum": [
+                "middle-out"
+              ]
+            }
+          },
+          "session_id_header": {
+            "type": "string",
+            "description": "x-session-id header: groups requests into a session (1-128 visible ASCII chars) for sessions, caps and the loop guard. With model 'auto' it also pins the chosen model for 30 minutes."
+          },
+          "customer_id": {
+            "type": "string",
+            "description": "x-customer-id header: the end user this request is for (1-128 visible ASCII chars); counted against the key's user budget."
+          },
+          "require": {
+            "type": "string",
+            "description": "x-require header: 'json' bills only an answer that parses as JSON (a miss on a non-streamed request is retried once, free).",
+            "enum": [
+              "json"
+            ]
+          },
+          "redact": {
+            "type": "string",
+            "description": "x-redact header: override the key's redaction for this request. 'secrets' swaps keys/tokens for placeholders before forwarding, 'secrets_pii' also emails/phones/cards/SSNs/IBANs; originals are restored in the answer.",
+            "enum": [
+              "off",
+              "secrets",
+              "secrets_pii"
+            ]
+          },
+          "response_cache": {
+            "type": "string",
+            "description": "x-response-cache header: 'on' answers an exact repeat from the response cache for a tenth of the charge; 'off' skips the key's cache default.",
+            "enum": [
+              "on",
+              "off",
+              "true",
+              "false"
+            ]
+          },
+          "response_cache_ttl": {
+            "type": "string",
+            "description": "x-response-cache-ttl header: seconds to keep this answer, 60-86400 (300 default)."
+          },
+          "response_cache_clear": {
+            "type": "string",
+            "description": "x-response-cache-clear header: 'true' drops the kept answer and asks the model again.",
+            "enum": [
+              "true"
+            ]
+          },
+          "crowd_cache": {
+            "type": "string",
+            "description": "x-crowd-cache header: 'off' leaves this request out of shared prompt caching.",
+            "enum": [
+              "off"
+            ]
+          },
+          "app_slug": {
+            "type": "string",
+            "description": "x-app-slug header: slug of an approved app the request is made through (recorded only)."
+          }
+        },
+        "required": [
+          "model",
+          "prompt"
+        ]
+      },
+      "mock_response": {
+        "id": "cmpl-123",
+        "object": "text_completion",
+        "model": "glm-5.3-uncensored",
+        "choices": [
+          {
+            "index": 0,
+            "text": " there.",
+            "finish_reason": "stop"
+          }
+        ],
+        "usage": {
+          "prompt_tokens": 2,
+          "completion_tokens": 2,
+          "total_tokens": 4
+        }
+      }
+    },
+    {
+      "name": "create_response",
+      "description": "OpenAI Responses API request (POST /v1/responses), non-streaming, on any catalog model. Returns OpenAI's response object (output items, usage); server-tool calls appear as web_search_call / mcp_call / code_interpreter_call items. Any other OpenAI Responses field passes through.",
+      "method": "POST",
+      "path": "/v1/responses",
+      "timeout_ms": 600000,
+      "header_params": {
+        "session_id_header": "x-session-id",
+        "customer_id": "x-customer-id",
+        "require": "x-require",
+        "redact": "x-redact",
+        "response_cache": "x-response-cache",
+        "response_cache_ttl": "x-response-cache-ttl",
+        "response_cache_clear": "x-response-cache-clear",
+        "crowd_cache": "x-crowd-cache",
+        "app_slug": "x-app-slug"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Model id from get_catalog (chat/embedding/moderation/rerank/transcription models) or get_media_catalog (media), one of your organization's aliases, '@preset/<name>', or 'auto' (also 'auto/uncensored', 'auto/abliterated', 'auto/security', 'auto/roleplay') to let the auto router pick. Example: glm-5.3-uncensored."
+          },
+          "input": {
+            "description": "Text, or a list of OpenAI Responses input items.",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            ]
+          },
+          "instructions": {
+            "type": "string",
+            "description": "System instructions (OpenAI Responses field, passed through)."
+          },
+          "max_output_tokens": {
+            "type": "integer",
+            "description": "Output cap (passed through)."
+          },
+          "temperature": {
+            "type": "number",
+            "description": "Passed through."
+          },
+          "top_p": {
+            "type": "number",
+            "description": "Passed through."
+          },
+          "tools": {
+            "type": "array",
+            "description": "Function tools and/or server tools ({type:'web_search'}, {type:'web_fetch'}, {type:'code_interpreter'}, {type:'mcp',...}).",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "tool_choice": {
+            "description": "Passed through.",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object",
+                "additionalProperties": true
+              }
+            ]
+          },
+          "text": {
+            "type": "object",
+            "description": "Responses text/format options, e.g. {format: {type: 'json_schema', ...}} (passed through).",
+            "additionalProperties": true
+          },
+          "reasoning": {
+            "type": "object",
+            "description": "e.g. {effort: 'high'} (passed through).",
+            "additionalProperties": true
+          },
+          "user": {
+            "type": "string",
+            "description": "End-user id."
+          },
+          "metadata": {
+            "type": "object",
+            "description": "Passed through.",
+            "additionalProperties": true
+          },
+          "models": {
+            "type": "array",
+            "description": "Fallback list: up to 5 model ids/aliases tried in order after `model` if every route of the one before failed before any byte was sent. The answering model is billed at its own price.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5
+          },
+          "preset": {
+            "type": "string",
+            "description": "'@preset/<name>': one of your organization's presets merged under this request."
+          },
+          "auto": {
+            "type": "object",
+            "description": "With model 'auto': {tier_max: fast|balanced|frontier} caps the tier the auto router may pick.",
+            "properties": {
+              "tier_max": {
+                "type": "string",
+                "enum": [
+                  "fast",
+                  "balanced",
+                  "frontier"
+                ]
+              }
+            }
+          },
+          "routing": {
+            "description": "Route order for this request: 'price' (default), 'latency', 'throughput' (also 'cheapest', 'fastest'), or {sort: price|latency|throughput}. The price you pay is the same.",
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "price",
+                  "latency",
+                  "throughput",
+                  "cheapest",
+                  "fastest"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "sort": {
+                    "type": "string",
+                    "enum": [
+                      "price",
+                      "latency",
+                      "throughput"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          "provider": {
+            "type": "object",
+            "description": "OpenRouter-style {sort: price|latency|throughput}, read as `routing`. Other members are ignored.",
+            "additionalProperties": true
+          },
+          "transforms": {
+            "type": "array",
+            "description": "['middle-out'] drops whole messages from the middle when the prompt is too long for the context window; [] turns the key's context_overflow default off.",
+            "items": {
+              "type": "string",
+              "enum": [
+                "middle-out"
+              ]
+            }
+          },
+          "max_tool_rounds": {
+            "type": "integer",
+            "description": "Server tools (web_search, web_fetch, code_execution, remote MCP declared in `tools`): the most tool rounds the gateway runs inside this request, 1-8 (default 8). Each round is billed as its own request.",
+            "minimum": 1,
+            "maximum": 8
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Groups the request into a session; with code_execution it also keeps the sandbox's files between requests."
+          },
+          "session_id_header": {
+            "type": "string",
+            "description": "x-session-id header: groups requests into a session (1-128 visible ASCII chars) for sessions, caps and the loop guard. With model 'auto' it also pins the chosen model for 30 minutes."
+          },
+          "customer_id": {
+            "type": "string",
+            "description": "x-customer-id header: the end user this request is for (1-128 visible ASCII chars); counted against the key's user budget."
+          },
+          "require": {
+            "type": "string",
+            "description": "x-require header: 'json' bills only an answer that parses as JSON (a miss on a non-streamed request is retried once, free).",
+            "enum": [
+              "json"
+            ]
+          },
+          "redact": {
+            "type": "string",
+            "description": "x-redact header: override the key's redaction for this request. 'secrets' swaps keys/tokens for placeholders before forwarding, 'secrets_pii' also emails/phones/cards/SSNs/IBANs; originals are restored in the answer.",
+            "enum": [
+              "off",
+              "secrets",
+              "secrets_pii"
+            ]
+          },
+          "response_cache": {
+            "type": "string",
+            "description": "x-response-cache header: 'on' answers an exact repeat from the response cache for a tenth of the charge; 'off' skips the key's cache default.",
+            "enum": [
+              "on",
+              "off",
+              "true",
+              "false"
+            ]
+          },
+          "response_cache_ttl": {
+            "type": "string",
+            "description": "x-response-cache-ttl header: seconds to keep this answer, 60-86400 (300 default)."
+          },
+          "response_cache_clear": {
+            "type": "string",
+            "description": "x-response-cache-clear header: 'true' drops the kept answer and asks the model again.",
+            "enum": [
+              "true"
+            ]
+          },
+          "crowd_cache": {
+            "type": "string",
+            "description": "x-crowd-cache header: 'off' leaves this request out of shared prompt caching.",
+            "enum": [
+              "off"
+            ]
+          },
+          "app_slug": {
+            "type": "string",
+            "description": "x-app-slug header: slug of an approved app the request is made through (recorded only)."
+          }
+        },
+        "required": [
+          "model",
+          "input"
+        ]
+      },
+      "mock_response": {
+        "id": "resp_123",
+        "object": "response",
+        "model": "glm-5.3-uncensored",
+        "status": "completed",
+        "output": [
+          {
+            "type": "message",
+            "role": "assistant",
+            "content": [
+              {
+                "type": "output_text",
+                "text": "Hello!"
+              }
+            ]
+          }
+        ],
+        "usage": {
+          "input_tokens": 5,
+          "output_tokens": 2,
+          "total_tokens": 7
+        }
+      }
+    },
+    {
+      "name": "create_message",
+      "description": "Anthropic Messages format request (POST /v1/messages), non-streaming, on any catalog model (every model answers this format). Returns Anthropic's message object (content blocks, stop_reason, usage). Errors come in Anthropic's error shape.",
+      "method": "POST",
+      "path": "/v1/messages",
+      "timeout_ms": 600000,
+      "header_params": {
+        "session_id_header": "x-session-id",
+        "customer_id": "x-customer-id",
+        "require": "x-require",
+        "redact": "x-redact",
+        "response_cache": "x-response-cache",
+        "response_cache_ttl": "x-response-cache-ttl",
+        "response_cache_clear": "x-response-cache-clear",
+        "crowd_cache": "x-crowd-cache",
+        "app_slug": "x-app-slug",
+        "anthropic_version": "anthropic-version"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Model id from get_catalog (chat/embedding/moderation/rerank/transcription models) or get_media_catalog (media), one of your organization's aliases, '@preset/<name>', or 'auto' (also 'auto/uncensored', 'auto/abliterated', 'auto/security', 'auto/roleplay') to let the auto router pick. Example: glm-5.3-uncensored."
+          },
+          "max_tokens": {
+            "type": "integer",
+            "description": "Required by the Anthropic format unless a preset sets it. Caps output and sizes the balance hold."
+          },
+          "messages": {
+            "type": "array",
+            "description": "Anthropic messages: [{role: user|assistant, content: string or content blocks}].",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "system": {
+            "description": "System prompt: a string or a list of text blocks.",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            ]
+          },
+          "temperature": {
+            "type": "number",
+            "description": "Passed through."
+          },
+          "top_p": {
+            "type": "number",
+            "description": "Passed through."
+          },
+          "top_k": {
+            "type": "integer",
+            "description": "Passed through."
+          },
+          "stop_sequences": {
+            "type": "array",
+            "description": "Passed through.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tools": {
+            "type": "array",
+            "description": "Anthropic tools, including server tools web_search_20250305, web_fetch_20250910, code_execution_20250825.",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "tool_choice": {
+            "type": "object",
+            "description": "Passed through.",
+            "additionalProperties": true
+          },
+          "mcp_servers": {
+            "type": "array",
+            "description": "Anthropic remote MCP servers (used with mcp_toolset), run by the gateway.",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "thinking": {
+            "type": "object",
+            "description": "Anthropic extended thinking, e.g. {type: 'enabled', budget_tokens: 2048} (passed through).",
+            "additionalProperties": true
+          },
+          "metadata": {
+            "type": "object",
+            "description": "Passed through.",
+            "additionalProperties": true
+          },
+          "anthropic_version": {
+            "type": "string",
+            "description": "anthropic-version header, e.g. 2023-06-01 (passed through)."
+          },
+          "models": {
+            "type": "array",
+            "description": "Fallback list: up to 5 model ids/aliases tried in order after `model` if every route of the one before failed before any byte was sent. The answering model is billed at its own price.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5
+          },
+          "preset": {
+            "type": "string",
+            "description": "'@preset/<name>': one of your organization's presets merged under this request."
+          },
+          "auto": {
+            "type": "object",
+            "description": "With model 'auto': {tier_max: fast|balanced|frontier} caps the tier the auto router may pick.",
+            "properties": {
+              "tier_max": {
+                "type": "string",
+                "enum": [
+                  "fast",
+                  "balanced",
+                  "frontier"
+                ]
+              }
+            }
+          },
+          "routing": {
+            "description": "Route order for this request: 'price' (default), 'latency', 'throughput' (also 'cheapest', 'fastest'), or {sort: price|latency|throughput}. The price you pay is the same.",
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "price",
+                  "latency",
+                  "throughput",
+                  "cheapest",
+                  "fastest"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "sort": {
+                    "type": "string",
+                    "enum": [
+                      "price",
+                      "latency",
+                      "throughput"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          "provider": {
+            "type": "object",
+            "description": "OpenRouter-style {sort: price|latency|throughput}, read as `routing`. Other members are ignored.",
+            "additionalProperties": true
+          },
+          "transforms": {
+            "type": "array",
+            "description": "['middle-out'] drops whole messages from the middle when the prompt is too long for the context window; [] turns the key's context_overflow default off.",
+            "items": {
+              "type": "string",
+              "enum": [
+                "middle-out"
+              ]
+            }
+          },
+          "max_tool_rounds": {
+            "type": "integer",
+            "description": "Server tools (web_search, web_fetch, code_execution, remote MCP declared in `tools`): the most tool rounds the gateway runs inside this request, 1-8 (default 8). Each round is billed as its own request.",
+            "minimum": 1,
+            "maximum": 8
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Groups the request into a session; with code_execution it also keeps the sandbox's files between requests."
+          },
+          "session_id_header": {
+            "type": "string",
+            "description": "x-session-id header: groups requests into a session (1-128 visible ASCII chars) for sessions, caps and the loop guard. With model 'auto' it also pins the chosen model for 30 minutes."
+          },
+          "customer_id": {
+            "type": "string",
+            "description": "x-customer-id header: the end user this request is for (1-128 visible ASCII chars); counted against the key's user budget."
+          },
+          "require": {
+            "type": "string",
+            "description": "x-require header: 'json' bills only an answer that parses as JSON (a miss on a non-streamed request is retried once, free).",
+            "enum": [
+              "json"
+            ]
+          },
+          "redact": {
+            "type": "string",
+            "description": "x-redact header: override the key's redaction for this request. 'secrets' swaps keys/tokens for placeholders before forwarding, 'secrets_pii' also emails/phones/cards/SSNs/IBANs; originals are restored in the answer.",
+            "enum": [
+              "off",
+              "secrets",
+              "secrets_pii"
+            ]
+          },
+          "response_cache": {
+            "type": "string",
+            "description": "x-response-cache header: 'on' answers an exact repeat from the response cache for a tenth of the charge; 'off' skips the key's cache default.",
+            "enum": [
+              "on",
+              "off",
+              "true",
+              "false"
+            ]
+          },
+          "response_cache_ttl": {
+            "type": "string",
+            "description": "x-response-cache-ttl header: seconds to keep this answer, 60-86400 (300 default)."
+          },
+          "response_cache_clear": {
+            "type": "string",
+            "description": "x-response-cache-clear header: 'true' drops the kept answer and asks the model again.",
+            "enum": [
+              "true"
+            ]
+          },
+          "crowd_cache": {
+            "type": "string",
+            "description": "x-crowd-cache header: 'off' leaves this request out of shared prompt caching.",
+            "enum": [
+              "off"
+            ]
+          },
+          "app_slug": {
+            "type": "string",
+            "description": "x-app-slug header: slug of an approved app the request is made through (recorded only)."
+          }
+        },
+        "required": [
+          "model",
+          "max_tokens",
+          "messages"
+        ]
+      },
+      "mock_response": {
+        "id": "msg_123",
+        "type": "message",
+        "role": "assistant",
+        "model": "glm-5.3-uncensored",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello!"
+          }
+        ],
+        "stop_reason": "end_turn",
+        "usage": {
+          "input_tokens": 8,
+          "output_tokens": 3
+        }
+      }
+    },
+    {
+      "name": "count_message_tokens",
+      "description": "Free input-token estimate for an Anthropic Messages body (POST /v1/messages/count_tokens), counted by the gateway without calling the model (~4 chars/token, ~1,600 per image; errs high). Returns {input_tokens}.",
+      "method": "POST",
+      "path": "/v1/messages/count_tokens",
+      "header_params": {
+        "anthropic_version": "anthropic-version"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Model id from get_catalog (chat/embedding/moderation/rerank/transcription models) or get_media_catalog (media), one of your organization's aliases, '@preset/<name>', or 'auto' (also 'auto/uncensored', 'auto/abliterated', 'auto/security', 'auto/roleplay') to let the auto router pick. Example: glm-5.3-uncensored."
+          },
+          "messages": {
+            "type": "array",
+            "description": "Anthropic messages.",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "system": {
+            "description": "System prompt.",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            ]
+          },
+          "tools": {
+            "type": "array",
+            "description": "Anthropic tools (counted).",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "anthropic_version": {
+            "type": "string",
+            "description": "anthropic-version header, e.g. 2023-06-01."
+          }
+        },
+        "required": [
+          "model",
+          "messages"
+        ]
+      },
+      "mock_response": {
+        "input_tokens": 14
+      }
+    },
+    {
+      "name": "create_embedding",
+      "description": "Create embeddings (POST /v1/embeddings, OpenAI format) with an embedding model from get_catalog (type embedding). Returns OpenAI's list of {embedding, index} plus usage. Other OpenAI fields (dimensions, encoding_format, user) pass through.",
+      "method": "POST",
+      "path": "/v1/embeddings",
+      "header_params": {
+        "response_cache": "x-response-cache",
+        "response_cache_ttl": "x-response-cache-ttl",
+        "response_cache_clear": "x-response-cache-clear",
+        "app_slug": "x-app-slug"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Embedding model id from get_catalog (type embedding)."
+          },
+          "input": {
+            "description": "Text or list of texts (or token arrays).",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array"
+              }
+            ]
+          },
+          "dimensions": {
+            "type": "integer",
+            "description": "Output dimensions where the model supports it (passed through)."
+          },
+          "encoding_format": {
+            "type": "string",
+            "description": "float or base64 (passed through).",
+            "enum": [
+              "float",
+              "base64"
+            ]
+          },
+          "user": {
+            "type": "string",
+            "description": "End-user id."
+          },
+          "response_cache": {
+            "type": "string",
+            "description": "x-response-cache header: 'on' answers an exact repeat from the response cache for a tenth of the charge; 'off' skips the key's cache default.",
+            "enum": [
+              "on",
+              "off",
+              "true",
+              "false"
+            ]
+          },
+          "response_cache_ttl": {
+            "type": "string",
+            "description": "x-response-cache-ttl header: seconds to keep this answer, 60-86400 (300 default)."
+          },
+          "response_cache_clear": {
+            "type": "string",
+            "description": "x-response-cache-clear header: 'true' drops the kept answer and asks the model again.",
+            "enum": [
+              "true"
+            ]
+          },
+          "app_slug": {
+            "type": "string",
+            "description": "x-app-slug header: slug of an approved app the request is made through (recorded only)."
+          }
+        },
+        "required": [
+          "model",
+          "input"
+        ]
+      },
+      "mock_response": {
+        "object": "list",
+        "data": [
+          {
+            "object": "embedding",
+            "index": 0,
+            "embedding": [
+              0.0123,
+              -0.0456,
+              0.0789
+            ]
+          }
+        ],
+        "model": "text-embedding-3-small",
+        "usage": {
+          "prompt_tokens": 5,
+          "total_tokens": 5
+        }
+      }
+    },
+    {
+      "name": "create_moderation",
+      "description": "Classify text with a moderation model (POST /v1/moderations, OpenAI format). Without model it uses text-moderation-latest. Returns results[] with flagged, categories and category_scores. Billed per input token (request size / 4).",
+      "method": "POST",
+      "path": "/v1/moderations",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Moderation model id from get_catalog (type moderation). Optional."
+          },
+          "input": {
+            "description": "Text or list of texts.",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array"
+              }
+            ]
+          }
+        },
+        "required": [
+          "input"
+        ]
+      },
+      "mock_response": {
+        "id": "modr-123",
+        "model": "text-moderation-latest",
+        "results": [
+          {
+            "flagged": false,
+            "categories": {
+              "violence": false
+            },
+            "category_scores": {
+              "violence": 0.0012
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "rerank_documents",
+      "description": "Score documents by relevance to a query (POST /v1/rerank, Cohere/Jina rerank shape), best first. Use a rerank model from get_catalog (type rerank). Returns results [{index, relevance_score, document?}] and usage.",
+      "method": "POST",
+      "path": "/v1/rerank",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Rerank model id from get_catalog (type rerank)."
+          },
+          "query": {
+            "type": "string",
+            "description": "What the documents are ranked against."
+          },
+          "documents": {
+            "type": "array",
+            "description": "Up to 1,000 documents: strings, or objects with a `text` field.",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    }
+                  }
+                }
+              ]
+            },
+            "maxItems": 1000
+          },
+          "top_n": {
+            "type": "integer",
+            "description": "Return only the best n (default: all)."
+          },
+          "return_documents": {
+            "type": "boolean",
+            "description": "Include each document's text in its result."
+          }
+        },
+        "required": [
+          "model",
+          "query",
+          "documents"
+        ]
+      },
+      "mock_response": {
+        "id": "req_abc123",
+        "object": "list",
+        "model": "bge-reranker-v2-m3",
+        "results": [
+          {
+            "index": 1,
+            "relevance_score": 0.92
+          },
+          {
+            "index": 0,
+            "relevance_score": 0.11
+          }
+        ],
+        "usage": {
+          "total_tokens": 40
+        }
+      }
+    },
+    {
+      "name": "list_models",
+      "description": "List the models this key may call (GET /v1/models, OpenAI list shape): every servable model the key's allowlist admits, then the organization's aliases (uplink.alias_of). Use get_catalog for prices, types and endpoints.",
+      "method": "GET",
+      "path": "/v1/models",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "mock_response": {
+        "object": "list",
+        "data": [
+          {
+            "id": "glm-5.3-uncensored",
+            "object": "model",
+            "owned_by": "zhipu",
+            "uplink": {}
+          }
+        ]
+      }
+    },
+    {
+      "name": "get_catalog",
+      "description": "Public catalog (GET /v1/catalog, no key needed, cached 5 min): every servable chat/embedding/moderation/rerank/transcription model with its type, endpoints, your price and the developer's list price per million tokens, plus server_tools fees, file_parsing, auto_router tiers/profiles and x402 info. This is where model ids are enumerated. The response is large.",
+      "method": "GET",
+      "path": "/v1/catalog",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "mock_response": {
+        "object": "list",
+        "generated_at": "2026-12-04T00:00:00Z",
+        "data": [
+          {
+            "id": "glm-5.3-uncensored",
+            "display_name": "GLM-5.3 Uncensored",
+            "developer": "Zhipu",
+            "mode": "uncensored",
+            "wire_formats": [
+              "openai",
+              "anthropic"
+            ],
+            "type": "chat",
+            "endpoints": [
+              "/v1/chat/completions",
+              "/v1/messages",
+              "/v1/responses"
+            ],
+            "pricing": {
+              "input": 0.3347,
+              "output": 1.004
+            },
+            "context_window": 202752
+          }
+        ],
+        "coop_tiers": [],
+        "auto_router": {},
+        "x402": null,
+        "server_tools": []
+      }
+    },
+    {
+      "name": "get_media_catalog",
+      "description": "Public media catalog (GET /v1/catalog/media, no key, cached 5 min): every image, video, speech and 3D model with its `params` (settings for create_generation's input), the routes that take it, and the price per unit.",
+      "method": "GET",
+      "path": "/v1/catalog/media",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "mock_response": {
+        "object": "list",
+        "data": [
+          {
+            "id": "gpt-image-2",
+            "object": "media_model",
+            "display_name": "GPT Image 2",
+            "developer": "OpenAI",
+            "kind": "image",
+            "tags": {},
+            "endpoints": [
+              "/v1/images/generations",
+              "/v1/generations"
+            ],
+            "unit": "image",
+            "params": {},
+            "pricing": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "estimate_cost",
+      "description": "Dry-run price of a request on every model (POST /v1/estimate) without sending or charging. With a key, uses your organization's own prices and price locks. Input tokens are estimated at 4 chars/token + 4 per message unless input_tokens is given.",
+      "method": "POST",
+      "path": "/v1/estimate",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "description": "Prompt text to count."
+          },
+          "system": {
+            "type": "string",
+            "description": "System text to count."
+          },
+          "messages": {
+            "type": "array",
+            "description": "Messages to count ({content: string|array}).",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "input_tokens": {
+            "type": "integer",
+            "description": "Taken as given when present."
+          },
+          "output_tokens": {
+            "type": "integer",
+            "description": "Expected output tokens (default 1000)."
+          },
+          "models": {
+            "type": "array",
+            "description": "Limit the answer to these model ids.",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": []
+      },
+      "mock_response": {
+        "object": "estimate",
+        "prices": "public",
+        "input_tokens": 12,
+        "output_tokens": 1000,
+        "basis": "4 characters a token plus 4 a message",
+        "data": [
+          {
+            "model": "glm-5.3-uncensored",
+            "display_name": "GLM-5.3 Uncensored",
+            "developer": "Zhipu",
+            "input_tokens": 12,
+            "output_tokens": 1000,
+            "cost_usd": "0.001008",
+            "list_cost_usd": null,
+            "saved_usd": null,
+            "saved_pct": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "get_credits",
+      "description": "Available prepaid balance in USD (GET /v1/credits, OpenRouter credits shape): balance minus holds of requests in flight. data.total_usage is always 0, so data.total_credits is what is left.",
+      "method": "GET",
+      "path": "/v1/credits",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "mock_response": {
+        "data": {
+          "total_credits": 12.34,
+          "total_usage": 0
+        }
+      }
+    },
+    {
+      "name": "get_plan",
+      "description": "The organization's plan and the day's included messages (GET /v1/plan): plan id/billing/period_end, messages {limit, used, remaining, resets_at} and `included` models that run as free included turns (API included turns exist only on some brands; elsewhere `included` is empty).",
+      "method": "GET",
+      "path": "/v1/plan",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      },
+      "mock_response": {
+        "object": "plan",
+        "plan": {
+          "id": "free",
+          "billing": null,
+          "period_end": null
+        },
+        "messages": {
+          "limit": 0,
+          "used": 0,
+          "remaining": 0,
+          "resets_at": 1764892800000
+        },
+        "included": []
+      }
+    },
+    {
+      "name": "get_request",
+      "description": "What a finished request cost (GET /v1/requests/{request_id}), for any key in the organization: model, outcome, token usage, charge_usd, list_cost_usd, saved_usd, refund reason and latency. Pass the x-request-id from a response. Lands in the log about a minute after the request finishes.",
+      "method": "GET",
+      "path": "/v1/requests/{request_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "description": "The x-request-id of a finished request."
+          }
+        },
+        "required": [
+          "request_id"
+        ]
+      },
+      "mock_response": {
+        "object": "request",
+        "id": "req_abc123",
+        "created_at": "2026-12-04T08:00:00Z",
+        "key_id": "k7m2p4q8r9s1",
+        "model": "glm-5.3-uncensored",
+        "status": 200,
+        "outcome": "completed",
+        "usage": {
+          "input_tokens": 9,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "output_tokens": 7,
+          "source": "model"
+        },
+        "charge_usd": "0.000012",
+        "list_cost_usd": null,
+        "saved_usd": null,
+        "refund": null,
+        "latency_ms": 840
+      }
+    },
+    {
+      "name": "get_request_receipt",
+      "description": "The signed receipt for a finished request (GET /v1/requests/{request_id}/receipt), including streams: the signed `payload` and the decoded `receipt`. Verify with the Ed25519 key at GET /v1/statements/public-key.",
+      "method": "GET",
+      "path": "/v1/requests/{request_id}/receipt",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "description": "The x-request-id of a finished request."
+          }
+        },
+        "required": [
+          "request_id"
+        ]
+      },
+      "mock_response": {
+        "payload": "eyJ...",
+        "signature": "base64sig",
+        "alg": "Ed25519",
+        "key_id": "2026-12",
+        "public_key_url": "https://api.uncensoredllm.ai/v1/statements/public-key",
+        "receipt": {
+          "request_id": "req_abc123"
+        }
+      }
+    },
+    {
+      "name": "web_search",
+      "description": "One web search without a model (POST /v1/search), same results and price as the chat web_search server tool (fee per search in get_catalog server_tools). A search the vendor cannot answer is not charged.",
+      "method": "POST",
+      "path": "/v1/search",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Search query, up to 400 characters.",
+            "maxLength": 400
+          },
+          "max_results": {
+            "type": "integer",
+            "description": "1 to 10 results (5 when left out).",
+            "minimum": 1,
+            "maximum": 10
+          },
+          "freshness": {
+            "type": "string",
+            "description": "Only pages published inside this window.",
+            "enum": [
+              "day",
+              "week",
+              "month",
+              "year"
+            ]
+          }
+        },
+        "required": [
+          "query"
+        ]
+      },
+      "mock_response": {
+        "object": "search",
+        "id": "req_abc123",
+        "created": 1764835200,
+        "query": "uncensored llm",
+        "results": [
+          {
+            "title": "Example",
+            "url": "https://example.com",
+            "snippet": "...",
+            "published": null
+          }
+        ],
+        "usage": {
+          "searches": 1
+        },
+        "charge_usd": "0.010000"
+      }
+    },
+    {
+      "name": "generate_image",
+      "description": "Generate images (POST /v1/images/generations, OpenAI image format) with an image model from get_media_catalog. size/quality/n are mapped onto the model's own settings; other model settings go in `input`. Waits up to ~100 s. Returns OpenAI's {created, data:[{url|b64_json}]}. A failed generation is refunded.",
+      "method": "POST",
+      "path": "/v1/images/generations",
+      "timeout_ms": 180000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Image model id from get_media_catalog."
+          },
+          "prompt": {
+            "type": "string",
+            "description": "Image description."
+          },
+          "size": {
+            "type": "string",
+            "description": "'WIDTHxHEIGHT' or 'auto'. Fixed-size models get the nearest supported aspect ratio/resolution."
+          },
+          "quality": {
+            "type": "string",
+            "description": "Mapped onto the model's quality setting when it has one."
+          },
+          "n": {
+            "type": "integer",
+            "description": "Images per request (models that make one image refuse more).",
+            "minimum": 1
+          },
+          "response_format": {
+            "type": "string",
+            "enum": [
+              "url",
+              "b64_json"
+            ]
+          },
+          "background": {
+            "type": "string",
+            "description": "Passed to models that take it."
+          },
+          "output_format": {
+            "type": "string",
+            "description": "Passed to models that take it."
+          },
+          "seed": {
+            "type": "integer"
+          },
+          "negative_prompt": {
+            "type": "string"
+          },
+          "input": {
+            "type": "object",
+            "description": "Extra settings from the model's `params` in get_media_catalog, merged over the mapped ones.",
+            "additionalProperties": true
+          }
+        },
+        "required": [
+          "model",
+          "prompt"
+        ]
+      },
+      "mock_response": {
+        "created": 1764835200,
+        "data": [
+          {
+            "url": "https://api.uncensoredllm.ai/v1/files/2026-12-04/gen_0123456789abcdef01234567/0.png"
+          }
+        ]
+      }
+    },
+    {
+      "name": "edit_image",
+      "description": "Edit images (POST /v1/images/edits, JSON variant) with an edit model, or an image model with an -edit twin (gpt-image-2 -> gpt-image-2-edit); get_media_catalog lists /v1/images/edits among those models' endpoints. Images are given as https URLs. Returns OpenAI's {created, data:[...]}. A failed edit is refunded.",
+      "method": "POST",
+      "path": "/v1/images/edits",
+      "timeout_ms": 180000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Edit model id, or an image model with an -edit twin."
+          },
+          "prompt": {
+            "type": "string",
+            "description": "The edit to make."
+          },
+          "images": {
+            "type": "array",
+            "description": "Images to edit, as [{image_url: 'https://...'}].",
+            "items": {
+              "type": "object",
+              "properties": {
+                "image_url": {
+                  "type": "string",
+                  "description": "https URL of the image."
+                }
+              },
+              "required": [
+                "image_url"
+              ]
+            }
+          },
+          "mask": {
+            "type": "object",
+            "description": "{image_url: 'https://...'}: transparent pixels mark the area to change (models that list mask_url).",
+            "properties": {
+              "image_url": {
+                "type": "string"
+              }
+            }
+          },
+          "response_format": {
+            "type": "string",
+            "enum": [
+              "url",
+              "b64_json"
+            ]
+          }
+        },
+        "required": [
+          "model",
+          "prompt",
+          "images"
+        ]
+      },
+      "mock_response": {
+        "created": 1764835200,
+        "data": [
+          {
+            "url": "https://api.uncensoredllm.ai/v1/files/2026-12-04/gen_0123456789abcdef01234567/0.png"
+          }
+        ]
+      }
+    },
+    {
+      "name": "transcribe_audio",
+      "description": "Speech to text (POST /v1/audio/transcriptions, OpenAI multipart format) with a transcription model from get_catalog (priced per audio minute, billed per second). Returns {text} for json, or text/srt/vtt per response_format.",
+      "method": "POST",
+      "path": "/v1/audio/transcriptions",
+      "multipart_form": {
+        "file_fields": {
+          "file": "file"
+        },
+        "field_names": [
+          "model",
+          "language",
+          "prompt",
+          "response_format"
+        ]
+      },
+      "timeout_ms": 300000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "The audio (mp3, mp4, m4a, wav, webm, ogg, flac or aac, 25 MB max) as base64, data URL, or binary envelope."
+          },
+          "filename": {
+            "type": "string",
+            "description": "File name with extension, e.g. audio.mp3 (helps the format detection)."
+          },
+          "model": {
+            "type": "string",
+            "description": "Transcription model id from get_catalog (type transcription)."
+          },
+          "language": {
+            "type": "string",
+            "description": "ISO 639-1 code of the spoken language; detected when left out."
+          },
+          "prompt": {
+            "type": "string",
+            "description": "Text that guides spelling and style (Whisper models)."
+          },
+          "response_format": {
+            "type": "string",
+            "description": "Default json.",
+            "enum": [
+              "json",
+              "text",
+              "srt",
+              "verbose_json",
+              "vtt"
+            ]
+          }
+        },
+        "required": [
+          "file",
+          "model"
+        ]
+      },
+      "mock_response": {
+        "text": "Hello world."
+      }
+    },
+    {
+      "name": "translate_audio",
+      "description": "Speech in any language to English text (POST /v1/audio/translations, OpenAI multipart format). Only models whose route can translate take it (whisper-large-v3-turbo). Billed per audio second.",
+      "method": "POST",
+      "path": "/v1/audio/translations",
+      "multipart_form": {
+        "file_fields": {
+          "file": "file"
+        },
+        "field_names": [
+          "model",
+          "language",
+          "prompt",
+          "response_format"
+        ]
+      },
+      "timeout_ms": 300000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "The audio (mp3, mp4, m4a, wav, webm, ogg, flac or aac, 25 MB max) as base64, data URL, or binary envelope."
+          },
+          "filename": {
+            "type": "string",
+            "description": "File name with extension, e.g. audio.mp3 (helps the format detection)."
+          },
+          "model": {
+            "type": "string",
+            "description": "Transcription model id from get_catalog (type transcription)."
+          },
+          "language": {
+            "type": "string",
+            "description": "ISO 639-1 code of the spoken language; detected when left out."
+          },
+          "prompt": {
+            "type": "string",
+            "description": "Text that guides spelling and style (Whisper models)."
+          },
+          "response_format": {
+            "type": "string",
+            "description": "Default json.",
+            "enum": [
+              "json",
+              "text",
+              "srt",
+              "verbose_json",
+              "vtt"
+            ]
+          }
+        },
+        "required": [
+          "file",
+          "model"
+        ]
+      },
+      "mock_response": {
+        "text": "Hello world."
+      }
+    },
+    {
+      "name": "create_speech",
+      "description": "Text to speech (POST /v1/audio/speech, OpenAI speech format) with a TTS model from get_media_catalog (one listing /v1/audio/speech). Returns the audio bytes (mp3 unless response_format says otherwise). Priced like create_generation; a failure is refunded.",
+      "method": "POST",
+      "path": "/v1/audio/speech",
+      "timeout_ms": 180000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Text-to-speech model id from get_media_catalog."
+          },
+          "input": {
+            "type": "string",
+            "description": "The text to speak."
+          },
+          "voice": {
+            "type": "string",
+            "description": "One of the model's voices (its `voice` param in the media catalog); default when left out."
+          },
+          "response_format": {
+            "type": "string",
+            "description": "mp3, or another format the model's response_format param lists."
+          },
+          "speed": {
+            "type": "number",
+            "description": "Within the model's speed range, where it has one."
+          }
+        },
+        "required": [
+          "model",
+          "input"
+        ]
+      }
+    },
+    {
+      "name": "create_generation",
+      "description": "Start an async media generation on any media model (POST /v1/generations): image, video, speech or 3D. Answers 202 with a generation object to poll with get_generation. Charged when the model accepts the task; a failed generation is refunded in full.",
+      "method": "POST",
+      "path": "/v1/generations",
+      "timeout_ms": 120000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Media model id (image, video, audio or 3D) from get_media_catalog."
+          },
+          "input": {
+            "type": "object",
+            "description": "The model's settings, as its `params` in get_media_catalog describe them (e.g. prompt, duration, aspect_ratio).",
+            "additionalProperties": true
+          }
+        },
+        "required": [
+          "model",
+          "input"
+        ]
+      },
+      "mock_response": {
+        "id": "gen_0123456789abcdef01234567",
+        "object": "generation",
+        "model": "wan-2.6-video",
+        "kind": "video",
+        "status": "queued",
+        "progress": null,
+        "created": 1764835200,
+        "completed": null,
+        "outputs": [],
+        "error": null,
+        "charge": {
+          "amount_usd": "0.2500",
+          "units": 5,
+          "unit": "second",
+          "refunded": false
+        }
+      }
+    },
+    {
+      "name": "quote_generation",
+      "description": "Price a media generation without running it (POST /v1/generations/quote): same body as create_generation; returns the settings after defaults, units billed and the charge at your rates. Nothing is held, charged or logged; settings are validated.",
+      "method": "POST",
+      "path": "/v1/generations/quote",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Media model id (image, video, audio or 3D) from get_media_catalog."
+          },
+          "input": {
+            "type": "object",
+            "description": "The model's settings, as its `params` in get_media_catalog describe them (e.g. prompt, duration, aspect_ratio).",
+            "additionalProperties": true
+          }
+        },
+        "required": [
+          "model",
+          "input"
+        ]
+      },
+      "mock_response": {
+        "object": "quote",
+        "model": "wan-2.6-video",
+        "kind": "video",
+        "input": {
+          "prompt": "a cat",
+          "duration": 5
+        },
+        "units": 5,
+        "unit": "second",
+        "charge_usd": "0.2500",
+        "list_usd": null,
+        "saved_usd": null,
+        "settles": false,
+        "endpoint": "/v1/generations"
+      }
+    },
+    {
+      "name": "list_generations",
+      "description": "List the organization's media generations, newest first (GET /v1/generations), each in get_generation's shape. Page with `before` (the last row's created seconds, or next_before ms).",
+      "method": "GET",
+      "path": "/v1/generations",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "Rows per page, 1-100 (default 20).",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "before": {
+            "type": "integer",
+            "description": "Only generations created before this Unix time (seconds or milliseconds)."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "image",
+              "video",
+              "audio",
+              "3d"
+            ]
+          },
+          "model": {
+            "type": "string",
+            "description": "Only this media model id."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed"
+            ]
+          }
+        },
+        "required": []
+      },
+      "mock_response": {
+        "object": "list",
+        "data": [
+          {
+            "id": "gen_0123456789abcdef01234567",
+            "object": "generation",
+            "model": "wan-2.6-video",
+            "kind": "video",
+            "status": "queued",
+            "progress": null,
+            "created": 1764835200,
+            "completed": null,
+            "outputs": [],
+            "error": null,
+            "charge": {
+              "amount_usd": "0.2500",
+              "units": 5,
+              "unit": "second",
+              "refunded": false
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "get_generation",
+      "description": "A media generation's status, progress and output files (GET /v1/generations/{generation_id}). Poll at most every 2 seconds; once succeeded, outputs[] has file URLs (kept 30 days, fetchable without a key).",
+      "method": "GET",
+      "path": "/v1/generations/{generation_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "generation_id": {
+            "type": "string",
+            "description": "Generation id, gen_ followed by 24 hex chars."
+          }
+        },
+        "required": [
+          "generation_id"
+        ]
+      },
+      "mock_response": {
+        "id": "gen_0123456789abcdef01234567",
+        "object": "generation",
+        "model": "wan-2.6-video",
+        "kind": "video",
+        "status": "succeeded",
+        "progress": 100,
+        "created": 1764835200,
+        "completed": 1764835260,
+        "outputs": [
+          {
+            "url": "https://api.uncensoredllm.ai/v1/files/2026-12-04/gen_0123456789abcdef01234567/0.mp4",
+            "content_type": "video/mp4",
+            "bytes": 1843200
+          }
+        ],
+        "error": null,
+        "charge": {
+          "amount_usd": "0.2500",
+          "units": 5,
+          "unit": "second",
+          "refunded": false
+        }
+      }
+    },
+    {
+      "name": "upload_batch_file",
+      "description": "Upload a JSONL batch input file (POST /v1/files, multipart, purpose 'batch'; 50 MB / 50,000 lines max). Each line: {custom_id, method:'POST', url, body}, url one of /v1/chat/completions, /v1/completions, /v1/embeddings, /v1/responses, /v1/moderations; custom_id unique. Every line is validated on upload (the first bad one is named); nothing runs until create_batch. Kept 30 days.",
+      "method": "POST",
+      "path": "/v1/files",
+      "multipart_form": {
+        "file_fields": {
+          "file": "file"
+        },
+        "field_names": [
+          "purpose"
+        ]
+      },
+      "timeout_ms": 120000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "The JSONL content as base64, data URL, raw string, or binary envelope."
+          },
+          "filename": {
+            "type": "string",
+            "description": "File name, e.g. batch.jsonl."
+          },
+          "purpose": {
+            "type": "string",
+            "description": "Must be 'batch'.",
+            "enum": [
+              "batch"
+            ]
+          }
+        },
+        "required": [
+          "file",
+          "purpose"
+        ]
+      },
+      "mock_response": {
+        "id": "file-0123456789abcdef01234567",
+        "object": "file",
+        "bytes": 2048,
+        "created_at": 1764835200,
+        "filename": "batch.jsonl",
+        "purpose": "batch",
+        "status": "processed",
+        "expires_at": 1767427200
+      }
+    },
+    {
+      "name": "list_files",
+      "description": "List the organization's batch files, newest first (GET /v1/files): uploaded inputs and the output/error files batches wrote.",
+      "method": "GET",
+      "path": "/v1/files",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "purpose": {
+            "type": "string",
+            "description": "Filter by purpose.",
+            "enum": [
+              "batch",
+              "batch_output"
+            ]
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Up to 10,000 (default 100).",
+            "minimum": 1,
+            "maximum": 10000
+          }
+        },
+        "required": []
+      },
+      "mock_response": {
+        "object": "list",
+        "data": [
+          {
+            "id": "file-0123456789abcdef01234567",
+            "object": "file",
+            "bytes": 2048,
+            "created_at": 1764835200,
+            "filename": "batch.jsonl",
+            "purpose": "batch"
+          }
+        ],
+        "has_more": false
+      }
+    },
+    {
+      "name": "get_file",
+      "description": "One batch file's metadata (GET /v1/files/{file_id}).",
+      "method": "GET",
+      "path": "/v1/files/{file_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "file_id": {
+            "type": "string",
+            "description": "Batch file id, file- followed by 24 hex chars."
+          }
+        },
+        "required": [
+          "file_id"
+        ]
+      },
+      "mock_response": {
+        "id": "file-0123456789abcdef01234567",
+        "object": "file",
+        "bytes": 2048,
+        "created_at": 1764835200,
+        "filename": "batch.jsonl",
+        "purpose": "batch",
+        "status": "processed",
+        "expires_at": 1767427200
+      }
+    },
+    {
+      "name": "get_file_content",
+      "description": "A batch file's content as JSONL (GET /v1/files/{file_id}/content): the uploaded input, or a batch's output/error file with one line per request {id, custom_id, response:{status_code, request_id, body}, error}.",
+      "method": "GET",
+      "path": "/v1/files/{file_id}/content",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "file_id": {
+            "type": "string",
+            "description": "Batch file id."
+          }
+        },
+        "required": [
+          "file_id"
+        ]
+      },
+      "mock_response": "{\"id\":\"line_1\",\"custom_id\":\"req-1\",\"response\":{\"status_code\":200,\"request_id\":\"req_abc\",\"body\":{}},\"error\":null}\n"
+    },
+    {
+      "name": "delete_file",
+      "description": "Delete a batch file (DELETE /v1/files/{file_id}).",
+      "method": "DELETE",
+      "path": "/v1/files/{file_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "file_id": {
+            "type": "string",
+            "description": "Batch file id."
+          }
+        },
+        "required": [
+          "file_id"
+        ]
+      },
+      "mock_response": {
+        "id": "file-0123456789abcdef01234567",
+        "object": "file",
+        "deleted": true
+      }
+    },
+    {
+      "name": "create_batch",
+      "description": "Run every line of an uploaded batch file within 24 h (POST /v1/batches) at a 50% batch discount, using the creating key's routes, balance, budget and limits. 2xx answers go to the output file, the rest (and lines not run in time, batch_expired) to the error file.",
+      "method": "POST",
+      "path": "/v1/batches",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "input_file_id": {
+            "type": "string",
+            "description": "A file uploaded with purpose batch."
+          },
+          "endpoint": {
+            "type": "string",
+            "description": "Every line's url must match.",
+            "enum": [
+              "/v1/chat/completions",
+              "/v1/completions",
+              "/v1/embeddings",
+              "/v1/responses",
+              "/v1/moderations"
+            ]
+          },
+          "completion_window": {
+            "type": "string",
+            "description": "Only '24h'.",
+            "enum": [
+              "24h"
+            ]
+          },
+          "metadata": {
+            "type": "object",
+            "description": "Up to 16 string values, returned with the batch.",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "input_file_id",
+          "endpoint",
+          "completion_window"
+        ]
+      },
+      "mock_response": {
+        "id": "batch_0123456789abcdef01234567",
+        "object": "batch",
+        "endpoint": "/v1/chat/completions",
+        "input_file_id": "file-0123456789abcdef01234567",
+        "completion_window": "24h",
+        "status": "validating",
+        "output_file_id": null,
+        "error_file_id": null,
+        "request_counts": {
+          "total": 10,
+          "completed": 0,
+          "failed": 0
+        },
+        "metadata": {},
+        "created_at": 1764835200,
+        "expires_at": 1764921600
+      }
+    },
+    {
+      "name": "list_batches",
+      "description": "List the organization's batches, newest first (GET /v1/batches).",
+      "method": "GET",
+      "path": "/v1/batches",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "Up to 100 (default 20).",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "after": {
+            "type": "string",
+            "description": "A batch id to page on from."
+          }
+        },
+        "required": []
+      },
+      "mock_response": {
+        "object": "list",
+        "data": [
+          {
+            "id": "batch_0123456789abcdef01234567",
+            "object": "batch",
+            "endpoint": "/v1/chat/completions",
+            "input_file_id": "file-0123456789abcdef01234567",
+            "completion_window": "24h",
+            "status": "validating",
+            "output_file_id": null,
+            "error_file_id": null,
+            "request_counts": {
+              "total": 10,
+              "completed": 0,
+              "failed": 0
+            },
+            "metadata": {}
+          }
+        ],
+        "first_id": "batch_0123456789abcdef01234567",
+        "last_id": "batch_0123456789abcdef01234567",
+        "has_more": false
+      }
+    },
+    {
+      "name": "get_batch",
+      "description": "A batch, its status and request counts (GET /v1/batches/{batch_id}).",
+      "method": "GET",
+      "path": "/v1/batches/{batch_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "batch_id": {
+            "type": "string",
+            "description": "Batch id, batch_ followed by 24 hex chars."
+          }
+        },
+        "required": [
+          "batch_id"
+        ]
+      },
+      "mock_response": {
+        "id": "batch_0123456789abcdef01234567",
+        "object": "batch",
+        "endpoint": "/v1/chat/completions",
+        "input_file_id": "file-0123456789abcdef01234567",
+        "completion_window": "24h",
+        "status": "validating",
+        "output_file_id": null,
+        "error_file_id": null,
+        "request_counts": {
+          "total": 10,
+          "completed": 0,
+          "failed": 0
+        },
+        "metadata": {},
+        "created_at": 1764835200,
+        "expires_at": 1764921600
+      }
+    },
+    {
+      "name": "cancel_batch",
+      "description": "Cancel a batch (POST /v1/batches/{batch_id}/cancel): lines not started are left out, answered lines stay in the output file. Status is cancelling until running lines finish, then cancelled.",
+      "method": "POST",
+      "path": "/v1/batches/{batch_id}/cancel",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "batch_id": {
+            "type": "string",
+            "description": "Batch id."
+          }
+        },
+        "required": [
+          "batch_id"
+        ]
+      },
+      "mock_response": {
+        "id": "batch_0123456789abcdef01234567",
+        "object": "batch",
+        "endpoint": "/v1/chat/completions",
+        "input_file_id": "file-0123456789abcdef01234567",
+        "completion_window": "24h",
+        "status": "cancelling",
+        "output_file_id": null,
+        "error_file_id": null,
+        "request_counts": {
+          "total": 10,
+          "completed": 0,
+          "failed": 0
+        },
+        "metadata": {}
+      }
+    },
+    {
+      "name": "list_keys",
+      "description": "List the organization's API keys (GET /v1/keys); never returns secrets. Requires an ADMIN key (created once in the console, Keys > Admin key) in this connection; an admin key cannot call models, and a normal key gets 401/403 here.",
+      "method": "GET",
+      "path": "/v1/keys",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "include_revoked": {
+            "type": "string",
+            "description": "'true' lists paused and revoked keys too.",
+            "enum": [
+              "true"
+            ]
+          }
+        },
+        "required": []
+      },
+      "mock_response": {
+        "data": [
+          {
+            "id": "k7m2p4q8r9s1",
+            "name": "agent",
+            "key_prefix": "sk-ullm-live-k7m2",
+            "environment": "live",
+            "scope": "api",
+            "status": "active",
+            "rate_limit_rpm": null,
+            "tpm_limit": null,
+            "monthly_spend_limit_micro": null,
+            "budget_micro": null,
+            "budget_spent_micro": 0,
+            "budget_remaining_micro": null,
+            "allowed_models": null,
+            "created_at": 1764835200000,
+            "expires_at": null,
+            "month_spend_micro": 0
+          }
+        ]
+      }
+    },
+    {
+      "name": "get_key",
+      "description": "One API key's settings and spend (GET /v1/keys/{key_id}). Requires an ADMIN key (created once in the console, Keys > Admin key) in this connection; an admin key cannot call models, and a normal key gets 401/403 here.",
+      "method": "GET",
+      "path": "/v1/keys/{key_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "key_id": {
+            "type": "string",
+            "description": "12-character key id from list_keys."
+          }
+        },
+        "required": [
+          "key_id"
+        ]
+      },
+      "mock_response": {
+        "data": {
+          "id": "k7m2p4q8r9s1",
+          "name": "agent",
+          "key_prefix": "sk-ullm-live-k7m2",
+          "environment": "live",
+          "scope": "api",
+          "status": "active",
+          "rate_limit_rpm": null,
+          "tpm_limit": null,
+          "monthly_spend_limit_micro": null,
+          "budget_micro": null,
+          "budget_spent_micro": 0,
+          "budget_remaining_micro": null,
+          "allowed_models": null,
+          "created_at": 1764835200000,
+          "expires_at": null,
+          "month_spend_micro": 0
+        }
+      }
+    },
+    {
+      "name": "create_key",
+      "description": "Mint an API key (POST /v1/keys). Returns {key, data}: the full secret in `key` is shown only once. Optional per-key budget, spend cap, rate limits, model/IP allowlists and defaults. Requires an ADMIN key (created once in the console, Keys > Admin key) in this connection; an admin key cannot call models, and a normal key gets 401/403 here.",
+      "method": "POST",
+      "path": "/v1/keys",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "1 to 64 characters."
+          },
+          "allowed_models": {
+            "description": "Up to 100 model ids the key may call; null for every model.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "allowed_ips": {
+            "description": "Up to 50 IPv4/IPv6 addresses or CIDRs; null clears.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "rpm": {
+            "description": "Requests per minute, 1-600 (default 200).",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "tpm": {
+            "description": "Tokens per minute, 1-50,000,000.",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "monthly_cap_usd": {
+            "description": "Dollars the key may spend per spend_limit_period.",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "spend_limit_period": {
+            "type": "string",
+            "description": "monthly unless set.",
+            "enum": [
+              "daily",
+              "weekly",
+              "monthly"
+            ]
+          },
+          "concurrency": {
+            "description": "Requests in flight at once, 1-50.",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "budget_usd": {
+            "description": "The key's own prepaid budget in dollars carved out of the balance; past it, 402 key_budget_exhausted.",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "description": "Unix milliseconds, in the future.",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "routing": {
+            "type": "string",
+            "enum": [
+              "cheapest",
+              "fastest",
+              "throughput"
+            ]
+          },
+          "retain_bodies": {
+            "type": "boolean",
+            "description": "Keep request bodies 7 days for replay."
+          },
+          "session_max_requests": {
+            "description": "Requests one session may make per sliding hour, 1-100,000.",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "session_max_spend_usd": {
+            "description": "Dollars one session may be charged per UTC day.",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "user_budget_usd": {
+            "description": "Dollars one end user may be charged per user_budget_period.",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "user_budget_period": {
+            "type": "string",
+            "enum": [
+              "daily",
+              "weekly",
+              "monthly"
+            ]
+          },
+          "loop_guard": {
+            "type": "boolean",
+            "description": "Refuse a session's repeated identical tool call or body (more than 5 in 10 minutes)."
+          },
+          "redact": {
+            "type": "string",
+            "enum": [
+              "off",
+              "secrets",
+              "secrets_pii"
+            ]
+          },
+          "fallback_models": {
+            "description": "Default fallback list, up to 5 model ids/aliases.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "response_cache_ttl": {
+            "description": "Response cache on by default for this many seconds (60-86400); null or 0 for off.",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "context_overflow": {
+            "type": "string",
+            "enum": [
+              "error",
+              "middle-out"
+            ]
+          },
+          "guardrails": {
+            "description": "The key's own guardrails object; null for none.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          },
+          "environment": {
+            "type": "string",
+            "description": "live unless set.",
+            "enum": [
+              "live",
+              "test"
+            ]
+          },
+          "format": {
+            "type": "string",
+            "description": "Key shape: native (sk-ullm-...) unless set; claude/gpt/gemini/deepseek/glm mint prefixes for tools that check them. Every format works on every model.",
+            "enum": [
+              "native",
+              "claude",
+              "gpt",
+              "gemini",
+              "deepseek",
+              "glm"
+            ]
+          },
+          "scope": {
+            "type": "string",
+            "description": "Only 'api' (admin keys are created in the console).",
+            "enum": [
+              "api"
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "mock_response": {
+        "key": "sk-ullm-live-k7m2p4q8r9s1...",
+        "data": {
+          "id": "k7m2p4q8r9s1",
+          "name": "agent",
+          "key_prefix": "sk-ullm-live-k7m2",
+          "environment": "live",
+          "scope": "api",
+          "status": "active",
+          "rate_limit_rpm": null,
+          "tpm_limit": null,
+          "monthly_spend_limit_micro": null,
+          "budget_micro": null,
+          "budget_spent_micro": 0,
+          "budget_remaining_micro": null,
+          "allowed_models": null,
+          "created_at": 1764835200000,
+          "expires_at": null,
+          "month_spend_micro": 0
+        }
+      }
+    },
+    {
+      "name": "update_key",
+      "description": "Change any subset of a key's settings (PATCH /v1/keys/{key_id}); null clears a limit. budget_usd may not go under what the key already spent (400 budget_below_spent). Requires an ADMIN key (created once in the console, Keys > Admin key) in this connection; an admin key cannot call models, and a normal key gets 401/403 here.",
+      "method": "PATCH",
+      "path": "/v1/keys/{key_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "1 to 64 characters."
+          },
+          "allowed_models": {
+            "description": "Up to 100 model ids the key may call; null for every model.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "allowed_ips": {
+            "description": "Up to 50 IPv4/IPv6 addresses or CIDRs; null clears.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "rpm": {
+            "description": "Requests per minute, 1-600 (default 200).",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "tpm": {
+            "description": "Tokens per minute, 1-50,000,000.",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "monthly_cap_usd": {
+            "description": "Dollars the key may spend per spend_limit_period.",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "spend_limit_period": {
+            "type": "string",
+            "description": "monthly unless set.",
+            "enum": [
+              "daily",
+              "weekly",
+              "monthly"
+            ]
+          },
+          "concurrency": {
+            "description": "Requests in flight at once, 1-50.",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "budget_usd": {
+            "description": "The key's own prepaid budget in dollars carved out of the balance; past it, 402 key_budget_exhausted.",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "description": "Unix milliseconds, in the future.",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "routing": {
+            "type": "string",
+            "enum": [
+              "cheapest",
+              "fastest",
+              "throughput"
+            ]
+          },
+          "retain_bodies": {
+            "type": "boolean",
+            "description": "Keep request bodies 7 days for replay."
+          },
+          "session_max_requests": {
+            "description": "Requests one session may make per sliding hour, 1-100,000.",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "session_max_spend_usd": {
+            "description": "Dollars one session may be charged per UTC day.",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "user_budget_usd": {
+            "description": "Dollars one end user may be charged per user_budget_period.",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "user_budget_period": {
+            "type": "string",
+            "enum": [
+              "daily",
+              "weekly",
+              "monthly"
+            ]
+          },
+          "loop_guard": {
+            "type": "boolean",
+            "description": "Refuse a session's repeated identical tool call or body (more than 5 in 10 minutes)."
+          },
+          "redact": {
+            "type": "string",
+            "enum": [
+              "off",
+              "secrets",
+              "secrets_pii"
+            ]
+          },
+          "fallback_models": {
+            "description": "Default fallback list, up to 5 model ids/aliases.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "response_cache_ttl": {
+            "description": "Response cache on by default for this many seconds (60-86400); null or 0 for off.",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "context_overflow": {
+            "type": "string",
+            "enum": [
+              "error",
+              "middle-out"
+            ]
+          },
+          "guardrails": {
+            "description": "The key's own guardrails object; null for none.",
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          },
+          "key_id": {
+            "type": "string",
+            "description": "12-character key id from list_keys."
+          },
+          "status": {
+            "type": "string",
+            "description": "'revoked' pauses the key, 'active' resumes it (a key deleted with revoke_key cannot come back).",
+            "enum": [
+              "active",
+              "revoked"
+            ]
+          }
+        },
+        "required": [
+          "key_id"
+        ]
+      },
+      "mock_response": {
+        "data": {
+          "id": "k7m2p4q8r9s1",
+          "name": "agent",
+          "key_prefix": "sk-ullm-live-k7m2",
+          "environment": "live",
+          "scope": "api",
+          "status": "active",
+          "rate_limit_rpm": null,
+          "tpm_limit": null,
+          "monthly_spend_limit_micro": null,
+          "budget_micro": null,
+          "budget_spent_micro": 0,
+          "budget_remaining_micro": null,
+          "allowed_models": null,
+          "created_at": 1764835200000,
+          "expires_at": null,
+          "month_spend_micro": 0
+        }
+      }
+    },
+    {
+      "name": "revoke_key",
+      "description": "Revoke a key for good (DELETE /v1/keys/{key_id}); its next request is refused. Usage and receipts stay readable. To pause instead, use update_key status 'revoked'. Requires an ADMIN key (created once in the console, Keys > Admin key) in this connection; an admin key cannot call models, and a normal key gets 401/403 here.",
+      "method": "DELETE",
+      "path": "/v1/keys/{key_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "key_id": {
+            "type": "string",
+            "description": "12-character key id."
+          }
+        },
+        "required": [
+          "key_id"
+        ]
+      },
+      "mock_response": {
+        "data": {
+          "id": "k7m2p4q8r9s1",
+          "name": "agent",
+          "key_prefix": "sk-ullm-live-k7m2",
+          "environment": "live",
+          "scope": "api",
+          "status": "revoked",
+          "rate_limit_rpm": null,
+          "tpm_limit": null,
+          "monthly_spend_limit_micro": null,
+          "budget_micro": null,
+          "budget_spent_micro": 0,
+          "budget_remaining_micro": null,
+          "allowed_models": null,
+          "created_at": 1764835200000,
+          "expires_at": null,
+          "month_spend_micro": 0
+        }
+      }
+    },
+    {
+      "name": "get_key_usage",
+      "description": "A key's requests and spend for the current UTC day, month and lifetime, with budget remaining (GET /v1/keys/{key_id}/usage). group_by=user adds this month's top 100 end users by spend. Requires an ADMIN key (created once in the console, Keys > Admin key) in this connection; an admin key cannot call models, and a normal key gets 401/403 here.",
+      "method": "GET",
+      "path": "/v1/keys/{key_id}/usage",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "key_id": {
+            "type": "string",
+            "description": "12-character key id."
+          },
+          "group_by": {
+            "type": "string",
+            "description": "'user' adds the per-end-user breakdown.",
+            "enum": [
+              "user"
+            ]
+          }
+        },
+        "required": [
+          "key_id"
+        ]
+      },
+      "mock_response": {
+        "data": {
+          "day": {
+            "requests": 3,
+            "spend_micro": 120,
+            "spend_usd": 0.00012
+          },
+          "month": {
+            "requests": 40,
+            "spend_micro": 1800,
+            "spend_usd": 0.0018
+          },
+          "lifetime": {
+            "requests": 40,
+            "spend_micro": 1800,
+            "spend_usd": 0.0018
+          }
+        }
+      }
+    },
+    {
+      "name": "export_usage_csv",
+      "description": "The organization's request log as CSV (GET /v1/usage/export), oldest first: request_id, created_at, key_id, session_id, model, outcome, status, token counts, charge_usd, latency_ms, refund_reason, user. At most 92 days / 200,000 rows. Requires an ADMIN key (created once in the console, Keys > Admin key) in this connection; an admin key cannot call models, and a normal key gets 401/403 here.",
+      "method": "GET",
+      "path": "/v1/usage/export",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "YYYY-MM-DD (UTC, inclusive) or Unix ms; 30 days before `to` by default."
+          },
+          "to": {
+            "type": "string",
+            "description": "YYYY-MM-DD (whole day included) or Unix ms; now by default."
+          },
+          "key_id": {
+            "type": "string",
+            "description": "Only this key's requests."
+          },
+          "model": {
+            "type": "string",
+            "description": "Only this model id."
+          },
+          "status": {
+            "type": "string",
+            "description": "Only this outcome ('failed' = upstream_error + upstream_rejected).",
+            "enum": [
+              "completed",
+              "client_disconnected",
+              "upstream_error",
+              "upstream_rejected",
+              "cache_hit",
+              "failed"
+            ]
+          },
+          "user": {
+            "type": "string",
+            "description": "Only this end user's requests."
+          }
+        },
+        "required": []
+      },
+      "mock_response": "request_id,created_at,key_id,session_id,model,outcome,status,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,charge_usd,latency_ms,refund_reason,user\n"
+    },
+    {
+      "name": "list_sessions",
+      "description": "Recent request sessions, newest activity first (GET /v1/sessions): per session the request count, models, keys, tokens, cost and failures. Requests join a session via the x-session-id header or a session_id/user body field. Requires an ADMIN key (created once in the console, Keys > Admin key) in this connection; an admin key cannot call models, and a normal key gets 401/403 here.",
+      "method": "GET",
+      "path": "/v1/sessions",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "key_id": {
+            "type": "string",
+            "description": "Only this key's requests."
+          },
+          "days": {
+            "type": "integer",
+            "description": "How far back, 1-90 (30 default).",
+            "minimum": 1,
+            "maximum": 90
+          },
+          "limit": {
+            "type": "integer",
+            "description": "1-200 (50 default).",
+            "minimum": 1,
+            "maximum": 200
+          },
+          "before": {
+            "type": "integer",
+            "description": "next_before of the previous page."
+          }
+        },
+        "required": []
+      },
+      "mock_response": {
+        "data": [
+          {
+            "id": "chat-42",
+            "requests": 6,
+            "first_at": 1764835200000,
+            "last_at": 1764835500000,
+            "duration_ms": 300000,
+            "charge_micro": 3100,
+            "cost_usd": 0.0031,
+            "input_tokens": 1200,
+            "output_tokens": 400,
+            "errors": 0,
+            "models": [
+              "glm-5.3-uncensored"
+            ],
+            "key_ids": [
+              "k7m2p4q8r9s1"
+            ]
+          }
+        ],
+        "days": 30,
+        "has_more": false,
+        "next_before": null
+      }
+    },
+    {
+      "name": "get_session",
+      "description": "One session's timeline of requests (GET /v1/sessions/{session_id}). Requires an ADMIN key (created once in the console, Keys > Admin key) in this connection; an admin key cannot call models, and a normal key gets 401/403 here.",
+      "method": "GET",
+      "path": "/v1/sessions/{session_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "The session id."
+          }
+        },
+        "required": [
+          "session_id"
+        ]
+      },
+      "mock_response": {
+        "data": {
+          "id": "chat-42",
+          "steps": [
+            {
+              "request_id": "req_abc123",
+              "started_at": 1764835200000,
+              "ended_at": 1764835200840,
+              "key_id": "k7m2p4q8r9s1",
+              "model": "glm-5.3-uncensored",
+              "outcome": "completed",
+              "status": 200,
+              "input_tokens": 9,
+              "cache_read_tokens": 0,
+              "cache_write_tokens": 0,
+              "output_tokens": 7,
+              "charge_micro": 12,
+              "cost_usd": 1.2e-05,
+              "latency_ms": 840
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
