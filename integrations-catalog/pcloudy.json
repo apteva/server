@@ -1,0 +1,1276 @@
+{
+  "slug": "pcloudy",
+  "name": "pCloudy",
+  "description": "Real-device cloud for Android and iOS app testing. Book devices, upload and install apps, drive devices (text, home, rotate, ADB), simulate GPS, Geo-IP and network conditions, capture screenshots, video and logs, and run Appium and XCTest automation. Call get_access_token first and pass its token to every other tool.",
+  "logo": "https://www.google.com/s2/favicons?domain=pcloudy.com&sz=128",
+  "categories": [
+    "mobile",
+    "devices",
+    "testing",
+    "automation"
+  ],
+  "base_url": "{{credential.cloud_url}}",
+  "auth": {
+    "types": [
+      "basic"
+    ],
+    "headers": {
+      "Authorization": "Basic {{basic_auth}}",
+      "Content-Type": "application/json"
+    },
+    "credential_fields": [
+      {
+        "name": "username",
+        "label": "pCloudy Account Email",
+        "description": "Email address of your pCloudy account.",
+        "type": "text"
+      },
+      {
+        "name": "password",
+        "label": "API Access Key",
+        "description": "API access key from pCloudy Account Settings > API.",
+        "type": "password"
+      },
+      {
+        "name": "cloud_url",
+        "label": "Cloud URL",
+        "description": "pCloudy cloud host without trailing slash: https://device.pcloudy.com (default), https://us.pcloudy.com, https://ph.pcloudy.com, https://aus.pcloudy.com, or your private/on-prem cloud URL.",
+        "type": "text",
+        "default": "https://device.pcloudy.com",
+        "required": false,
+        "exposure": "public"
+      }
+    ]
+  },
+  "health_check": {
+    "tool": "get_access_token",
+    "input": {}
+  },
+  "tools": [
+    {
+      "name": "get_access_token",
+      "description": "Authenticate with HTTP Basic (account email + API access key from the connection) and return a pCloudy access token in result.token. Call this first: every other pCloudy tool requires that token as its `token` input. Tokens are not refreshed automatically; call again if a tool reports an invalid/expired token.",
+      "method": "GET",
+      "path": "/api/access",
+      "input_schema": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    },
+    {
+      "name": "list_devices",
+      "description": "List devices available to the account for a platform, including model, OS version and availability. Returns device ids used by book_device, appium_book_devices and xctest_book_devices.",
+      "method": "POST",
+      "path": "/api/devices",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "platform": {
+            "type": "string",
+            "enum": [
+              "android",
+              "ios"
+            ],
+            "description": "Device platform."
+          },
+          "duration": {
+            "type": "integer",
+            "description": "Intended booking duration in minutes (used to filter devices free for that long)."
+          },
+          "available_now": {
+            "type": "string",
+            "enum": [
+              "true",
+              "false"
+            ],
+            "description": "\"true\" lists only devices free right now; \"false\" lists all devices including busy ones."
+          }
+        },
+        "required": [
+          "token",
+          "platform",
+          "duration"
+        ]
+      }
+    },
+    {
+      "name": "book_device",
+      "description": "Book (reserve) a device for a manual/interactive session. Consumes paid device minutes for the whole duration until released. Returns the reservation id (rid) used by most device tools.",
+      "method": "POST",
+      "path": "/api/book_device",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "id": {
+            "type": "string",
+            "description": "Device id from list_devices."
+          },
+          "duration": {
+            "type": "integer",
+            "description": "Booking length in minutes."
+          }
+        },
+        "required": [
+          "token",
+          "id",
+          "duration"
+        ]
+      }
+    },
+    {
+      "name": "get_device_session_details",
+      "description": "Get session details for a booking: start time, end time and remaining session time.",
+      "method": "POST",
+      "path": "/api/get_device_sessionDetails",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "rid": {
+            "type": "string",
+            "description": "Device reservation ID (rid) returned by book_device or appium_book_devices."
+          }
+        },
+        "required": [
+          "token",
+          "rid"
+        ]
+      }
+    },
+    {
+      "name": "get_device_url",
+      "description": "Get a URL that opens the booked device's live screen directly in a browser.",
+      "method": "POST",
+      "path": "/api/get_device_url",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "rid": {
+            "type": "string",
+            "description": "Device reservation ID (rid) returned by book_device or appium_book_devices."
+          }
+        },
+        "required": [
+          "token",
+          "rid"
+        ]
+      }
+    },
+    {
+      "name": "start_device_services",
+      "description": "Start device services for a booked session (device logs, performance data, session video recording). Call after booking and before interacting.",
+      "method": "POST",
+      "path": "/api/startdeviceservices",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "rid": {
+            "type": "string",
+            "description": "Device reservation ID (rid) returned by book_device or appium_book_devices."
+          },
+          "startDeviceLogs": {
+            "type": "boolean",
+            "description": "Start collecting device logs."
+          },
+          "startPerformanceData": {
+            "type": "boolean",
+            "description": "Start collecting performance data."
+          },
+          "startSessionRecording": {
+            "type": "boolean",
+            "description": "Start session video recording."
+          }
+        },
+        "required": [
+          "token",
+          "rid"
+        ]
+      }
+    },
+    {
+      "name": "capture_screenshot",
+      "description": "Take a screenshot of the booked device's screen. The response references the captured image.",
+      "method": "POST",
+      "path": "/api/capture_device_screenshot",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "rid": {
+            "type": "string",
+            "description": "Device reservation ID (rid) returned by book_device or appium_book_devices."
+          },
+          "skin": {
+            "type": "string",
+            "enum": [
+              "true",
+              "false"
+            ],
+            "description": "\"true\" frames the screenshot in the device skin."
+          }
+        },
+        "required": [
+          "token",
+          "rid"
+        ]
+      }
+    },
+    {
+      "name": "release_device",
+      "description": "Release a device booked through book_device, ending the session and stopping minute consumption. Always call during teardown.",
+      "method": "POST",
+      "path": "/api/release_device",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "rid": {
+            "type": "string",
+            "description": "Device reservation ID (rid) returned by book_device or appium_book_devices."
+          }
+        },
+        "required": [
+          "token",
+          "rid"
+        ]
+      }
+    },
+    {
+      "name": "release_device_v2",
+      "description": "Release a device reserved through the V2 flow, ending the session and returning it to the pool.",
+      "method": "POST",
+      "path": "/api/v2/release-device",
+      "header_params": {
+        "token": "token"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "rid": {
+            "type": "integer",
+            "description": "Device reservation ID (rid) returned by book_device or appium_book_devices."
+          }
+        },
+        "required": [
+          "token",
+          "rid"
+        ]
+      }
+    },
+    {
+      "name": "clean_device",
+      "description": "Clean the reserved device: clears residual app data, accounts and test artifacts so the next run starts from a known baseline. Destructive for data on the device.",
+      "method": "POST",
+      "path": "/api/v2/clean-device",
+      "header_params": {
+        "token": "token"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "rid": {
+            "type": "integer",
+            "description": "Device reservation ID (rid) returned by book_device or appium_book_devices."
+          }
+        },
+        "required": [
+          "token",
+          "rid"
+        ]
+      }
+    },
+    {
+      "name": "send_text",
+      "description": "Type text into the currently focused input field on the device (keyboard entry).",
+      "method": "POST",
+      "path": "/api/v2/send-text",
+      "header_params": {
+        "token": "token"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "rid": {
+            "type": "integer",
+            "description": "Device reservation ID (rid) returned by book_device or appium_book_devices."
+          },
+          "text": {
+            "type": "string",
+            "description": "Text to type."
+          }
+        },
+        "required": [
+          "token",
+          "rid",
+          "text"
+        ]
+      }
+    },
+    {
+      "name": "send_home",
+      "description": "Press the Home button: sends the device to its home screen.",
+      "method": "POST",
+      "path": "/api/v2/send-home",
+      "header_params": {
+        "token": "token"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "rid": {
+            "type": "integer",
+            "description": "Device reservation ID (rid) returned by book_device or appium_book_devices."
+          }
+        },
+        "required": [
+          "token",
+          "rid"
+        ]
+      }
+    },
+    {
+      "name": "rotate_device",
+      "description": "Rotate the device screen.",
+      "method": "POST",
+      "path": "/api/v2/rotate-device",
+      "header_params": {
+        "token": "token"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "rid": {
+            "type": "integer",
+            "description": "Device reservation ID (rid) returned by book_device or appium_book_devices."
+          },
+          "rotate": {
+            "type": "string",
+            "enum": [
+              "L",
+              "P"
+            ],
+            "description": "\"L\" landscape or \"P\" portrait."
+          }
+        },
+        "required": [
+          "token",
+          "rid",
+          "rotate"
+        ]
+      }
+    },
+    {
+      "name": "execute_adb",
+      "description": "Execute an ADB command on the reserved Android device and return its output (Android only), e.g. \"adb shell getprop ro.product.model\".",
+      "method": "POST",
+      "path": "/api/v2/execute-adb",
+      "header_params": {
+        "token": "token"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "rid": {
+            "type": "integer",
+            "description": "Device reservation ID (rid) returned by book_device or appium_book_devices."
+          },
+          "adbCommand": {
+            "type": "string",
+            "description": "Full adb command to run, e.g. \"adb shell pm list packages\"."
+          }
+        },
+        "required": [
+          "token",
+          "rid",
+          "adbCommand"
+        ]
+      }
+    },
+    {
+      "name": "upload_file",
+      "description": "Upload an app (APK/IPA), test suite zip or any data file to the account's pCloudy cloud drive (My App/Data). The stored file name is what install_app, appium_init_app and xctest_initiate reference.",
+      "method": "POST",
+      "path": "/api/upload_file",
+      "multipart_form": {
+        "field_names": [
+          "token",
+          "source_type",
+          "filter"
+        ],
+        "file_fields": {
+          "file": "file"
+        }
+      },
+      "timeout_ms": 600000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "file": {
+            "type": "string",
+            "description": "File to upload as a blobref:// handle, base64 string or data URL."
+          },
+          "filename": {
+            "type": "string",
+            "description": "File name to store, including extension (e.g. MyApp.apk)."
+          },
+          "source_type": {
+            "type": "string",
+            "enum": [
+              "raw"
+            ],
+            "description": "Upload source type; docs use \"raw\"."
+          },
+          "filter": {
+            "type": "string",
+            "enum": [
+              "all",
+              "apk",
+              "ipa"
+            ],
+            "description": "File type filter."
+          }
+        },
+        "required": [
+          "token",
+          "file",
+          "filename",
+          "source_type",
+          "filter"
+        ]
+      }
+    },
+    {
+      "name": "list_drive_files",
+      "description": "List files and apps uploaded to the account's cloud drive.",
+      "method": "POST",
+      "path": "/api/drive",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Maximum number of files to return."
+          },
+          "filter": {
+            "type": "string",
+            "enum": [
+              "all",
+              "apk",
+              "ipa"
+            ],
+            "description": "File type filter."
+          }
+        },
+        "required": [
+          "token",
+          "limit",
+          "filter"
+        ]
+      }
+    },
+    {
+      "name": "download_file",
+      "description": "Download a file from the cloud drive (e.g. a report or log saved to the data directory).",
+      "method": "POST",
+      "path": "/api/download_file",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "filename": {
+            "type": "string",
+            "description": "Name of the file in the cloud drive."
+          },
+          "dir": {
+            "type": "string",
+            "description": "Directory name; docs use \"data\"."
+          }
+        },
+        "required": [
+          "token",
+          "filename",
+          "dir"
+        ]
+      }
+    },
+    {
+      "name": "delete_file",
+      "description": "Permanently delete a file from the cloud drive. Destructive and not reversible.",
+      "method": "POST",
+      "path": "/api/delete_file",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "filename": {
+            "type": "string",
+            "description": "Name of the file to delete."
+          },
+          "dir": {
+            "type": "string",
+            "description": "Directory name; docs use \"data\"."
+          },
+          "filter": {
+            "type": "string",
+            "description": "File filter type; docs use \"ALL\"."
+          }
+        },
+        "required": [
+          "token",
+          "filename",
+          "dir"
+        ]
+      }
+    },
+    {
+      "name": "install_app",
+      "description": "Install an app from the cloud drive onto the reserved device (V2 flow).",
+      "method": "POST",
+      "path": "/api/v2/install-app",
+      "header_params": {
+        "token": "token"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "rid": {
+            "type": "integer",
+            "description": "Device reservation ID (rid) returned by book_device or appium_book_devices."
+          },
+          "filename": {
+            "type": "string",
+            "description": "APK/IPA file name already uploaded to the cloud drive."
+          },
+          "appInstallOnly": {
+            "type": "boolean",
+            "description": "true installs without launching."
+          },
+          "trustApp": {
+            "type": "boolean",
+            "description": "iOS: true trusts the developer profile."
+          }
+        },
+        "required": [
+          "token",
+          "rid",
+          "filename"
+        ]
+      }
+    },
+    {
+      "name": "install_and_launch_app",
+      "description": "Install an app from the cloud drive on the booked device and launch it (launch works on Android; iOS installs only).",
+      "method": "POST",
+      "path": "/api/install_app",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "rid": {
+            "type": "string",
+            "description": "Device reservation ID (rid) returned by book_device or appium_book_devices."
+          },
+          "filename": {
+            "type": "string",
+            "description": "APK/IPA file name in the cloud drive."
+          },
+          "fileId": {
+            "type": "string",
+            "description": "File identifier (alternative shown in the V1 reference)."
+          },
+          "version": {
+            "type": "string",
+            "description": "API flow version, e.g. \"V2\" (used together with fileId)."
+          },
+          "grant_all_permissions": {
+            "type": "string",
+            "enum": [
+              "true",
+              "false"
+            ],
+            "description": "\"true\" grants all runtime permissions to the app."
+          }
+        },
+        "required": [
+          "token",
+          "rid"
+        ]
+      }
+    },
+    {
+      "name": "open_app",
+      "description": "Launch an already-installed app on the reserved device.",
+      "method": "POST",
+      "path": "/api/v2/open-app",
+      "header_params": {
+        "token": "token"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "rid": {
+            "type": "integer",
+            "description": "Device reservation ID (rid) returned by book_device or appium_book_devices."
+          },
+          "fileName": {
+            "type": "string",
+            "description": "APK/IPA file name of the app."
+          },
+          "bundleId": {
+            "type": "string",
+            "description": "App bundle id / package name."
+          }
+        },
+        "required": [
+          "token",
+          "rid",
+          "bundleId"
+        ]
+      }
+    },
+    {
+      "name": "kill_app",
+      "description": "Force-stop an app on the reserved device; the app stays installed.",
+      "method": "POST",
+      "path": "/api/v2/generic/kill-app",
+      "header_params": {
+        "token": "token"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "rid": {
+            "type": "integer",
+            "description": "Device reservation ID (rid) returned by book_device or appium_book_devices."
+          },
+          "packageName": {
+            "type": "string",
+            "description": "Android package name (or app identifier)."
+          }
+        },
+        "required": [
+          "token",
+          "rid",
+          "packageName"
+        ]
+      }
+    },
+    {
+      "name": "uninstall_app",
+      "description": "Uninstall an app (and its data) from the reserved device.",
+      "method": "POST",
+      "path": "/api/v2/generic/uninstall-app",
+      "header_params": {
+        "token": "token"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "rid": {
+            "type": "integer",
+            "description": "Device reservation ID (rid) returned by book_device or appium_book_devices."
+          },
+          "packageName": {
+            "type": "string",
+            "description": "Android package name (or app identifier)."
+          }
+        },
+        "required": [
+          "token",
+          "rid",
+          "packageName"
+        ]
+      }
+    },
+    {
+      "name": "set_gps_location",
+      "description": "Set a mock GPS location on the device.",
+      "method": "POST",
+      "path": "/api/v2/generic/set-location",
+      "header_params": {
+        "token": "token"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "rid": {
+            "type": "integer",
+            "description": "Device reservation ID (rid) returned by book_device or appium_book_devices."
+          },
+          "latitude": {
+            "type": "number",
+            "description": "Latitude in decimal degrees."
+          },
+          "longitude": {
+            "type": "number",
+            "description": "Longitude in decimal degrees."
+          }
+        },
+        "required": [
+          "token",
+          "rid",
+          "latitude",
+          "longitude"
+        ]
+      }
+    },
+    {
+      "name": "set_geo_ip_location",
+      "description": "Route the device's traffic through a Geo-IP location (connect) or restore its normal route (disconnect).",
+      "method": "POST",
+      "path": "/api/v2/generic/geo-ip-location",
+      "header_params": {
+        "token": "token"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "rid": {
+            "type": "integer",
+            "description": "Device reservation ID (rid) returned by book_device or appium_book_devices."
+          },
+          "countryName": {
+            "type": "string",
+            "description": "Target location name, e.g. \"dublin\"."
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "connect",
+              "disconnect"
+            ],
+            "description": "connect or disconnect."
+          }
+        },
+        "required": [
+          "token",
+          "rid",
+          "countryName",
+          "action"
+        ]
+      }
+    },
+    {
+      "name": "start_network_throttle",
+      "description": "Throttle the device network to the given bandwidth to emulate 3G/4G/poor connectivity.",
+      "method": "POST",
+      "path": "/api/v2/networkshaping/start-throttle",
+      "header_params": {
+        "token": "token"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "rid": {
+            "type": "integer",
+            "description": "Device reservation ID (rid) returned by book_device or appium_book_devices."
+          },
+          "uploadData": {
+            "type": "integer",
+            "description": "Upload bandwidth limit in kbps."
+          },
+          "downloadData": {
+            "type": "integer",
+            "description": "Download bandwidth limit in kbps."
+          }
+        },
+        "required": [
+          "token",
+          "rid",
+          "uploadData",
+          "downloadData"
+        ]
+      }
+    },
+    {
+      "name": "stop_network_throttle",
+      "description": "Stop network throttling and restore normal connectivity.",
+      "method": "POST",
+      "path": "/api/v2/networkshaping/stop-throttle",
+      "header_params": {
+        "token": "token"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "rid": {
+            "type": "integer",
+            "description": "Device reservation ID (rid) returned by book_device or appium_book_devices."
+          }
+        },
+        "required": [
+          "token",
+          "rid"
+        ]
+      }
+    },
+    {
+      "name": "set_video_recording",
+      "description": "Start (true) or stop (false) session screen-video recording. After stopping, poll get_video_upload_progress then call get_session_video_url.",
+      "method": "POST",
+      "path": "/api/v2/video-record",
+      "header_params": {
+        "token": "token"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "rid": {
+            "type": "integer",
+            "description": "Device reservation ID (rid) returned by book_device or appium_book_devices."
+          },
+          "enableRecord": {
+            "type": "boolean",
+            "description": "true to start recording, false to stop."
+          }
+        },
+        "required": [
+          "token",
+          "rid",
+          "enableRecord"
+        ]
+      }
+    },
+    {
+      "name": "get_video_upload_progress",
+      "description": "Get the upload progress of the session recording to pCloudy storage.",
+      "method": "POST",
+      "path": "/api/v2/session-video/upload-progress",
+      "header_params": {
+        "token": "token"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "rid": {
+            "type": "integer",
+            "description": "Device reservation ID (rid) returned by book_device or appium_book_devices."
+          }
+        },
+        "required": [
+          "token",
+          "rid"
+        ]
+      }
+    },
+    {
+      "name": "get_session_video_url",
+      "description": "Get a time-limited signed URL to download the session recording (after upload completes).",
+      "method": "POST",
+      "path": "/api/v2/download/session-video",
+      "header_params": {
+        "token": "token"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "rid": {
+            "type": "integer",
+            "description": "Device reservation ID (rid) returned by book_device or appium_book_devices."
+          }
+        },
+        "required": [
+          "token",
+          "rid"
+        ]
+      }
+    },
+    {
+      "name": "download_device_logs",
+      "description": "Download device logs captured during the session (logcat on Android, syslog on iOS).",
+      "method": "POST",
+      "path": "/api/v2/device-logs-download",
+      "header_params": {
+        "token": "token"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "rid": {
+            "type": "integer",
+            "description": "Device reservation ID (rid) returned by book_device or appium_book_devices."
+          }
+        },
+        "required": [
+          "token",
+          "rid"
+        ]
+      }
+    },
+    {
+      "name": "appium_book_devices",
+      "description": "Book one or more devices for an Appium automation session. Consumes paid device minutes. Returns booked devices with their rid values.",
+      "method": "POST",
+      "path": "/api/appium/init",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "duration": {
+            "type": "string",
+            "description": "Booking duration in minutes, e.g. \"20\"."
+          },
+          "platform": {
+            "type": "string",
+            "enum": [
+              "android",
+              "ios"
+            ],
+            "description": "Device platform."
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "description": "Device ids from list_devices."
+          },
+          "session": {
+            "type": "string",
+            "description": "Session name."
+          },
+          "overwrite_location": {
+            "type": "string",
+            "enum": [
+              "true",
+              "false"
+            ],
+            "description": "Docs pass \"true\"."
+          }
+        },
+        "required": [
+          "token",
+          "duration",
+          "platform",
+          "devices",
+          "session"
+        ]
+      }
+    },
+    {
+      "name": "appium_init_app",
+      "description": "Initialise Appium on the booked devices for an uploaded app, bringing up the Appium endpoint.",
+      "method": "POST",
+      "path": "/api/appium/execute",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "app": {
+            "type": "string",
+            "description": "App file name in the cloud drive."
+          },
+          "fileId": {
+            "type": "string",
+            "description": "File identifier (alternative shown in the V1 reference)."
+          },
+          "version": {
+            "type": "string",
+            "description": "API flow version, e.g. \"V2\"."
+          }
+        },
+        "required": [
+          "token"
+        ]
+      }
+    },
+    {
+      "name": "appium_get_endpoint",
+      "description": "Get the Appium WebDriver endpoint URL for the session (point your Appium client at it).",
+      "method": "POST",
+      "path": "/api/appium/endpoint",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          }
+        },
+        "required": [
+          "token"
+        ]
+      }
+    },
+    {
+      "name": "appium_get_report_folder",
+      "description": "Get the report folder path for the Appium run (pass/fail totals and test details).",
+      "method": "POST",
+      "path": "/api/appium/folder",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          }
+        },
+        "required": [
+          "token"
+        ]
+      }
+    },
+    {
+      "name": "appium_update_session",
+      "description": "Update an Appium session, mainly to release the device: release_after \"0\" releases immediately, \"10\" keeps it 10 more minutes.",
+      "method": "POST",
+      "path": "/api/appium/update_session",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "rid": {
+            "type": "string",
+            "description": "Device reservation ID (rid) returned by book_device or appium_book_devices."
+          },
+          "release_after": {
+            "type": "string",
+            "description": "Minutes before release; \"0\" releases now."
+          }
+        },
+        "required": [
+          "token",
+          "rid",
+          "release_after"
+        ]
+      }
+    },
+    {
+      "name": "xctest_book_devices",
+      "description": "Book iOS devices for XCTest/XCUITest automation. Consumes paid device minutes. Returns an automationId used by the other xctest tools.",
+      "method": "POST",
+      "path": "/api/xctest/book_devices",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "description": "Device ids from list_devices."
+          },
+          "booking_duration": {
+            "type": "string",
+            "description": "Booking duration in minutes per device."
+          },
+          "automation_type": {
+            "type": "string",
+            "enum": [
+              "XCUITest"
+            ],
+            "description": "Automation type."
+          }
+        },
+        "required": [
+          "token",
+          "devices",
+          "booking_duration",
+          "automation_type"
+        ]
+      }
+    },
+    {
+      "name": "xctest_initiate",
+      "description": "Start an XCTest run on the booked devices using a test suite zip already uploaded to the cloud drive.",
+      "method": "POST",
+      "path": "/api/xctest/initiate",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "automationId": {
+            "type": "string",
+            "description": "automationId from xctest_book_devices."
+          },
+          "test_suite": {
+            "type": "string",
+            "description": "Test suite zip file name in the cloud drive."
+          }
+        },
+        "required": [
+          "token",
+          "automationId",
+          "test_suite"
+        ]
+      }
+    },
+    {
+      "name": "get_automation_report_link",
+      "description": "Get a shareable link to the automation report for an automation run.",
+      "method": "POST",
+      "path": "/api/getAutomationShareableLink",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "automationId": {
+            "type": "string",
+            "description": "automationId from xctest_book_devices."
+          }
+        },
+        "required": [
+          "token",
+          "automationId"
+        ]
+      }
+    },
+    {
+      "name": "xctest_release_devices",
+      "description": "Release the devices booked for an XCTest automation run.",
+      "method": "POST",
+      "path": "/api/xctest/release_devices",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "pCloudy access token returned by get_access_token (response field result.token)."
+          },
+          "automationId": {
+            "type": "string",
+            "description": "automationId from xctest_book_devices."
+          }
+        },
+        "required": [
+          "token",
+          "automationId"
+        ]
+      }
+    }
+  ]
+}

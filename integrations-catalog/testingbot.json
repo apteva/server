@@ -1,0 +1,1115 @@
+{
+  "slug": "testingbot",
+  "name": "TestingBot",
+  "description": "TestingBot browser and real-device testing cloud: list real devices and browsers, inspect/update/stop tests and builds, upload apps to storage, run Maestro, Espresso and XCUITest suites on real devices and fetch results/JUnit reports, take cross-browser screenshots, and manage tunnels. HTTP Basic auth with API key + secret.",
+  "logo": "https://www.google.com/s2/favicons?domain=testingbot.com&sz=128",
+  "categories": [
+    "mobile",
+    "devices",
+    "testing",
+    "automation"
+  ],
+  "base_url": "https://api.testingbot.com/v1",
+  "auth": {
+    "types": [
+      "basic"
+    ],
+    "headers": {
+      "Authorization": "Basic {{basic_auth}}",
+      "Content-Type": "application/json",
+      "Accept": "application/json"
+    },
+    "credential_fields": [
+      {
+        "name": "api_key",
+        "label": "API Key",
+        "description": "TestingBot API key from your account page (https://testingbot.com/members/user/edit).",
+        "required": true,
+        "type": "text"
+      },
+      {
+        "name": "api_secret",
+        "label": "API Secret",
+        "description": "TestingBot API secret shown next to the key.",
+        "required": true,
+        "type": "password"
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "get_user",
+      "description": "Get the authenticated TestingBot account: name, plan, billing details, remaining credits/minutes and concurrency caps.",
+      "method": "GET",
+      "path": "/user",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "list_devices",
+      "description": "List all real Android and iOS devices in the TestingBot grid with an available flag (whether it can be acquired right now). Use the device name/platform/version as capabilities.",
+      "method": "GET",
+      "path": "/devices",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "platform": {
+            "type": "string",
+            "description": "Filter to a single mobile OS family, e.g. Android or iOS (case-insensitive)."
+          }
+        }
+      }
+    },
+    {
+      "name": "list_available_devices",
+      "description": "List only the real devices the account can acquire right now (not in use, not under maintenance).",
+      "method": "GET",
+      "path": "/devices/available",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "get_device",
+      "description": "Get the spec and current availability of a single real device.",
+      "method": "GET",
+      "path": "/devices/{id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "Numeric device ID (from list_devices)."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "list_browsers",
+      "description": "List browser environments, simulators/emulators and Apple TV available on the grid (name, version, platform, browser_id; mobile entries also carry deviceName, platformName, device_type). Filters combine with AND.",
+      "method": "GET",
+      "path": "/browsers",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "Automation protocol.",
+            "enum": [
+              "webdriver",
+              "rc"
+            ]
+          },
+          "platformName": {
+            "type": "string",
+            "description": "Only devices of this OS family: iOS, Android or tvOS."
+          },
+          "platform": {
+            "type": "string",
+            "description": "Only environments on this platform, e.g. WIN11, SEQUOIA, ANDROID."
+          },
+          "name": {
+            "type": "string",
+            "description": "Only this browser, e.g. firefox, safari, chrome."
+          },
+          "device_type": {
+            "type": "string",
+            "description": "Only this form factor.",
+            "enum": [
+              "phone",
+              "tablet",
+              "desktop",
+              "tv"
+            ]
+          },
+          "min_version": {
+            "type": "string",
+            "description": "Only versions at or above this one, e.g. '18.0'."
+          },
+          "max_version": {
+            "type": "string",
+            "description": "Only versions at or below this one."
+          }
+        }
+      }
+    },
+    {
+      "name": "list_tests",
+      "description": "List test sessions (Selenium/Appium/real-device), newest first, paginated.",
+      "method": "GET",
+      "path": "/tests",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "description": "Number of records to skip."
+          },
+          "count": {
+            "type": "integer",
+            "description": "Number of records to return (max 500)."
+          },
+          "since": {
+            "type": "integer",
+            "description": "UNIX timestamp; only tests updated at or after this time."
+          },
+          "browser_id": {
+            "type": "integer",
+            "description": "Only tests that ran on this browser_id (from list_browsers)."
+          },
+          "group": {
+            "type": "string",
+            "description": "Only tests tagged with this group name."
+          },
+          "build": {
+            "type": "string",
+            "description": "Only tests in this build (matches capabilities.build)."
+          },
+          "skip_fields": {
+            "type": "string",
+            "description": "Comma-separated fields to omit, e.g. 'logs,thumbs'."
+          }
+        }
+      }
+    },
+    {
+      "name": "get_test",
+      "description": "Get a test session's full record: status, environment (browser/OS or device), assets (video, logs, screenshots), groups, build, duration.",
+      "method": "GET",
+      "path": "/tests/{id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Numeric test ID or the WebDriver session_id (UUID)."
+          },
+          "skip_fields": {
+            "type": "string",
+            "description": "Comma-separated fields to omit: logs, thumbs, visual_run, groups."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "update_test",
+      "description": "Update a test's metadata after it ran: mark pass/fail, set name, status message, build or groups.",
+      "method": "PUT",
+      "path": "/tests/{id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Numeric test ID or the WebDriver session_id (UUID)."
+          },
+          "test": {
+            "type": "object",
+            "description": "Fields to update.",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "Test name."
+              },
+              "success": {
+                "type": "boolean",
+                "description": "true = passed, false = failed."
+              },
+              "status_message": {
+                "type": "string",
+                "description": "Failure reason or status text."
+              },
+              "extra": {
+                "type": "string",
+                "description": "Arbitrary metadata."
+              },
+              "build": {
+                "type": "string",
+                "description": "Build identifier."
+              },
+              "public": {
+                "type": "boolean",
+                "description": "Make the test viewable via a public share URL."
+              }
+            }
+          },
+          "groups": {
+            "type": "string",
+            "description": "Comma-separated tag/group names to attach."
+          },
+          "build": {
+            "type": "string",
+            "description": "Build identifier (alternative to test.build)."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "stop_test",
+      "description": "Stop a running test session; collected assets become available. Returns 404 if the test already finished.",
+      "method": "PUT",
+      "path": "/tests/{id}/stop",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Numeric test ID or the WebDriver session_id (UUID)."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "delete_test",
+      "description": "Permanently delete a test session and all its assets (video, logs, screenshots). Cannot be undone.",
+      "method": "DELETE",
+      "path": "/tests/{id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Numeric test ID or the WebDriver session_id (UUID)."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "get_test_assets",
+      "description": "Get presigned download URLs for a test's video, log files, HAR network capture, performance metrics and screenshots. Video/log/HAR URLs expire after 1 hour, screenshots after 7 days.",
+      "method": "GET",
+      "path": "/tests/{id}/assets",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Numeric test ID or the WebDriver session_id (UUID)."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "list_builds",
+      "description": "List builds (groups of tests sharing capabilities.build), paginated.",
+      "method": "GET",
+      "path": "/builds",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "description": "Number of records to skip."
+          },
+          "count": {
+            "type": "integer",
+            "description": "Number of records to return (max 500)."
+          },
+          "tag": {
+            "type": "string",
+            "description": "Only builds carrying this tag."
+          }
+        }
+      }
+    },
+    {
+      "name": "get_build_tests",
+      "description": "List the tests in a build, paginated.",
+      "method": "GET",
+      "path": "/builds/{id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Numeric build ID or the string build identifier."
+          },
+          "offset": {
+            "type": "integer",
+            "description": "Number of records to skip."
+          },
+          "count": {
+            "type": "integer",
+            "description": "Number of records to return (max 500)."
+          },
+          "skip_fields": {
+            "type": "string",
+            "description": "Comma-separated fields to omit from each test, e.g. 'logs,thumbs'."
+          },
+          "status": {
+            "type": "string",
+            "description": "Only tests with this result.",
+            "enum": [
+              "failed",
+              "passed",
+              "unknown"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "delete_build",
+      "description": "Permanently delete a build and all of its tests and assets. Cannot be undone.",
+      "method": "DELETE",
+      "path": "/builds/{id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Numeric build ID or string build identifier."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "upload_to_storage",
+      "description": "Upload an .apk/.ipa (or browser extension .crx/.xpi/.zip) to TestingBot storage, either as a file or from a public HTTPS url TestingBot downloads. Returns app_url (tb://<appkey>) to use as the 'app' capability for Appium sessions. Provide file or url.",
+      "method": "POST",
+      "path": "/storage",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "The app binary. Provide the file content (base64 string, data URL, or file/blob reference)."
+          },
+          "filename": {
+            "type": "string",
+            "description": "File name to send with the upload, including extension (e.g. 'app-debug.apk'). Used as the multipart filename only."
+          },
+          "url": {
+            "type": "string",
+            "description": "Public HTTPS URL TestingBot downloads the binary from (instead of file)."
+          }
+        }
+      },
+      "multipart_form": {
+        "file_fields": {
+          "file": "file"
+        },
+        "field_names": [
+          "url"
+        ]
+      },
+      "timeout_ms": 300000
+    },
+    {
+      "name": "list_storage_files",
+      "description": "List apps uploaded to TestingBot storage, newest first.",
+      "method": "GET",
+      "path": "/storage",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "description": "Number of records to skip."
+          },
+          "count": {
+            "type": "integer",
+            "description": "Number of records to return (max 500)."
+          }
+        }
+      }
+    },
+    {
+      "name": "get_storage_file",
+      "description": "Get metadata of an uploaded app: filename, type, version, icon and download URL.",
+      "method": "GET",
+      "path": "/storage/{app_url}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "app_url": {
+            "type": "string",
+            "description": "The appkey or full app_url (tb://<appkey>) from upload_to_storage."
+          }
+        },
+        "required": [
+          "app_url"
+        ]
+      }
+    },
+    {
+      "name": "delete_storage_file",
+      "description": "Permanently delete an uploaded app; sessions referencing its app_url will then fail.",
+      "method": "DELETE",
+      "path": "/storage/{id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Numeric storage ID, appkey or full app_url (tb://<appkey>)."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "list_tunnels",
+      "description": "List TestingBot Tunnels currently running under the account.",
+      "method": "GET",
+      "path": "/tunnel/list",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "delete_tunnel",
+      "description": "Stop a running TestingBot Tunnel.",
+      "method": "DELETE",
+      "path": "/tunnel/{id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "Numeric tunnel ID (from list_tunnels)."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "create_screenshots",
+      "description": "Queue cross-browser screenshots of a URL. Asynchronous: returns a batch ID; poll get_screenshots until state is done. Consumes credits.",
+      "method": "POST",
+      "path": "/screenshots",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Page URL to screenshot."
+          },
+          "resolution": {
+            "type": "string",
+            "description": "Viewport, e.g. '1920x1080'."
+          },
+          "browsers": {
+            "type": "array",
+            "description": "Browsers to render with: objects {browser, version, os} or browser_id values from list_browsers.",
+            "items": {}
+          },
+          "wait_time": {
+            "type": "integer",
+            "description": "Seconds to wait after page load before capturing (0-60)."
+          },
+          "fullpage": {
+            "type": "boolean",
+            "description": "Capture the whole scrollable page instead of the viewport."
+          },
+          "callback_url": {
+            "type": "string",
+            "description": "URL POSTed to when the batch finishes."
+          }
+        },
+        "required": [
+          "url",
+          "resolution",
+          "browsers"
+        ]
+      }
+    },
+    {
+      "name": "get_screenshots",
+      "description": "Get per-browser screenshot results (image/thumbnail URLs and processing state) of a batch.",
+      "method": "GET",
+      "path": "/screenshots/{id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "Screenshot batch ID (from create_screenshots)."
+          },
+          "excludeIds": {
+            "type": "string",
+            "description": "Comma-separated screenshot IDs to exclude."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "list_maestro_projects",
+      "description": "List Maestro app-automate projects, newest first.",
+      "method": "GET",
+      "path": "/app-automate/maestro",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "description": "Number of records to skip."
+          },
+          "count": {
+            "type": "integer",
+            "description": "Number of records to return (max 500)."
+          }
+        }
+      }
+    },
+    {
+      "name": "upload_maestro_app",
+      "description": "Upload an .apk/.ipa for Maestro testing. Returns the Maestro project id (used by the other maestro tools) and app_url.",
+      "method": "POST",
+      "path": "/app-automate/maestro/app",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "The .apk or .ipa binary. Provide the file content (base64 string, data URL, or file/blob reference)."
+          },
+          "filename": {
+            "type": "string",
+            "description": "File name to send with the upload, including extension (e.g. 'app-debug.apk'). Used as the multipart filename only."
+          },
+          "checksum": {
+            "type": "string",
+            "description": "Optional base64 MD5 checksum of the app for deduplication."
+          }
+        },
+        "required": [
+          "file"
+        ]
+      },
+      "multipart_form": {
+        "file_fields": {
+          "file": "file"
+        },
+        "field_names": [
+          "checksum"
+        ]
+      },
+      "timeout_ms": 300000
+    },
+    {
+      "name": "upload_maestro_tests",
+      "description": "Upload a Maestro flow archive (.zip or .yaml) to a Maestro project; replaces earlier flows.",
+      "method": "POST",
+      "path": "/app-automate/maestro/{id}/tests",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "Maestro project ID (from upload_maestro_app)."
+          },
+          "file": {
+            "type": "string",
+            "description": "The flows .zip or .yaml. Provide the file content (base64 string, data URL, or file/blob reference)."
+          },
+          "filename": {
+            "type": "string",
+            "description": "File name to send with the upload, including extension (e.g. 'app-debug.apk'). Used as the multipart filename only."
+          }
+        },
+        "required": [
+          "id",
+          "file"
+        ]
+      },
+      "multipart_form": {
+        "file_fields": {
+          "file": "file"
+        }
+      },
+      "timeout_ms": 300000
+    },
+    {
+      "name": "run_maestro",
+      "description": "Start an asynchronous Maestro run of a project on one or more devices; returns one run per capability. Consumes credits (HTTP 402 when out). Poll get_maestro_run.",
+      "method": "POST",
+      "path": "/app-automate/maestro/{id}/run",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "Maestro project ID."
+          },
+          "capabilities": {
+            "type": "array",
+            "description": "Device configurations to run on, one run per entry. Each object takes Appium-style keys such as platformName ('Android'/'iOS'), version (OS version) and deviceName (exact name or regex, e.g. 'Pixel 8', 'Pixel.*', '*'), plus optional realDevice (true for physical devices), phoneOnly/tabletOnly. Example: [{\"platformName\":\"Android\",\"version\":\"14\",\"deviceName\":\"Pixel 8\"}]. All entries are validated first; one invalid combination rejects the whole request.",
+            "items": {
+              "type": "object"
+            }
+          },
+          "maestroOptions": {
+            "type": "object",
+            "description": "Optional Maestro options: version, env, secretEnv (encrypted, masked in reports), flows, includeTags/excludeTags."
+          },
+          "shardSplit": {
+            "type": "integer",
+            "description": "Group flows into N chunks, each running on a separate device."
+          },
+          "metadata": {
+            "type": "object",
+            "description": "Optional CI metadata stored with the run: commitSha, pullRequestId, pullRequestUrl, repoOwner, repoName, repoUrl, branch, and a free-form custom object."
+          },
+          "cancelPrevious": {
+            "type": "boolean",
+            "description": "Cancel this account's queued/running runs from a previous push of the same repo and PR/branch (needs repo, branch/PR and commit in metadata)."
+          },
+          "priority": {
+            "type": "string",
+            "description": "Queue priority among your own runs waiting for a free parallel slot.",
+            "enum": [
+              "high",
+              "normal",
+              "low"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "capabilities"
+        ]
+      }
+    },
+    {
+      "name": "get_maestro_project",
+      "description": "Get a Maestro project with its runs and their status (meant for polling; no JUnit XML).",
+      "method": "GET",
+      "path": "/app-automate/maestro/{id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "Maestro project ID."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "get_maestro_run",
+      "description": "Get a Maestro run: capabilities used, status and per-flow results.",
+      "method": "GET",
+      "path": "/app-automate/maestro/{project_id}/{id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "integer",
+            "description": "Maestro project ID."
+          },
+          "id": {
+            "type": "integer",
+            "description": "Run ID."
+          }
+        },
+        "required": [
+          "project_id",
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "stop_maestro_run",
+      "description": "Stop a running Maestro run; completed flows are kept, in-flight flows are marked cancelled. No-op for finished runs.",
+      "method": "POST",
+      "path": "/app-automate/maestro/{project_id}/{run_id}/stop",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "integer",
+            "description": "Maestro project ID."
+          },
+          "run_id": {
+            "type": "integer",
+            "description": "Run ID."
+          }
+        },
+        "required": [
+          "project_id",
+          "run_id"
+        ]
+      }
+    },
+    {
+      "name": "get_maestro_junit_report",
+      "description": "Get the JUnit XML report of a completed Maestro run.",
+      "method": "GET",
+      "path": "/app-automate/maestro/{project_id}/{run_id}/junit_report",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "integer",
+            "description": "Maestro project ID."
+          },
+          "run_id": {
+            "type": "integer",
+            "description": "Run ID."
+          }
+        },
+        "required": [
+          "project_id",
+          "run_id"
+        ]
+      }
+    },
+    {
+      "name": "upload_espresso_app",
+      "description": "Upload the .apk app under test for Espresso. Creates a Espresso project and returns its id (project ID for the other espresso tools) and app_url (tb://<appkey>).",
+      "method": "POST",
+      "path": "/app-automate/espresso/app",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "The .apk binary. Provide the file content (base64 string, data URL, or file/blob reference)."
+          },
+          "filename": {
+            "type": "string",
+            "description": "File name to send with the upload, including extension (e.g. 'app-debug.apk'). Used as the multipart filename only."
+          }
+        },
+        "required": [
+          "file"
+        ]
+      },
+      "multipart_form": {
+        "file_fields": {
+          "file": "file"
+        }
+      },
+      "timeout_ms": 300000
+    },
+    {
+      "name": "upload_espresso_tests",
+      "description": "Upload the Espresso instrumented test .apk to an existing Espresso project (replaces earlier tests).",
+      "method": "POST",
+      "path": "/app-automate/espresso/{id}/tests",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "Espresso project ID (returned by upload_espresso_app)."
+          },
+          "file": {
+            "type": "string",
+            "description": "The Espresso instrumented test .apk. Provide the file content (base64 string, data URL, or file/blob reference)."
+          },
+          "filename": {
+            "type": "string",
+            "description": "File name to send with the upload, including extension (e.g. 'app-debug.apk'). Used as the multipart filename only."
+          }
+        },
+        "required": [
+          "id",
+          "file"
+        ]
+      },
+      "multipart_form": {
+        "file_fields": {
+          "file": "file"
+        }
+      },
+      "timeout_ms": 300000
+    },
+    {
+      "name": "run_espresso",
+      "description": "Start an asynchronous Espresso run of a project on one or more devices. Consumes TestingBot minutes/credits (HTTP 402 when out of credits). Poll get_espresso_project or get_espresso_run for status.",
+      "method": "POST",
+      "path": "/app-automate/espresso/{id}/run",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "Espresso project ID (returned by upload_espresso_app)."
+          },
+          "capabilities": {
+            "type": "array",
+            "description": "Device configurations to run on, one run per entry. Each object takes Appium-style keys such as platformName ('Android'/'iOS'), version (OS version) and deviceName (exact name or regex, e.g. 'Pixel 8', 'Pixel.*', '*'), plus optional realDevice (true for physical devices), phoneOnly/tabletOnly. Example: [{\"platformName\":\"Android\",\"version\":\"14\",\"deviceName\":\"Pixel 8\"}]. All entries are validated first; one invalid combination rejects the whole request.",
+            "items": {
+              "type": "object"
+            }
+          },
+          "metadata": {
+            "type": "object",
+            "description": "Optional CI metadata stored with the run: commitSha, pullRequestId, pullRequestUrl, repoOwner, repoName, repoUrl, branch, and a free-form custom object."
+          },
+          "priority": {
+            "type": "string",
+            "description": "Queue priority among your own runs waiting for a free parallel slot.",
+            "enum": [
+              "high",
+              "normal",
+              "low"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "capabilities"
+        ]
+      }
+    },
+    {
+      "name": "get_espresso_project",
+      "description": "Get a Espresso project with its runs and their status.",
+      "method": "GET",
+      "path": "/app-automate/espresso/{id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "Espresso project ID (returned by upload_espresso_app)."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "get_espresso_run",
+      "description": "Get one Espresso run inside a project: capabilities used, status and results.",
+      "method": "GET",
+      "path": "/app-automate/espresso/{project_id}/{id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "integer",
+            "description": "Espresso project ID."
+          },
+          "id": {
+            "type": "integer",
+            "description": "Run ID (from run_espresso or get_espresso_project)."
+          }
+        },
+        "required": [
+          "project_id",
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "get_espresso_report",
+      "description": "Get the JUnit XML report of a completed Espresso project run.",
+      "method": "GET",
+      "path": "/app-automate/espresso/{id}/report",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "Espresso project ID (returned by upload_espresso_app)."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "upload_xcuitest_app",
+      "description": "Upload the .ipa app under test for XCUITest. Creates a XCUITest project and returns its id (project ID for the other xcuitest tools) and app_url (tb://<appkey>).",
+      "method": "POST",
+      "path": "/app-automate/xcuitest/app",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "type": "string",
+            "description": "The .ipa binary. Provide the file content (base64 string, data URL, or file/blob reference)."
+          },
+          "filename": {
+            "type": "string",
+            "description": "File name to send with the upload, including extension (e.g. 'app-debug.apk'). Used as the multipart filename only."
+          }
+        },
+        "required": [
+          "file"
+        ]
+      },
+      "multipart_form": {
+        "file_fields": {
+          "file": "file"
+        }
+      },
+      "timeout_ms": 300000
+    },
+    {
+      "name": "upload_xcuitest_tests",
+      "description": "Upload the XCUITest test bundle (.zip) to an existing XCUITest project (replaces earlier tests).",
+      "method": "POST",
+      "path": "/app-automate/xcuitest/{id}/tests",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "XCUITest project ID (returned by upload_xcuitest_app)."
+          },
+          "file": {
+            "type": "string",
+            "description": "The XCUITest test bundle (.zip). Provide the file content (base64 string, data URL, or file/blob reference)."
+          },
+          "filename": {
+            "type": "string",
+            "description": "File name to send with the upload, including extension (e.g. 'app-debug.apk'). Used as the multipart filename only."
+          }
+        },
+        "required": [
+          "id",
+          "file"
+        ]
+      },
+      "multipart_form": {
+        "file_fields": {
+          "file": "file"
+        }
+      },
+      "timeout_ms": 300000
+    },
+    {
+      "name": "run_xcuitest",
+      "description": "Start an asynchronous XCUITest run of a project on one or more devices. Consumes TestingBot minutes/credits (HTTP 402 when out of credits). Poll get_xcuitest_project or get_xcuitest_run for status.",
+      "method": "POST",
+      "path": "/app-automate/xcuitest/{id}/run",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "XCUITest project ID (returned by upload_xcuitest_app)."
+          },
+          "capabilities": {
+            "type": "array",
+            "description": "Device configurations to run on, one run per entry. Each object takes Appium-style keys such as platformName ('Android'/'iOS'), version (OS version) and deviceName (exact name or regex, e.g. 'Pixel 8', 'Pixel.*', '*'), plus optional realDevice (true for physical devices), phoneOnly/tabletOnly. Example: [{\"platformName\":\"Android\",\"version\":\"14\",\"deviceName\":\"Pixel 8\"}]. All entries are validated first; one invalid combination rejects the whole request.",
+            "items": {
+              "type": "object"
+            }
+          },
+          "metadata": {
+            "type": "object",
+            "description": "Optional CI metadata stored with the run: commitSha, pullRequestId, pullRequestUrl, repoOwner, repoName, repoUrl, branch, and a free-form custom object."
+          },
+          "priority": {
+            "type": "string",
+            "description": "Queue priority among your own runs waiting for a free parallel slot.",
+            "enum": [
+              "high",
+              "normal",
+              "low"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "capabilities"
+        ]
+      }
+    },
+    {
+      "name": "get_xcuitest_project",
+      "description": "Get a XCUITest project with its runs and their status.",
+      "method": "GET",
+      "path": "/app-automate/xcuitest/{id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "XCUITest project ID (returned by upload_xcuitest_app)."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "get_xcuitest_run",
+      "description": "Get one XCUITest run inside a project: capabilities used, status and results.",
+      "method": "GET",
+      "path": "/app-automate/xcuitest/{project_id}/{id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "integer",
+            "description": "XCUITest project ID."
+          },
+          "id": {
+            "type": "integer",
+            "description": "Run ID (from run_xcuitest or get_xcuitest_project)."
+          }
+        },
+        "required": [
+          "project_id",
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "get_xcuitest_report",
+      "description": "Get the JUnit XML report of a completed XCUITest project run.",
+      "method": "GET",
+      "path": "/app-automate/xcuitest/{id}/report",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "XCUITest project ID (returned by upload_xcuitest_app)."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    }
+  ]
+}

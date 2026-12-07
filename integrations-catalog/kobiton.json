@@ -1,0 +1,852 @@
+{
+  "slug": "kobiton",
+  "name": "Kobiton",
+  "description": "Kobiton real-device mobile testing cloud: list and inspect real Android/iOS devices, manage the Apps Repository (upload URLs, apps, versions, tags), inspect, update and terminate test sessions, start native XCUITest/UIAutomator sessions, and reserve devices. REST API v1 with HTTP Basic auth (username or email + API key).",
+  "logo": "https://www.google.com/s2/favicons?domain=kobiton.com&sz=128",
+  "categories": [
+    "mobile",
+    "devices",
+    "testing",
+    "automation"
+  ],
+  "base_url": "https://api.kobiton.com/v1",
+  "auth": {
+    "types": [
+      "basic"
+    ],
+    "headers": {
+      "Authorization": "Basic {{basic_auth}}",
+      "Content-Type": "application/json",
+      "Accept": "application/json"
+    },
+    "credential_fields": [
+      {
+        "name": "username",
+        "label": "Username or Email",
+        "description": "Your Kobiton username or account email address.",
+        "required": true,
+        "type": "text"
+      },
+      {
+        "name": "password",
+        "label": "API Key",
+        "description": "Kobiton API key from Settings > API Keys in the Kobiton portal (https://portal.kobiton.com/settings/keys).",
+        "required": true,
+        "type": "password"
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "get_current_user",
+      "description": "Get the authenticated Kobiton user. With full omitted or non-zero, the response includes organization, groups and default group information (organization/group IDs are needed by some filters).",
+      "method": "GET",
+      "path": "/users/me",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "full": {
+            "type": "integer",
+            "description": "Set to 0 to return only basic user data; omit or any other value returns full data with organization and groups."
+          }
+        }
+      }
+    },
+    {
+      "name": "get_subscription",
+      "description": "Get the current user's Kobiton subscription: planName, startedAt/endsAt, totalUsableMinutes, usedMinutes, remainingMinutes, overageMinutes, purchasedDeviceSlots.",
+      "method": "GET",
+      "path": "/users/me/subscription",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "list_devices",
+      "description": "List Kobiton real devices, grouped into privateDevices (private/organization), favoriteDevices and cloudDevices. Each device has id, udid, deviceName, modelName, platformName, platformVersion, isBooked, isOnline. Use the udid with get_device/create_reservation and the deviceName/platformVersion as Appium capabilities.",
+      "method": "GET",
+      "path": "/devices",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "groupId": {
+            "type": "integer",
+            "description": "Only devices of this group (organization group ID)."
+          },
+          "udid": {
+            "type": "string",
+            "description": "UDID of a cloud device."
+          },
+          "isBooked": {
+            "type": "boolean",
+            "description": "true = only devices currently booked (in use); false = only free devices."
+          },
+          "isOnline": {
+            "type": "boolean",
+            "description": "true = only online devices."
+          },
+          "modelName": {
+            "type": "string",
+            "description": "Device model name, e.g. 'SM-G960U'."
+          },
+          "deviceName": {
+            "type": "string",
+            "description": "Device name; exact name or a comma-separated list of names, e.g. 'Galaxy S9,Pixel 6'."
+          },
+          "platformName": {
+            "type": "string",
+            "description": "Device platform, e.g. Android or iOS."
+          },
+          "platformVersion": {
+            "type": "string",
+            "description": "Platform version; exact version or a comma-separated list, e.g. '13' or '12,13'."
+          },
+          "browserName": {
+            "type": "string",
+            "description": "Only devices with this browser installed, e.g. 'chrome' or 'safari'."
+          },
+          "appiumDisabled": {
+            "type": "boolean",
+            "description": "Filter by whether Appium is disabled on the device."
+          },
+          "isPlugged": {
+            "type": "boolean",
+            "description": "true = only plugged-in devices; false = only unplugged devices."
+          }
+        }
+      }
+    },
+    {
+      "name": "get_device",
+      "description": "Get details of a single device by UDID: id, model, name, resolution, platform/version, installed browsers, booked/online state.",
+      "method": "GET",
+      "path": "/devices/{deviceUDID}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "deviceUDID": {
+            "type": "string",
+            "description": "Device UDID (from list_devices)."
+          }
+        },
+        "required": [
+          "deviceUDID"
+        ]
+      }
+    },
+    {
+      "name": "get_device_status",
+      "description": "Get whether a device is currently booked and online. Returns { isBooked, isOnline }.",
+      "method": "GET",
+      "path": "/devices/{deviceId}/status",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "description": "Numeric Kobiton device ID (the id field from list_devices)."
+          }
+        },
+        "required": [
+          "deviceId"
+        ]
+      }
+    },
+    {
+      "name": "favorite_device",
+      "description": "Mark a device as a favorite for the current user (it then appears under favoriteDevices in list_devices).",
+      "method": "POST",
+      "path": "/devices/{deviceId}/favorite",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "description": "Numeric Kobiton device ID."
+          }
+        },
+        "required": [
+          "deviceId"
+        ]
+      }
+    },
+    {
+      "name": "unfavorite_device",
+      "description": "Remove a device from the current user's favorites.",
+      "method": "DELETE",
+      "path": "/devices/{deviceId}/favorite",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "description": "Numeric Kobiton device ID."
+          }
+        },
+        "required": [
+          "deviceId"
+        ]
+      }
+    },
+    {
+      "name": "list_apps",
+      "description": "List applications in the Kobiton Apps Repository with their versions, state and creation dates.",
+      "method": "GET",
+      "path": "/apps",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "get_app",
+      "description": "Get one application from the Apps Repository, including its versions and the teams it is assigned to.",
+      "method": "GET",
+      "path": "/apps/{appId}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "appId": {
+            "type": "integer",
+            "description": "Application ID in the Kobiton Apps Repository (from list_apps or create_app)."
+          }
+        },
+        "required": [
+          "appId"
+        ]
+      }
+    },
+    {
+      "name": "create_app_upload_url",
+      "description": "Step 1 of uploading an app (.apk/.ipa) to the Apps Repository: generate a pre-signed S3 upload URL. Returns { appPath, url }. The binary must then be PUT to url with headers 'Content-Type: application/octet-stream' and 'x-amz-tagging: unsaved=true' (no Kobiton auth; this integration cannot perform that S3 upload itself), after which call create_app with appPath. Pass appId to upload a new version of an existing app.",
+      "method": "POST",
+      "path": "/apps/uploadUrl",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "filename": {
+            "type": "string",
+            "description": "File name of the app binary, e.g. 'app-prod-debug.apk'."
+          },
+          "appId": {
+            "type": "integer",
+            "description": "Existing application ID when uploading a new version; omit to create a new application."
+          }
+        },
+        "required": [
+          "filename"
+        ]
+      }
+    },
+    {
+      "name": "create_app",
+      "description": "Step 2 of uploading an app: register an app (or a new version) from the appPath returned by create_app_upload_url, after the binary has been PUT to the pre-signed URL. Returns { appId, versionId }. Use 'kobiton-store:v<versionId>' as the Appium app capability.",
+      "method": "POST",
+      "path": "/apps",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "appPath": {
+            "type": "string",
+            "description": "The appPath value returned by create_app_upload_url."
+          },
+          "filename": {
+            "type": "string",
+            "description": "Optional custom app filename; defaults to the file name from appPath."
+          }
+        },
+        "required": [
+          "appPath"
+        ]
+      }
+    },
+    {
+      "name": "delete_app",
+      "description": "Delete an application and all its versions from the Apps Repository. Destructive.",
+      "method": "DELETE",
+      "path": "/apps/{appId}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "appId": {
+            "type": "integer",
+            "description": "Application ID in the Kobiton Apps Repository (from list_apps or create_app)."
+          }
+        },
+        "required": [
+          "appId"
+        ]
+      }
+    },
+    {
+      "name": "delete_apps",
+      "description": "Delete several applications from the Apps Repository at once. Returns counts of deleted/failed apps with per-ID messages. Destructive.",
+      "method": "DELETE",
+      "path": "/apps",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "appIds": {
+            "type": "array",
+            "description": "Application IDs to delete.",
+            "items": {
+              "type": "integer"
+            }
+          }
+        },
+        "required": [
+          "appIds"
+        ]
+      }
+    },
+    {
+      "name": "make_app_private",
+      "description": "Make an application accessible only to its creator.",
+      "method": "PUT",
+      "path": "/apps/{appId}/private",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "appId": {
+            "type": "integer",
+            "description": "Application ID in the Kobiton Apps Repository (from list_apps or create_app)."
+          }
+        },
+        "required": [
+          "appId"
+        ]
+      }
+    },
+    {
+      "name": "make_app_public",
+      "description": "Make an application accessible to everyone in the organization.",
+      "method": "PUT",
+      "path": "/apps/{appId}/public",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "appId": {
+            "type": "integer",
+            "description": "Application ID in the Kobiton Apps Repository (from list_apps or create_app)."
+          }
+        },
+        "required": [
+          "appId"
+        ]
+      }
+    },
+    {
+      "name": "assign_app_to_teams",
+      "description": "Restrict an application to specific teams in the organization.",
+      "method": "POST",
+      "path": "/apps/{appId}/team/assign",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "appId": {
+            "type": "integer",
+            "description": "Application ID in the Kobiton Apps Repository (from list_apps or create_app)."
+          },
+          "teamIds": {
+            "type": "array",
+            "description": "IDs of the teams that may use this app.",
+            "items": {
+              "type": "integer"
+            }
+          }
+        },
+        "required": [
+          "appId",
+          "teamIds"
+        ]
+      }
+    },
+    {
+      "name": "get_app_version",
+      "description": "Get one application version: id, appId, name, state, version.",
+      "method": "GET",
+      "path": "/app/versions/{versionId}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "versionId": {
+            "type": "integer",
+            "description": "Application version ID (from get_app versions or create_app's versionId)."
+          }
+        },
+        "required": [
+          "versionId"
+        ]
+      }
+    },
+    {
+      "name": "delete_app_version",
+      "description": "Delete an application version. Destructive.",
+      "method": "DELETE",
+      "path": "/app/versions/{versionId}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "versionId": {
+            "type": "integer",
+            "description": "Application version ID (from get_app versions or create_app's versionId)."
+          }
+        },
+        "required": [
+          "versionId"
+        ]
+      }
+    },
+    {
+      "name": "tag_app_version",
+      "description": "Assign a unique tag name to an application version (a tag can then reference the version in capabilities).",
+      "method": "POST",
+      "path": "/app/versions/{versionId}/tag/{name}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "versionId": {
+            "type": "integer",
+            "description": "Application version ID (from get_app versions or create_app's versionId)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Tag name: no spaces or special characters, max 32 characters."
+          }
+        },
+        "required": [
+          "versionId",
+          "name"
+        ]
+      }
+    },
+    {
+      "name": "untag_app_version",
+      "description": "Remove a tag name from an application version.",
+      "method": "DELETE",
+      "path": "/app/versions/{versionId}/tag/{name}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "versionId": {
+            "type": "integer",
+            "description": "Application version ID (from get_app versions or create_app's versionId)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Tag name to remove."
+          }
+        },
+        "required": [
+          "versionId",
+          "name"
+        ]
+      }
+    },
+    {
+      "name": "list_sessions",
+      "description": "List test sessions (manual and automation) of the current organization or user, newest first, paginated.",
+      "method": "GET",
+      "path": "/sessions",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "groupId": {
+            "type": "integer",
+            "description": "Only sessions of this group."
+          },
+          "state": {
+            "type": "string",
+            "description": "Session status, e.g. COMPLETE, PASSED or FAILED."
+          },
+          "type": {
+            "type": "string",
+            "description": "Session testing type, e.g. AUTO for automation sessions."
+          },
+          "platform": {
+            "type": "string",
+            "description": "Platform of the device used in the session, e.g. ANDROID or IOS."
+          },
+          "userId": {
+            "type": "integer",
+            "description": "Only sessions belonging to this user."
+          },
+          "keyword": {
+            "type": "string",
+            "description": "Keyword searched in session name, version and device name."
+          },
+          "page": {
+            "type": "integer",
+            "description": "Page number, starting from 1."
+          },
+          "startDate": {
+            "type": "integer",
+            "description": "Timestamp of the start of the date range."
+          },
+          "endDate": {
+            "type": "integer",
+            "description": "Timestamp of the end of the date range."
+          }
+        }
+      }
+    },
+    {
+      "name": "get_session",
+      "description": "Get a session's details: state, device, app, timings, plus log/video/screenshot download URLs (absolute URLs such as screenshotDownloadUrl and previewUrl expire 2 hours after the response).",
+      "method": "GET",
+      "path": "/sessions/{sessionId}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "sessionId": {
+            "type": "integer",
+            "description": "Kobiton session ID (from list_sessions or start_native_test_session)."
+          }
+        },
+        "required": [
+          "sessionId"
+        ]
+      }
+    },
+    {
+      "name": "update_session",
+      "description": "Update a session's name, description and/or final state (e.g. mark an automation session PASSED or FAILED from your test runner).",
+      "method": "PUT",
+      "path": "/sessions/{sessionId}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "sessionId": {
+            "type": "integer",
+            "description": "Kobiton session ID (from list_sessions or start_native_test_session)."
+          },
+          "name": {
+            "type": "string",
+            "description": "New session name."
+          },
+          "description": {
+            "type": "string",
+            "description": "New session description."
+          },
+          "state": {
+            "type": "string",
+            "description": "Final session state.",
+            "enum": [
+              "PASSED",
+              "FAILED",
+              "COMPLETE"
+            ]
+          }
+        },
+        "required": [
+          "sessionId"
+        ]
+      }
+    },
+    {
+      "name": "terminate_session",
+      "description": "Terminate a running session and release the device.",
+      "method": "DELETE",
+      "path": "/sessions/{sessionId}/terminate",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "sessionId": {
+            "type": "integer",
+            "description": "Kobiton session ID (from list_sessions or start_native_test_session)."
+          }
+        },
+        "required": [
+          "sessionId"
+        ]
+      }
+    },
+    {
+      "name": "delete_session",
+      "description": "Delete a session and its data. Destructive.",
+      "method": "DELETE",
+      "path": "/sessions/{sessionId}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "sessionId": {
+            "type": "integer",
+            "description": "Kobiton session ID (from list_sessions or start_native_test_session)."
+          }
+        },
+        "required": [
+          "sessionId"
+        ]
+      }
+    },
+    {
+      "name": "get_session_commands",
+      "description": "List the commands executed in a session (20 per page).",
+      "method": "GET",
+      "path": "/sessions/{sessionId}/commands",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "sessionId": {
+            "type": "integer",
+            "description": "Kobiton session ID (from list_sessions or start_native_test_session)."
+          },
+          "page": {
+            "type": "integer",
+            "description": "Page number, starting from 1. Each page contains 20 commands."
+          }
+        },
+        "required": [
+          "sessionId"
+        ]
+      }
+    },
+    {
+      "name": "get_session_metrics",
+      "description": "Get the device metrics recorded during a session.",
+      "method": "GET",
+      "path": "/sessions/{sessionId}/getMetricInfo",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "sessionId": {
+            "type": "integer",
+            "description": "Kobiton session ID (from list_sessions or start_native_test_session)."
+          }
+        },
+        "required": [
+          "sessionId"
+        ]
+      }
+    },
+    {
+      "name": "get_session_crash_status",
+      "description": "Get the crash status of a session.",
+      "method": "GET",
+      "path": "/sessions/crash-status",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "sessionId": {
+            "type": "integer",
+            "description": "Session ID."
+          }
+        },
+        "required": [
+          "sessionId"
+        ]
+      }
+    },
+    {
+      "name": "create_test_runner_upload_url",
+      "description": "Generate a pre-signed S3 upload URL for a native test runner (.apk, .ipa or .zip) used by start_native_test_session. Returns the upload URL and runnerPath; upload the file to that URL yourself (this integration cannot PUT to S3), then call create_test_runner_download_url with runnerPath.",
+      "method": "POST",
+      "path": "/testRunner/uploadUrl",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "runnerName": {
+            "type": "string",
+            "description": "Test runner file name, e.g. 'UI+Tests-Runner.ipa'."
+          }
+        },
+        "required": [
+          "runnerName"
+        ]
+      }
+    },
+    {
+      "name": "create_test_runner_download_url",
+      "description": "Generate a pre-signed S3 download URL for an uploaded test runner; pass it as configuration.testRunner to start_native_test_session.",
+      "method": "POST",
+      "path": "/testRunner/downloadUrl",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "runnerPath": {
+            "type": "string",
+            "description": "runnerPath returned by create_test_runner_upload_url."
+          }
+        },
+        "required": [
+          "runnerPath"
+        ]
+      }
+    },
+    {
+      "name": "start_native_test_session",
+      "description": "Start a native XCUITest or UIAutomator test session on a Kobiton device (consumes device minutes). Note this endpoint lives at https://api.kobiton.com/hub/session (not under /v1). Returns the created session info; poll get_session for results.",
+      "method": "POST",
+      "path": "/hub/session",
+      "base_url": "https://api.kobiton.com",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "configuration": {
+            "type": "object",
+            "description": "Session configuration.",
+            "properties": {
+              "sessionName": {
+                "type": "string",
+                "description": "Session name."
+              },
+              "sessionDescription": {
+                "type": "string",
+                "description": "Session description."
+              },
+              "deviceName": {
+                "type": "string",
+                "description": "Device name to run on (from list_devices)."
+              },
+              "platformVersion": {
+                "type": "string",
+                "description": "Device platform version."
+              },
+              "deviceGroup": {
+                "type": "string",
+                "description": "Device group to pick the device from, e.g. KOBITON."
+              },
+              "app": {
+                "type": "string",
+                "description": "App under test: a downloadable URL or Kobiton store reference such as 'kobiton-store:v<versionId>'."
+              },
+              "testRunner": {
+                "type": "string",
+                "description": "Downloadable URL of the test runner (see create_test_runner_download_url)."
+              },
+              "testFramework": {
+                "type": "string",
+                "description": "Native test framework.",
+                "enum": [
+                  "UIAUTOMATOR",
+                  "XCUITEST"
+                ]
+              },
+              "sessionTimeout": {
+                "type": "number",
+                "description": "Session timeout."
+              },
+              "tests": {
+                "type": "string",
+                "description": "Tests to run (documented as a test list in string form; empty runs all tests)."
+              },
+              "testPlan": {
+                "type": "string",
+                "description": "Downloadable URL of an .xctestplan test plan."
+              }
+            },
+            "required": [
+              "deviceName",
+              "testFramework"
+            ]
+          }
+        },
+        "required": [
+          "configuration"
+        ]
+      }
+    },
+    {
+      "name": "create_reservation",
+      "description": "Reserve (soft-book) devices for a duration so no one else can use them. Multiple reservations are only possible for legacy desktop devices on private/local devices.",
+      "method": "POST",
+      "path": "/reservations",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "duration": {
+            "type": "integer",
+            "description": "Reservation length in seconds."
+          },
+          "udids": {
+            "type": "array",
+            "description": "UDIDs of the devices to reserve.",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "duration"
+        ]
+      }
+    },
+    {
+      "name": "get_reservation_status",
+      "description": "Get a reservation's status: Reserved, Cancelled or Expired.",
+      "method": "GET",
+      "path": "/reservations/{reservationId}/status",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "reservationId": {
+            "type": "integer",
+            "description": "Reservation ID (from create_reservation)."
+          }
+        },
+        "required": [
+          "reservationId"
+        ]
+      }
+    },
+    {
+      "name": "terminate_reservations",
+      "description": "Terminate one or more reservations in your organization, releasing the devices.",
+      "method": "POST",
+      "path": "/reservations/terminate",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "reservationIds": {
+            "type": "array",
+            "description": "Reservation IDs to terminate.",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "reservationIds"
+        ]
+      }
+    },
+    {
+      "name": "list_reservable_devices",
+      "description": "List private devices available for reservation, depending on the user's roles.",
+      "method": "GET",
+      "path": "/reservations/available-devices",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "deviceName": {
+            "type": "string",
+            "description": "Device name filter."
+          },
+          "manufacture": {
+            "type": "string",
+            "description": "Manufacturer filter."
+          },
+          "platformVersion": {
+            "type": "string",
+            "description": "Platform version filter."
+          },
+          "platformName": {
+            "type": "string",
+            "description": "Platform name filter, e.g. Android or iOS."
+          }
+        }
+      }
+    },
+    {
+      "name": "list_device_tags",
+      "description": "List the device tags defined in the organization.",
+      "method": "GET",
+      "path": "/tags",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    }
+  ]
+}

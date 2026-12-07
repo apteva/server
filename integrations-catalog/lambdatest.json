@@ -1,0 +1,1212 @@
+{
+  "slug": "lambdatest",
+  "name": "TestMu AI (formerly LambdaTest)",
+  "description": "TestMu AI (formerly LambdaTest) real-device cloud app automation API. Upload Android/iOS apps, Espresso/XCUITest test-suites and media, run Espresso and XCUITest builds on real phones or emulators, list devices and concurrency, and manage builds and sessions: status, stop, rename, delete, video, command/Appium/device/network logs and JUnit reports. Appium sessions themselves are driven via the WebDriver hub, not this REST API.",
+  "logo": "https://www.google.com/s2/favicons?domain=testmuai.com&sz=128",
+  "categories": [
+    "mobile",
+    "devices",
+    "testing",
+    "automation",
+    "qa",
+    "android",
+    "ios"
+  ],
+  "base_url": "https://mobile-api.lambdatest.com/mobile-automation/api/v1",
+  "auth": {
+    "types": [
+      "basic"
+    ],
+    "headers": {
+      "Authorization": "Basic {{basic_auth}}"
+    },
+    "credential_fields": [
+      {
+        "name": "username",
+        "label": "Username",
+        "description": "TestMu AI (LambdaTest) username, from Account Settings > Password & Security (accounts.lambdatest.com/security).",
+        "required": true
+      },
+      {
+        "name": "password",
+        "label": "Access Key",
+        "description": "TestMu AI (LambdaTest) access key from the same page.",
+        "type": "password",
+        "required": true
+      }
+    ]
+  },
+  "health_check": {
+    "tool": "get_concurrency"
+  },
+  "tools": [
+    {
+      "name": "list_devices",
+      "description": "List real devices available for app automation in a region (deviceName, platformName, platformVersion, status). Names feed the 'device' list of run_espresso_build / run_xcui_build and Appium capabilities.",
+      "method": "GET",
+      "path": "/list",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "region": {
+            "type": "string",
+            "description": "Data center region.",
+            "enum": [
+              "us",
+              "eu",
+              "ap"
+            ]
+          },
+          "os": {
+            "type": "string",
+            "description": "Restrict to one OS; omit for both.",
+            "enum": [
+              "android",
+              "ios"
+            ]
+          }
+        },
+        "required": [
+          "region"
+        ]
+      }
+    },
+    {
+      "name": "get_concurrency",
+      "description": "Get your account's app automation concurrency: max_concurrency, max_queue, running and queued sessions. Good credential check.",
+      "method": "GET",
+      "path": "/org/concurrency",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "upload_app",
+      "description": "Upload an Android (.apk/.aab) or iOS (.ipa) app for Appium tests on real devices (max 1 GB), from a file (appFile) or a public URL (url). Returns app_url (lt://APP...) to use as the 'app' capability.",
+      "method": "POST",
+      "path": "/app/upload/realDevice",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "appFile": {
+            "description": "File content to upload: a file/blob envelope, data URL or base64 string."
+          },
+          "filename": {
+            "type": "string",
+            "description": "Filename sent with the upload, including extension (e.g. app.apk, MyApp.ipa, tests.apk, image.png)."
+          },
+          "url": {
+            "type": "string",
+            "description": "Public URL of the app (alternative to appFile)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name of the app."
+          },
+          "custom_id": {
+            "type": "string",
+            "description": "Custom ID usable instead of the lt:// app URL in tests."
+          },
+          "storage": {
+            "type": "string",
+            "description": "How a URL upload is stored: 'url' (default) or 'file'.",
+            "enum": [
+              "url",
+              "file"
+            ]
+          },
+          "visibility": {
+            "type": "string",
+            "description": "'individual' (default) or 'team' to share with your organization.",
+            "enum": [
+              "individual",
+              "team"
+            ]
+          },
+          "release_notes": {
+            "type": "string",
+            "description": "Release notes (max 1100 characters; longer is truncated)."
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "base_url": "https://manual-api.lambdatest.com",
+      "multipart_form": {
+        "file_fields": {
+          "appFile": "appFile"
+        },
+        "field_names": [
+          "url",
+          "name",
+          "custom_id",
+          "storage",
+          "visibility",
+          "release_notes"
+        ]
+      },
+      "timeout_ms": 300000
+    },
+    {
+      "name": "upload_virtual_device_app",
+      "description": "Upload an Android (.apk/.aab) or iOS (.ipa) app for Appium tests on emulators/simulators (max 1 GB), from a file (appFile) or a public URL (url). Returns app_url (lt://APP...) to use as the 'app' capability.",
+      "method": "POST",
+      "path": "/app/upload/virtualDevice",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "appFile": {
+            "description": "File content to upload: a file/blob envelope, data URL or base64 string."
+          },
+          "filename": {
+            "type": "string",
+            "description": "Filename sent with the upload, including extension (e.g. app.apk, MyApp.ipa, tests.apk, image.png)."
+          },
+          "url": {
+            "type": "string",
+            "description": "Public URL of the app (alternative to appFile)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name of the app."
+          },
+          "custom_id": {
+            "type": "string",
+            "description": "Custom ID usable instead of the lt:// app URL in tests."
+          },
+          "storage": {
+            "type": "string",
+            "description": "How a URL upload is stored: 'url' (default) or 'file'.",
+            "enum": [
+              "url",
+              "file"
+            ]
+          },
+          "visibility": {
+            "type": "string",
+            "description": "'individual' (default) or 'team' to share with your organization.",
+            "enum": [
+              "individual",
+              "team"
+            ]
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "base_url": "https://manual-api.lambdatest.com",
+      "multipart_form": {
+        "file_fields": {
+          "appFile": "appFile"
+        },
+        "field_names": [
+          "url",
+          "name",
+          "custom_id",
+          "storage",
+          "visibility"
+        ]
+      },
+      "timeout_ms": 300000
+    },
+    {
+      "name": "upload_framework_file",
+      "description": "Upload an app or test-suite file for Espresso (Android) or XCUITest (iOS) runs. Upload both the app under test and the test-suite with this tool; each returns an app_id (lt://APP...) for run_espresso_build / run_xcui_build.",
+      "method": "POST",
+      "path": "/app/uploadFramework",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "appFile": {
+            "description": "File content to upload: a file/blob envelope, data URL or base64 string."
+          },
+          "filename": {
+            "type": "string",
+            "description": "Filename sent with the upload, including extension (e.g. app.apk, MyApp.ipa, tests.apk, image.png)."
+          },
+          "type": {
+            "type": "string",
+            "description": "Framework type of the file.",
+            "enum": [
+              "espresso-android",
+              "xcuit-ios"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name."
+          }
+        },
+        "required": [
+          "appFile",
+          "type"
+        ]
+      },
+      "base_url": "https://manual-api.lambdatest.com",
+      "multipart_form": {
+        "file_fields": {
+          "appFile": "appFile"
+        },
+        "field_names": [
+          "type",
+          "name"
+        ]
+      },
+      "timeout_ms": 300000
+    },
+    {
+      "name": "list_apps",
+      "description": "List uploaded apps by platform and access level (app_id, name, type, updated_at, shared).",
+      "method": "GET",
+      "path": "/app/data",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "App platform: android/ios (real devices) or emulator/simulator (virtual devices).",
+            "enum": [
+              "android",
+              "ios",
+              "emulator",
+              "simulator"
+            ]
+          },
+          "level": {
+            "type": "string",
+            "description": "'user' for your apps, 'organization' for the whole org.",
+            "enum": [
+              "user",
+              "organization"
+            ]
+          },
+          "offset": {
+            "type": "integer",
+            "description": "Number of records to skip (pagination).",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Number of records to return.",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "type",
+          "level"
+        ]
+      },
+      "base_url": "https://manual-api.lambdatest.com"
+    },
+    {
+      "name": "get_app_by_custom_id",
+      "description": "Get uploaded app records for a custom_id (app_id, type, url, name, md5_hash, patched URLs).",
+      "method": "GET",
+      "path": "/app/custom_id/{custom_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "custom_id": {
+            "type": "string",
+            "description": "custom_id set at upload."
+          },
+          "metadataPresent": {
+            "type": "boolean",
+            "description": "Whether to include metadata (true/false)."
+          }
+        },
+        "required": [
+          "custom_id",
+          "metadataPresent"
+        ]
+      },
+      "base_url": "https://manual-api.lambdatest.com"
+    },
+    {
+      "name": "download_app",
+      "description": "Download the binary (.apk/.aab/.ipa) of an uploaded app by its app ID.",
+      "method": "GET",
+      "path": "/app/{app_id}/download",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "app_id": {
+            "type": "string",
+            "description": "App ID, e.g. APP1016038711693231735315475."
+          }
+        },
+        "required": [
+          "app_id"
+        ]
+      },
+      "base_url": "https://manual-api.lambdatest.com",
+      "response_type": "binary",
+      "timeout_ms": 300000
+    },
+    {
+      "name": "delete_app",
+      "description": "Permanently delete a single uploaded app. Cannot be undone.",
+      "method": "DELETE",
+      "path": "/app/{app_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "app_id": {
+            "type": "string",
+            "description": "App ID, e.g. APP1016038711693231735315475."
+          }
+        },
+        "required": [
+          "app_id"
+        ]
+      },
+      "base_url": "https://manual-api.lambdatest.com"
+    },
+    {
+      "name": "delete_apps",
+      "description": "Permanently delete several uploaded apps at once (real or virtual). Cannot be undone.",
+      "method": "DELETE",
+      "path": "/app/delete",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "appIds": {
+            "type": "string",
+            "description": "Comma-separated app IDs, e.g. 'APPID1,APPID2'."
+          }
+        },
+        "required": [
+          "appIds"
+        ]
+      },
+      "base_url": "https://manual-api.lambdatest.com",
+      "request_transform": {
+        "type": "json_wrap",
+        "fields": [
+          "appIds"
+        ]
+      }
+    },
+    {
+      "name": "check_app_processing",
+      "description": "Check whether post-upload processing (patching for image injection / screenshot unblock) of an Android app is finished. Empty patched_url means still processing.",
+      "method": "POST",
+      "path": "/fetchpatchedapkurl",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "appId": {
+            "type": "string",
+            "description": "App ID from upload_app."
+          },
+          "imageInjectionEnabled": {
+            "type": "boolean",
+            "description": "Check image-injection readiness."
+          },
+          "screenshotUnblockEnabled": {
+            "type": "boolean",
+            "description": "Check screenshot-unblock readiness."
+          }
+        },
+        "required": [
+          "appId"
+        ]
+      }
+    },
+    {
+      "name": "upload_media",
+      "description": "Upload a media file (image, video, document or certificate) to inject/preload on devices. Returns media_url (lt://MEDIA...) for uploadMedia.",
+      "method": "POST",
+      "path": "/mfs/v1.0/media/upload",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "media_file": {
+            "description": "File content to upload: a file/blob envelope, data URL or base64 string."
+          },
+          "filename": {
+            "type": "string",
+            "description": "Filename sent with the upload, including extension (e.g. app.apk, MyApp.ipa, tests.apk, image.png)."
+          },
+          "type": {
+            "type": "string",
+            "description": "Media type: image, video, document or certificate. The API reference lists Image/Video/Documents/Certificate; the upload guide example sends 'image'."
+          },
+          "custom_id": {
+            "type": "string",
+            "description": "Optional custom identifier."
+          }
+        },
+        "required": [
+          "media_file"
+        ]
+      },
+      "base_url": "https://api.lambdatest.com",
+      "multipart_form": {
+        "file_fields": {
+          "media_file": "media_file"
+        },
+        "field_names": [
+          "type",
+          "custom_id"
+        ]
+      },
+      "timeout_ms": 300000
+    },
+    {
+      "name": "list_media",
+      "description": "List uploaded media files for your organization (media_url, media_id, name, type).",
+      "method": "GET",
+      "path": "/mfs/v1.0/media/list",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "custom_id": {
+            "type": "string",
+            "description": "Filter by custom ID."
+          },
+          "type": {
+            "type": "string",
+            "description": "Filter by media type.",
+            "enum": [
+              "image",
+              "video",
+              "doc",
+              "cert"
+            ]
+          }
+        }
+      },
+      "base_url": "https://api.lambdatest.com"
+    },
+    {
+      "name": "delete_media",
+      "description": "Permanently delete an uploaded media file. Cannot be undone.",
+      "method": "DELETE",
+      "path": "/mfs/v1.0/media/{media_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "media_id": {
+            "type": "string",
+            "description": "media_id from list_media."
+          }
+        },
+        "required": [
+          "media_id"
+        ]
+      },
+      "base_url": "https://api.lambdatest.com"
+    },
+    {
+      "name": "run_espresso_build",
+      "description": "Start an Espresso build on real (or virtual) Android devices. Consumes paid device minutes/concurrency. Returns buildId.",
+      "method": "POST",
+      "path": "/framework/v1/espresso/build",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": "string",
+            "description": "App ID from upload_framework_file (type espresso-android/xcuit-ios for the app under test), e.g. lt://APP...."
+          },
+          "testSuite": {
+            "type": "string",
+            "description": "Test-suite ID from upload_framework_file, e.g. lt://APP...."
+          },
+          "device": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Devices as 'DeviceName-OSVersion', e.g. \"Galaxy S21 5G-12\". Multiple entries run in parallel. See list_devices."
+          },
+          "build": {
+            "type": "string",
+            "description": "Build name shown on the dashboard."
+          },
+          "queueTimeout": {
+            "type": "integer",
+            "description": "Seconds to wait in the queue for devices (max 10800)."
+          },
+          "idleTimeout": {
+            "type": "integer",
+            "description": "Max running time in seconds of a test in the build (e.g. 150)."
+          },
+          "network": {
+            "type": "boolean",
+            "description": "Capture network logs."
+          },
+          "video": {
+            "type": "boolean",
+            "description": "Record video for every test."
+          },
+          "geoLocation": {
+            "type": "string",
+            "description": "Two-letter country code for IP geolocation, e.g. 'FR' (mutually exclusive with tunnel)."
+          },
+          "tunnel": {
+            "type": "boolean",
+            "description": "Route traffic through a LambdaTest tunnel."
+          },
+          "tunnelName": {
+            "type": "string",
+            "description": "Name of the tunnel to use when tunnel=true."
+          },
+          "enableBluetooth": {
+            "type": "boolean",
+            "description": "Enable Bluetooth during the session."
+          },
+          "isVirtualDevice": {
+            "type": "boolean",
+            "description": "Run on emulators/simulators instead of real devices."
+          },
+          "retries": {
+            "type": "integer",
+            "description": "Automatic retries for failed tests (max 5).",
+            "minimum": 0,
+            "maximum": 5
+          },
+          "region": {
+            "type": "string",
+            "description": "Data center region.",
+            "enum": [
+              "US",
+              "EU",
+              "AP"
+            ]
+          },
+          "testRemarks": {
+            "type": "boolean",
+            "description": "Surface failure remarks at the top of the dashboard."
+          },
+          "uploadMedia": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "lt://MEDIA... URLs from upload_media to preload on the device (up to 10)."
+          },
+          "deviceLog": {
+            "type": "boolean",
+            "description": "Capture device logs."
+          },
+          "class": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Only run these fully-qualified test classes."
+          },
+          "package": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Only run tests in these packages."
+          },
+          "filters": {
+            "type": "object",
+            "description": "Test filters, e.g. {\"annotation\": [\"com.example.MyAnnotation\"]}.",
+            "additionalProperties": true
+          },
+          "disableAnimation": {
+            "type": "boolean",
+            "description": "Disable device animations."
+          },
+          "clearPackageData": {
+            "type": "boolean",
+            "description": "Clear app data after each test."
+          },
+          "singleRunnerInvocation": {
+            "type": "boolean",
+            "description": "Run all tests in a single test-runner invocation (faster)."
+          },
+          "networkProfile": {
+            "type": "string",
+            "description": "Network throttling profile, e.g. '2g-gprs-good' (requires network=true)."
+          }
+        },
+        "required": [
+          "app",
+          "testSuite",
+          "device",
+          "build"
+        ]
+      },
+      "base_url": "https://mobile-api.lambdatest.com"
+    },
+    {
+      "name": "run_xcui_build",
+      "description": "Start an XCUITest build on real (or virtual) iOS devices. Consumes paid device minutes/concurrency. Returns buildId.",
+      "method": "POST",
+      "path": "/framework/v1/xcui/build",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": "string",
+            "description": "App ID from upload_framework_file (type espresso-android/xcuit-ios for the app under test), e.g. lt://APP...."
+          },
+          "testSuite": {
+            "type": "string",
+            "description": "Test-suite ID from upload_framework_file, e.g. lt://APP...."
+          },
+          "device": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Devices as 'DeviceName-OSVersion', e.g. \"iPhone 11-14\". Multiple entries run in parallel. See list_devices."
+          },
+          "build": {
+            "type": "string",
+            "description": "Build name shown on the dashboard."
+          },
+          "queueTimeout": {
+            "type": "integer",
+            "description": "Seconds to wait in the queue for devices (max 10800)."
+          },
+          "idleTimeout": {
+            "type": "integer",
+            "description": "Max running time in seconds of a test in the build (e.g. 150)."
+          },
+          "network": {
+            "type": "boolean",
+            "description": "Capture network logs."
+          },
+          "video": {
+            "type": "boolean",
+            "description": "Record video for every test."
+          },
+          "geoLocation": {
+            "type": "string",
+            "description": "Two-letter country code for IP geolocation, e.g. 'FR' (mutually exclusive with tunnel)."
+          },
+          "tunnel": {
+            "type": "boolean",
+            "description": "Route traffic through a LambdaTest tunnel."
+          },
+          "tunnelName": {
+            "type": "string",
+            "description": "Name of the tunnel to use when tunnel=true."
+          },
+          "enableBluetooth": {
+            "type": "boolean",
+            "description": "Enable Bluetooth during the session."
+          },
+          "isVirtualDevice": {
+            "type": "boolean",
+            "description": "Run on emulators/simulators instead of real devices."
+          },
+          "retries": {
+            "type": "integer",
+            "description": "Automatic retries for failed tests (max 5).",
+            "minimum": 0,
+            "maximum": 5
+          },
+          "region": {
+            "type": "string",
+            "description": "Data center region.",
+            "enum": [
+              "US",
+              "EU",
+              "AP"
+            ]
+          },
+          "testRemarks": {
+            "type": "boolean",
+            "description": "Surface failure remarks at the top of the dashboard."
+          },
+          "uploadMedia": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "lt://MEDIA... URLs from upload_media to preload on the device (up to 10)."
+          },
+          "devicelog": {
+            "type": "boolean",
+            "description": "Capture device logs."
+          },
+          "only-testing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Only run these tests: 'Class' or 'Class/testName'. Not combinable with skip-testing."
+          },
+          "skip-testing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Skip these tests: 'Class' or 'Class/testName'."
+          },
+          "resignApp": {
+            "type": "boolean",
+            "description": "Set false to keep enterprise signing (default re-signs)."
+          }
+        },
+        "required": [
+          "app",
+          "testSuite",
+          "device",
+          "build"
+        ]
+      },
+      "base_url": "https://mobile-api.lambdatest.com"
+    },
+    {
+      "name": "get_framework_build_sessions",
+      "description": "Get per-test results of an Espresso/XCUITest build (test_id, class_name, test_name, status, retry_count, duration) when include_session=true.",
+      "method": "GET",
+      "path": "/framework/builds/{build_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "build_id": {
+            "type": "integer",
+            "description": "Build ID (build_id), from list_builds or the buildId returned by run_espresso_build / run_xcui_build."
+          },
+          "include_session": {
+            "type": "boolean",
+            "description": "Include per-test session details (default false)."
+          },
+          "latest_attempt_only": {
+            "type": "boolean",
+            "description": "Only the latest retry attempt per test (default false)."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Records per page (1-500, default 500).",
+            "minimum": 1,
+            "maximum": 500
+          },
+          "offset": {
+            "type": "integer",
+            "description": "Number of records to skip (pagination).",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "build_id"
+        ]
+      }
+    },
+    {
+      "name": "get_framework_build_junit_report",
+      "description": "Get the JUnit XML report of a (non-sharded) Espresso/XCUITest build.",
+      "method": "GET",
+      "path": "/framework/builds/{build_id}/report/",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "build_id": {
+            "type": "integer",
+            "description": "Build ID (build_id), from list_builds or the buildId returned by run_espresso_build / run_xcui_build."
+          },
+          "encoder": {
+            "type": "boolean",
+            "description": "Set true to skip server-side decoding if the XML is invalid (default false)."
+          }
+        },
+        "required": [
+          "build_id"
+        ]
+      }
+    },
+    {
+      "name": "list_builds",
+      "description": "List app automation builds (build_id, name, status_ind, user, timestamps, tags).",
+      "method": "GET",
+      "path": "/builds",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "description": "Number of records to skip (pagination).",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Number of records to return.",
+            "minimum": 1
+          },
+          "status": {
+            "type": "string",
+            "description": "Comma-separated statuses: running, queued, completed, timeout, error."
+          },
+          "fromdate": {
+            "type": "string",
+            "description": "Only include items executed on/after this date (YYYY-MM-DD)."
+          },
+          "todate": {
+            "type": "string",
+            "description": "Only include items executed on/before this date (YYYY-MM-DD)."
+          },
+          "sort": {
+            "type": "string",
+            "description": "Sort keys, e.g. 'asc.user_id' or 'desc.start_date'."
+          }
+        }
+      }
+    },
+    {
+      "name": "get_build",
+      "description": "Get details of a build.",
+      "method": "GET",
+      "path": "/builds/{build_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "build_id": {
+            "type": "integer",
+            "description": "Build ID (build_id), from list_builds or the buildId returned by run_espresso_build / run_xcui_build."
+          }
+        },
+        "required": [
+          "build_id"
+        ]
+      }
+    },
+    {
+      "name": "update_build",
+      "description": "Rename a build and/or set its result.",
+      "method": "PATCH",
+      "path": "/builds/{build_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "build_id": {
+            "type": "integer",
+            "description": "Build ID (build_id), from list_builds or the buildId returned by run_espresso_build / run_xcui_build."
+          },
+          "name": {
+            "type": "string",
+            "description": "New build name."
+          },
+          "build_result": {
+            "type": "string",
+            "description": "Build result label."
+          }
+        },
+        "required": [
+          "build_id"
+        ]
+      }
+    },
+    {
+      "name": "stop_build",
+      "description": "Stop a running build and its sessions.",
+      "method": "PUT",
+      "path": "/builds/{build_id}/stop",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "build_id": {
+            "type": "integer",
+            "description": "Build ID (build_id), from list_builds or the buildId returned by run_espresso_build / run_xcui_build."
+          }
+        },
+        "required": [
+          "build_id"
+        ]
+      }
+    },
+    {
+      "name": "delete_build",
+      "description": "Permanently delete a build from the dashboard. Cannot be undone.",
+      "method": "DELETE",
+      "path": "/builds/{build_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "build_id": {
+            "type": "integer",
+            "description": "Build ID (build_id), from list_builds or the buildId returned by run_espresso_build / run_xcui_build."
+          }
+        },
+        "required": [
+          "build_id"
+        ]
+      }
+    },
+    {
+      "name": "list_sessions",
+      "description": "List app automation test sessions with filters.",
+      "method": "GET",
+      "path": "/sessions",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "build_id": {
+            "type": "integer",
+            "description": "Build ID (build_id), from list_builds or the buildId returned by run_espresso_build / run_xcui_build."
+          },
+          "username": {
+            "type": "string",
+            "description": "Filter by username."
+          },
+          "offset": {
+            "type": "integer",
+            "description": "Number of records to skip (pagination).",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Number of records to return.",
+            "minimum": 1
+          },
+          "status": {
+            "type": "string",
+            "description": "Comma-separated statuses: queued, completed, passed, failed, timeout, error, lambda error."
+          },
+          "fromdate": {
+            "type": "string",
+            "description": "Only include items executed on/after this date (YYYY-MM-DD)."
+          },
+          "todate": {
+            "type": "string",
+            "description": "Only include items executed on/before this date (YYYY-MM-DD)."
+          },
+          "sort": {
+            "type": "string",
+            "description": "Sort keys, e.g. 'asc.user_id,desc.duration'."
+          }
+        }
+      }
+    },
+    {
+      "name": "get_session",
+      "description": "Get a session's details: name, status, device/OS, duration and links to all its logs and video.",
+      "method": "GET",
+      "path": "/sessions/{session_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "Test session ID (test_id), from list_sessions / get_framework_build_sessions or the Appium session ID."
+          }
+        },
+        "required": [
+          "session_id"
+        ]
+      }
+    },
+    {
+      "name": "update_session",
+      "description": "Update a session's name and/or status (passed/failed) and custom data.",
+      "method": "PATCH",
+      "path": "/sessions/{session_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "Test session ID (test_id), from list_sessions / get_framework_build_sessions or the Appium session ID."
+          },
+          "name": {
+            "type": "string",
+            "description": "New session name."
+          },
+          "status_ind": {
+            "type": "string",
+            "description": "Session status.",
+            "enum": [
+              "passed",
+              "failed"
+            ]
+          },
+          "custom_data": {
+            "type": "object",
+            "description": "Custom key-value data to attach.",
+            "additionalProperties": true
+          }
+        },
+        "required": [
+          "session_id"
+        ]
+      }
+    },
+    {
+      "name": "stop_session",
+      "description": "Stop a running test session.",
+      "method": "PUT",
+      "path": "/sessions/{test_id}/stop",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "test_id": {
+            "type": "string",
+            "description": "Test session ID (test_id), from list_sessions / get_framework_build_sessions or the Appium session ID."
+          }
+        },
+        "required": [
+          "test_id"
+        ]
+      }
+    },
+    {
+      "name": "delete_session",
+      "description": "Permanently delete a test session. Cannot be undone.",
+      "method": "DELETE",
+      "path": "/sessions/{session_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "Test session ID (test_id), from list_sessions / get_framework_build_sessions or the Appium session ID."
+          }
+        },
+        "required": [
+          "session_id"
+        ]
+      }
+    },
+    {
+      "name": "get_session_video",
+      "description": "Get the recorded video URL of a session (url, view_video_url).",
+      "method": "GET",
+      "path": "/sessions/{session_id}/video",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "Test session ID (test_id), from list_sessions / get_framework_build_sessions or the Appium session ID."
+          }
+        },
+        "required": [
+          "session_id"
+        ]
+      }
+    },
+    {
+      "name": "get_session_command_logs",
+      "description": "Get all executed commands of a session (method, path, request/response bodies, durations).",
+      "method": "GET",
+      "path": "/sessions/{session_id}/log/command",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "Test session ID (test_id), from list_sessions / get_framework_build_sessions or the Appium session ID."
+          },
+          "pageoffset": {
+            "type": "integer",
+            "description": "Number of records to skip (pagination).",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Number of records to return.",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "session_id"
+        ]
+      }
+    },
+    {
+      "name": "get_session_appium_logs",
+      "description": "Get the Appium server log (grid requests/responses) of a session.",
+      "method": "GET",
+      "path": "/sessions/{session_id}/log/appium",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "Test session ID (test_id), from list_sessions / get_framework_build_sessions or the Appium session ID."
+          }
+        },
+        "required": [
+          "session_id"
+        ]
+      }
+    },
+    {
+      "name": "get_session_device_logs",
+      "description": "Get device logs (errors thrown by the app) of a session.",
+      "method": "GET",
+      "path": "/sessions/{session_id}/log/devicelog",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "Test session ID (test_id), from list_sessions / get_framework_build_sessions or the Appium session ID."
+          }
+        },
+        "required": [
+          "session_id"
+        ]
+      }
+    },
+    {
+      "name": "download_session_device_logs_zip",
+      "description": "Download all device logs, including custom logs, of a session as a .zip.",
+      "method": "GET",
+      "path": "/sessions/{session_id}/log/devicelogzip",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "Test session ID (test_id), from list_sessions / get_framework_build_sessions or the Appium session ID."
+          }
+        },
+        "required": [
+          "session_id"
+        ]
+      },
+      "response_type": "binary",
+      "timeout_ms": 120000
+    },
+    {
+      "name": "get_session_network_logs",
+      "description": "Get the network log (HAR-like entries of requested URLs) of a session.",
+      "method": "GET",
+      "path": "/sessions/{session_id}/log/network",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "Test session ID (test_id), from list_sessions / get_framework_build_sessions or the Appium session ID."
+          }
+        },
+        "required": [
+          "session_id"
+        ]
+      }
+    },
+    {
+      "name": "get_session_app_url",
+      "description": "Get the app URL used by a session.",
+      "method": "GET",
+      "path": "/metadata/{session_id}/details",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "Test session ID (test_id), from list_sessions / get_framework_build_sessions or the Appium session ID."
+          }
+        },
+        "required": [
+          "session_id"
+        ]
+      }
+    }
+  ]
+}

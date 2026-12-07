@@ -1,0 +1,1360 @@
+{
+  "slug": "browserstack",
+  "name": "BrowserStack App Automate",
+  "description": "Real-device mobile app testing cloud. Upload Android/iOS apps, test-suites and media, run Espresso and XCUITest builds on real phones and tablets, list devices, check plan/parallel usage, and inspect Appium builds and sessions with status, text/device/Appium/network/crash logs, profiling, JUnit reports and XCUITest result bundles. Also covers App Live app uploads. Appium sessions themselves are driven via the WebDriver hub, not this REST API.",
+  "logo": "https://www.google.com/s2/favicons?domain=browserstack.com&sz=128",
+  "categories": [
+    "mobile",
+    "devices",
+    "testing",
+    "automation",
+    "qa",
+    "android",
+    "ios"
+  ],
+  "base_url": "https://api-cloud.browserstack.com",
+  "auth": {
+    "types": [
+      "basic"
+    ],
+    "headers": {
+      "Authorization": "Basic {{basic_auth}}"
+    },
+    "credential_fields": [
+      {
+        "name": "username",
+        "label": "Username",
+        "description": "BrowserStack username, shown under Account > Settings > Access Key (or the App Automate dashboard 'Access Key' menu).",
+        "required": true
+      },
+      {
+        "name": "password",
+        "label": "Access Key",
+        "description": "BrowserStack access key for that username (Account > Settings > Access Key).",
+        "type": "password",
+        "required": true
+      }
+    ]
+  },
+  "health_check": {
+    "tool": "get_plan"
+  },
+  "tools": [
+    {
+      "name": "get_plan",
+      "description": "Get App Automate plan details: plan name, running/max parallel sessions, queued sessions. Good credential check.",
+      "method": "GET",
+      "path": "/app-automate/plan.json",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "list_devices",
+      "description": "List real devices available to App Automate (os, os_version, device name). Device names are used as 'Device-OSVersion' in run_espresso_build / run_xcuitest_build and Appium capabilities.",
+      "method": "GET",
+      "path": "/app-automate/devices.json",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "upload_app",
+      "description": "Upload an Android (.apk/.aab/.xapk) or iOS (.ipa) app for App Automate (Appium, Espresso, XCUITest, etc.), from a file or a public URL. Max 1 GB; rate limited to 5 uploads/min; apps are deleted 30 days after last use. Returns app_url (bs://...).",
+      "method": "POST",
+      "path": "/app-automate/upload",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "description": "File content to upload: a file/blob envelope, data URL or base64 string."
+          },
+          "filename": {
+            "type": "string",
+            "description": "Filename to send with the uploaded file, including extension (e.g. app-release.apk, MyApp.ipa, tests.zip). BrowserStack uses the extension to detect the file type."
+          },
+          "url": {
+            "type": "string",
+            "description": "Public URL of the app file (alternative to file)."
+          },
+          "custom_id": {
+            "type": "string",
+            "description": "Optional custom ID (max 100 chars, A-Z a-z 0-9 . - _) you can later use instead of the bs:// URL."
+          },
+          "ios_keychain_support": {
+            "type": "string",
+            "description": "iOS only: 'true' to clear keychain data after each session.",
+            "enum": [
+              "true",
+              "false"
+            ]
+          },
+          "ios_app_groups_support": {
+            "type": "string",
+            "description": "iOS only: 'true' to keep the app groups entitlement when re-signing.",
+            "enum": [
+              "true",
+              "false"
+            ]
+          },
+          "data": {
+            "type": "string",
+            "description": "Optional JSON string of upload options, e.g. '{\"url\":\"https://...\",\"custom_id\":\"MyApp\"}'."
+          }
+        }
+      },
+      "multipart_form": {
+        "file_fields": {
+          "file": "file"
+        },
+        "field_names": [
+          "url",
+          "custom_id",
+          "ios_keychain_support",
+          "ios_app_groups_support",
+          "data"
+        ]
+      },
+      "timeout_ms": 300000
+    },
+    {
+      "name": "list_recent_apps",
+      "description": "List apps recently uploaded by you to App Automate (app_name, app_version, app_url, app_id, custom_id, uploaded_at).",
+      "method": "GET",
+      "path": "/app-automate/recent_apps",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "Number of results to return (default 10, max 100).",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "offset": {
+            "type": "integer",
+            "description": "Number of results to skip; use with limit for pagination.",
+            "minimum": 0
+          },
+          "custom_id": {
+            "type": "string",
+            "description": "Filter by custom_id."
+          }
+        }
+      }
+    },
+    {
+      "name": "delete_app",
+      "description": "Permanently delete an uploaded App Automate app. Cannot be undone.",
+      "method": "DELETE",
+      "path": "/app-automate/app/delete/{app_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "app_id": {
+            "type": "string",
+            "description": "App ID: the hash after bs:// in app_url (without the bs:// prefix)."
+          }
+        },
+        "required": [
+          "app_id"
+        ]
+      }
+    },
+    {
+      "name": "upload_media",
+      "description": "Upload a media/test-data file (image up to 10 MB, video up to 50 MB, or document up to 15 MB) to preload onto devices. Returns media_url (media://...) for the uploadMedia option / capability. Files are kept 30 days.",
+      "method": "POST",
+      "path": "/app-automate/upload-media",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "description": "File content to upload: a file/blob envelope, data URL or base64 string."
+          },
+          "filename": {
+            "type": "string",
+            "description": "Filename to send with the uploaded file, including extension (e.g. app-release.apk, MyApp.ipa, tests.zip). BrowserStack uses the extension to detect the file type."
+          },
+          "custom_id": {
+            "type": "string",
+            "description": "Optional custom ID (max 100 chars, A-Z a-z 0-9 . - _) you can later use instead of the bs:// URL."
+          }
+        },
+        "required": [
+          "file"
+        ]
+      },
+      "multipart_form": {
+        "file_fields": {
+          "file": "file"
+        },
+        "field_names": [
+          "custom_id"
+        ]
+      },
+      "timeout_ms": 300000
+    },
+    {
+      "name": "list_recent_media",
+      "description": "List media files you uploaded recently (media_name, media_url, media_id, custom_id).",
+      "method": "GET",
+      "path": "/app-automate/recent_media_files",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "Number of results (default 20, max 100).",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "offset": {
+            "type": "integer",
+            "description": "Number of results to skip; use with limit for pagination.",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "delete_media",
+      "description": "Permanently delete an uploaded media file. Cannot be undone.",
+      "method": "DELETE",
+      "path": "/app-automate/custom_media/delete/{media_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "media_id": {
+            "type": "string",
+            "description": "media_id from upload_media / list_recent_media."
+          }
+        },
+        "required": [
+          "media_id"
+        ]
+      }
+    },
+    {
+      "name": "list_builds",
+      "description": "List recent App Automate (Appium) builds with name, status, duration and hashed_id.",
+      "method": "GET",
+      "path": "/app-automate/builds.json",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "Number of results to return (default 10, max 100).",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "offset": {
+            "type": "integer",
+            "description": "Number of results to skip; use with limit for pagination.",
+            "minimum": 0
+          },
+          "status": {
+            "type": "string",
+            "description": "Filter by status.",
+            "enum": [
+              "running",
+              "done",
+              "timeout",
+              "failed"
+            ]
+          },
+          "projectId": {
+            "type": "integer",
+            "description": "Filter by project ID."
+          }
+        }
+      }
+    },
+    {
+      "name": "list_build_sessions",
+      "description": "List sessions in an App Automate (Appium) build, with device, OS, status, reason and links to logs and video.",
+      "method": "GET",
+      "path": "/app-automate/builds/{build_id}/sessions.json",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "build_id": {
+            "type": "string",
+            "description": "App Automate build ID (hashed_id), from list_builds / list_build_sessions / get_session."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "Number of results to return (default 10, max 100).",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "offset": {
+            "type": "integer",
+            "description": "Number of results to skip; use with limit for pagination.",
+            "minimum": 0
+          },
+          "status": {
+            "type": "string",
+            "description": "Filter by status.",
+            "enum": [
+              "running",
+              "done",
+              "timeout",
+              "failed"
+            ]
+          }
+        },
+        "required": [
+          "build_id"
+        ]
+      }
+    },
+    {
+      "name": "update_build",
+      "description": "Rename an App Automate build and/or set its build tag. Pass build_tag as an empty string to remove the tag.",
+      "method": "PUT",
+      "path": "/app-automate/builds/{build_id}.json",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "build_id": {
+            "type": "string",
+            "description": "App Automate build ID (hashed_id), from list_builds / list_build_sessions / get_session."
+          },
+          "name": {
+            "type": "string",
+            "description": "New build name (max 255 chars)."
+          },
+          "build_tag": {
+            "type": "string",
+            "description": "Build tag; empty string removes it."
+          }
+        },
+        "required": [
+          "build_id"
+        ]
+      }
+    },
+    {
+      "name": "delete_build",
+      "description": "Permanently delete an App Automate build and its sessions. Cannot be undone.",
+      "method": "DELETE",
+      "path": "/app-automate/builds/{build_id}.json",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "build_id": {
+            "type": "string",
+            "description": "App Automate build ID (hashed_id), from list_builds / list_build_sessions / get_session."
+          }
+        },
+        "required": [
+          "build_id"
+        ]
+      }
+    },
+    {
+      "name": "get_session",
+      "description": "Get an App Automate (Appium) session's details: device, OS, status, reason, duration, app details and URLs for logs, video, device and crash logs.",
+      "method": "GET",
+      "path": "/app-automate/sessions/{session_id}.json",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "Session ID (hashed_id), from list_build_sessions or the Appium session ID of your WebDriver run."
+          }
+        },
+        "required": [
+          "session_id"
+        ]
+      }
+    },
+    {
+      "name": "update_session",
+      "description": "Mark an App Automate session as passed/failed (with a reason) and/or rename it.",
+      "method": "PUT",
+      "path": "/app-automate/sessions/{session_id}.json",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "Session ID (hashed_id), from list_build_sessions or the Appium session ID of your WebDriver run."
+          },
+          "status": {
+            "type": "string",
+            "description": "Test result to record.",
+            "enum": [
+              "passed",
+              "failed"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "description": "Reason for the status (max 256 chars)."
+          },
+          "name": {
+            "type": "string",
+            "description": "New session name."
+          }
+        },
+        "required": [
+          "session_id"
+        ]
+      }
+    },
+    {
+      "name": "delete_session",
+      "description": "Permanently delete an App Automate session. Cannot be undone.",
+      "method": "DELETE",
+      "path": "/app-automate/sessions/{session_id}.json",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "description": "Session ID (hashed_id), from list_build_sessions or the Appium session ID of your WebDriver run."
+          }
+        },
+        "required": [
+          "session_id"
+        ]
+      }
+    },
+    {
+      "name": "get_session_device_logs",
+      "description": "Download the device (OS system) logs of an App Automate (Appium) session as text.",
+      "method": "GET",
+      "path": "/app-automate/builds/{build_id}/sessions/{session_id}/devicelogs",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "build_id": {
+            "type": "string",
+            "description": "App Automate build ID (hashed_id), from list_builds / list_build_sessions / get_session."
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Session ID (hashed_id), from list_build_sessions or the Appium session ID of your WebDriver run."
+          }
+        },
+        "required": [
+          "build_id",
+          "session_id"
+        ]
+      }
+    },
+    {
+      "name": "get_session_appium_logs",
+      "description": "Download the Appium server logs of an App Automate (Appium) session as text.",
+      "method": "GET",
+      "path": "/app-automate/builds/{build_id}/sessions/{session_id}/appiumlogs",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "build_id": {
+            "type": "string",
+            "description": "App Automate build ID (hashed_id), from list_builds / list_build_sessions / get_session."
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Session ID (hashed_id), from list_build_sessions or the Appium session ID of your WebDriver run."
+          }
+        },
+        "required": [
+          "build_id",
+          "session_id"
+        ]
+      }
+    },
+    {
+      "name": "get_session_network_logs",
+      "description": "Download the network logs (HAR; only if networkLogs was enabled) of an App Automate (Appium) session as text.",
+      "method": "GET",
+      "path": "/app-automate/builds/{build_id}/sessions/{session_id}/networklogs",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "build_id": {
+            "type": "string",
+            "description": "App Automate build ID (hashed_id), from list_builds / list_build_sessions / get_session."
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Session ID (hashed_id), from list_build_sessions or the Appium session ID of your WebDriver run."
+          }
+        },
+        "required": [
+          "build_id",
+          "session_id"
+        ]
+      }
+    },
+    {
+      "name": "get_session_crash_logs",
+      "description": "Download the crash reports of an App Automate (Appium) session as text.",
+      "method": "GET",
+      "path": "/app-automate/builds/{build_id}/sessions/{session_id}/crashlogs",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "build_id": {
+            "type": "string",
+            "description": "App Automate build ID (hashed_id), from list_builds / list_build_sessions / get_session."
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Session ID (hashed_id), from list_build_sessions or the Appium session ID of your WebDriver run."
+          }
+        },
+        "required": [
+          "build_id",
+          "session_id"
+        ]
+      }
+    },
+    {
+      "name": "get_session_app_profiling",
+      "description": "Get app performance profiling (v2) for a session: CPU, memory, battery, disk/network IO, UI rendering, screen load and detected issues.",
+      "method": "GET",
+      "path": "/app-automate/builds/{build_id}/sessions/{session_id}/appprofiling/v2",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "build_id": {
+            "type": "string",
+            "description": "App Automate build ID (hashed_id), from list_builds / list_build_sessions / get_session."
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Session ID (hashed_id), from list_build_sessions or the Appium session ID of your WebDriver run."
+          }
+        },
+        "required": [
+          "build_id",
+          "session_id"
+        ]
+      }
+    },
+    {
+      "name": "upload_espresso_test_suite",
+      "description": "Upload a Espresso test-suite (Android test .apk) from a file or a public URL. Returns test_suite_url (bs://...) for run_espresso_build. Rate limited to 5 uploads/min; suites expire after 30 days.",
+      "method": "POST",
+      "path": "/app-automate/espresso/v2/test-suite",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "description": "File content to upload: a file/blob envelope, data URL or base64 string."
+          },
+          "filename": {
+            "type": "string",
+            "description": "Filename to send with the uploaded file, including extension (e.g. app-release.apk, MyApp.ipa, tests.zip). BrowserStack uses the extension to detect the file type."
+          },
+          "url": {
+            "type": "string",
+            "description": "Public URL of the Android test .apk file (alternative to file)."
+          },
+          "custom_id": {
+            "type": "string",
+            "description": "Optional custom ID (max 100 chars, A-Z a-z 0-9 . - _) you can later use instead of the bs:// URL."
+          }
+        }
+      },
+      "multipart_form": {
+        "file_fields": {
+          "file": "file"
+        },
+        "field_names": [
+          "url",
+          "custom_id"
+        ]
+      },
+      "timeout_ms": 300000
+    },
+    {
+      "name": "list_espresso_test_suites",
+      "description": "List uploaded Espresso test-suites.",
+      "method": "GET",
+      "path": "/app-automate/espresso/v2/test-suites",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "Number of results to return (default 10, max 100).",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "offset": {
+            "type": "integer",
+            "description": "Number of results to skip; use with limit for pagination.",
+            "minimum": 0
+          },
+          "custom_id": {
+            "type": "string",
+            "description": "Filter by exact custom_id (case-sensitive)."
+          }
+        }
+      }
+    },
+    {
+      "name": "delete_espresso_test_suite",
+      "description": "Permanently delete an uploaded Espresso test-suite. Cannot be undone.",
+      "method": "DELETE",
+      "path": "/app-automate/espresso/v2/test-suites/{test_suite_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "test_suite_id": {
+            "type": "string",
+            "description": "test_suite_id from upload_espresso_test_suite / list_espresso_test_suites."
+          }
+        },
+        "required": [
+          "test_suite_id"
+        ]
+      }
+    },
+    {
+      "name": "run_espresso_build",
+      "description": "Start a Espresso build: runs the test-suite against the app on the given real devices. Consumes paid device minutes/parallels. Returns build_id for get_espresso_build.",
+      "method": "POST",
+      "path": "/app-automate/espresso/v2/build",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": "string",
+            "description": "bs:// app URL (from upload_app) or the app's custom_id."
+          },
+          "testSuite": {
+            "type": "string",
+            "description": "bs:// test-suite URL (from upload_espresso_test_suite) or its custom_id."
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Devices to run on, as 'Device Name-OS version' strings, e.g. \"Google Pixel 7-13.0\". Get names from list_devices. Each device runs a parallel session (consumes plan parallels/minutes)."
+          },
+          "shards": {
+            "type": "object",
+            "description": "Test sharding config: {numberOfShards (int, required), deviceSelection: 'all'|'any'|'oneToOne', mapping: [{name, strategy, values[], device}]}. Strategies: class, package, annotation, size.",
+            "additionalProperties": true
+          },
+          "project": {
+            "type": "string",
+            "description": "Project name (letters, digits, . : _ only)."
+          },
+          "customBuildName": {
+            "type": "string",
+            "description": "Custom build name shown on the dashboard."
+          },
+          "buildTag": {
+            "type": "string",
+            "description": "Build tag for filtering on the dashboard."
+          },
+          "callbackURL": {
+            "type": "string",
+            "description": "URL BrowserStack POSTs the build results to when the build finishes."
+          },
+          "projectNotifyURL": {
+            "type": "string",
+            "description": "URL notified when all builds of the project finish (use with project)."
+          },
+          "networkLogs": {
+            "type": "boolean",
+            "description": "Capture network logs (default false)."
+          },
+          "deviceLogs": {
+            "type": "boolean",
+            "description": "Capture device logs (default false)."
+          },
+          "debugscreenshots": {
+            "type": "boolean",
+            "description": "Capture screenshots for each test (default false)."
+          },
+          "video": {
+            "type": "boolean",
+            "description": "Record video (default true)."
+          },
+          "appProfiling": {
+            "type": "boolean",
+            "description": "Collect app performance profiling data (default false)."
+          },
+          "gpsLocation": {
+            "type": "string",
+            "description": "GPS coordinates 'lat,long', e.g. '40.730610,-73.935242'."
+          },
+          "geoLocation": {
+            "type": "string",
+            "description": "Two-letter country code for IP geolocation, e.g. 'FR'."
+          },
+          "networkProfile": {
+            "type": "string",
+            "description": "Predefined network throttling profile, e.g. '2g-gprs-good'."
+          },
+          "customNetwork": {
+            "type": "string",
+            "description": "Custom network 'download_kbps,upload_kbps,latency_ms,packet_loss_pct', e.g. '1000,1000,100,1'."
+          },
+          "language": {
+            "type": "string",
+            "description": "Device language, e.g. 'fr'."
+          },
+          "locale": {
+            "type": "string",
+            "description": "Device locale, e.g. 'fr_CA'."
+          },
+          "deviceOrientation": {
+            "type": "string",
+            "description": "Device orientation.",
+            "enum": [
+              "portrait",
+              "landscape"
+            ]
+          },
+          "uploadMedia": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "media:// URLs (from upload_media) to preload onto the device."
+          },
+          "acceptInsecureCerts": {
+            "type": "boolean",
+            "description": "Accept self-signed/insecure SSL certificates (default false)."
+          },
+          "local": {
+            "type": "boolean",
+            "description": "Route traffic through a BrowserStack Local tunnel (default false)."
+          },
+          "localIdentifier": {
+            "type": "string",
+            "description": "Identifier of the BrowserStack Local tunnel to use."
+          },
+          "idleTimeout": {
+            "type": "integer",
+            "description": "Seconds of inactivity before the session is ended (60-900, default 900).",
+            "minimum": 60,
+            "maximum": 900
+          },
+          "singleRunnerInvocation": {
+            "type": "boolean",
+            "description": "Run all tests in a single test-runner invocation (default false)."
+          },
+          "instrumentationOptions": {
+            "type": "object",
+            "description": "Key-value pairs passed to the instrumentation runner (am instrument -e).",
+            "additionalProperties": true
+          },
+          "class": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Only run these test classes (fully-qualified names)."
+          },
+          "package": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Only run tests in these packages."
+          },
+          "annotation": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Only run tests with these annotations."
+          },
+          "size": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Only run tests of these sizes: small, medium, large."
+          },
+          "enableSpoonFramework": {
+            "type": "boolean",
+            "description": "Use the Spoon framework for screenshots (default false)."
+          },
+          "clearPackageData": {
+            "type": "boolean",
+            "description": "Clear app data after each test (default false)."
+          },
+          "disableAnimations": {
+            "type": "boolean",
+            "description": "Disable device animations (default false)."
+          },
+          "coverage": {
+            "type": "boolean",
+            "description": "Generate a Jacoco code coverage report (requires testCoverageEnabled in Gradle)."
+          }
+        },
+        "required": [
+          "app",
+          "testSuite"
+        ]
+      }
+    },
+    {
+      "name": "list_espresso_builds",
+      "description": "List recent Espresso builds (id, start_time).",
+      "method": "GET",
+      "path": "/app-automate/espresso/v2/builds",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "Number of results to return (default 10, max 100).",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "offset": {
+            "type": "integer",
+            "description": "Number of results to skip; use with limit for pagination.",
+            "minimum": 0
+          },
+          "status": {
+            "type": "string",
+            "description": "Filter by status.",
+            "enum": [
+              "running",
+              "done",
+              "timeout",
+              "failed"
+            ]
+          },
+          "project": {
+            "type": "string",
+            "description": "Filter by project name."
+          }
+        }
+      }
+    },
+    {
+      "name": "get_espresso_build",
+      "description": "Get Espresso build status: overall status, duration, devices and per-device sessions with test case counts (passed/failed/skipped/...).",
+      "method": "GET",
+      "path": "/app-automate/espresso/v2/builds/{build_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "build_id": {
+            "type": "string",
+            "description": "build_id from run_espresso_build."
+          }
+        },
+        "required": [
+          "build_id"
+        ]
+      }
+    },
+    {
+      "name": "stop_espresso_build",
+      "description": "Stop a running Espresso build and all its sessions.",
+      "method": "POST",
+      "path": "/app-automate/espresso/v2/builds/{build_id}/stop",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "build_id": {
+            "type": "string",
+            "description": "build_id from run_espresso_build."
+          }
+        },
+        "required": [
+          "build_id"
+        ]
+      }
+    },
+    {
+      "name": "get_espresso_session",
+      "description": "Get a Espresso session's details including every test case's status, duration and video/log links.",
+      "method": "GET",
+      "path": "/app-automate/espresso/v2/builds/{build_id}/sessions/{session_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "build_id": {
+            "type": "string",
+            "description": "build_id from run_espresso_build."
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Session id from get_espresso_build (devices[].sessions[].id)."
+          }
+        },
+        "required": [
+          "build_id",
+          "session_id"
+        ]
+      }
+    },
+    {
+      "name": "get_espresso_session_junit_report",
+      "description": "Get the JUnit XML report of an Espresso session.",
+      "method": "GET",
+      "path": "/app-automate/espresso/v2/builds/{build_id}/sessions/{session_id}/report",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "build_id": {
+            "type": "string",
+            "description": "build_id from run_espresso_build."
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Session id from get_espresso_build."
+          }
+        },
+        "required": [
+          "build_id",
+          "session_id"
+        ]
+      }
+    },
+    {
+      "name": "upload_xcuitest_test_suite",
+      "description": "Upload a XCUITest test-suite (iOS test runner .zip) from a file or a public URL. Returns test_suite_url (bs://...) for run_xcuitest_build. Rate limited to 5 uploads/min; suites expire after 30 days.",
+      "method": "POST",
+      "path": "/app-automate/xcuitest/v2/test-suite",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "description": "File content to upload: a file/blob envelope, data URL or base64 string."
+          },
+          "filename": {
+            "type": "string",
+            "description": "Filename to send with the uploaded file, including extension (e.g. app-release.apk, MyApp.ipa, tests.zip). BrowserStack uses the extension to detect the file type."
+          },
+          "url": {
+            "type": "string",
+            "description": "Public URL of the iOS test runner .zip file (alternative to file)."
+          },
+          "custom_id": {
+            "type": "string",
+            "description": "Optional custom ID (max 100 chars, A-Z a-z 0-9 . - _) you can later use instead of the bs:// URL."
+          }
+        }
+      },
+      "multipart_form": {
+        "file_fields": {
+          "file": "file"
+        },
+        "field_names": [
+          "url",
+          "custom_id"
+        ]
+      },
+      "timeout_ms": 300000
+    },
+    {
+      "name": "list_xcuitest_test_suites",
+      "description": "List uploaded XCUITest test-suites.",
+      "method": "GET",
+      "path": "/app-automate/xcuitest/v2/test-suites",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "Number of results to return (default 10, max 100).",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "offset": {
+            "type": "integer",
+            "description": "Number of results to skip; use with limit for pagination.",
+            "minimum": 0
+          },
+          "custom_id": {
+            "type": "string",
+            "description": "Filter by exact custom_id (case-sensitive)."
+          }
+        }
+      }
+    },
+    {
+      "name": "delete_xcuitest_test_suite",
+      "description": "Permanently delete an uploaded XCUITest test-suite. Cannot be undone.",
+      "method": "DELETE",
+      "path": "/app-automate/xcuitest/v2/test-suites/{test_suite_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "test_suite_id": {
+            "type": "string",
+            "description": "test_suite_id from upload_xcuitest_test_suite / list_xcuitest_test_suites."
+          }
+        },
+        "required": [
+          "test_suite_id"
+        ]
+      }
+    },
+    {
+      "name": "run_xcuitest_build",
+      "description": "Start a XCUITest build: runs the test-suite against the app on the given real devices. Consumes paid device minutes/parallels. Returns build_id for get_xcuitest_build.",
+      "method": "POST",
+      "path": "/app-automate/xcuitest/v2/build",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": "string",
+            "description": "bs:// app URL (from upload_app) or the app's custom_id."
+          },
+          "testSuite": {
+            "type": "string",
+            "description": "bs:// test-suite URL (from upload_xcuitest_test_suite) or its custom_id."
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Devices to run on, as 'Device Name-OS version' strings, e.g. \"iPhone 14-16\". Get names from list_devices. Each device runs a parallel session (consumes plan parallels/minutes)."
+          },
+          "shards": {
+            "type": "object",
+            "description": "Test sharding config: {numberOfShards (int, required), deviceSelection: 'all'|'any'|'oneToOne', mapping: [{name, strategy, values[], device}]}. Strategies: only-testing, skip-testing.",
+            "additionalProperties": true
+          },
+          "project": {
+            "type": "string",
+            "description": "Project name (letters, digits, . : _ only)."
+          },
+          "customBuildName": {
+            "type": "string",
+            "description": "Custom build name shown on the dashboard."
+          },
+          "buildTag": {
+            "type": "string",
+            "description": "Build tag for filtering on the dashboard."
+          },
+          "callbackURL": {
+            "type": "string",
+            "description": "URL BrowserStack POSTs the build results to when the build finishes."
+          },
+          "projectNotifyURL": {
+            "type": "string",
+            "description": "URL notified when all builds of the project finish (use with project)."
+          },
+          "networkLogs": {
+            "type": "boolean",
+            "description": "Capture network logs (default false)."
+          },
+          "deviceLogs": {
+            "type": "boolean",
+            "description": "Capture device logs (default false)."
+          },
+          "debugscreenshots": {
+            "type": "boolean",
+            "description": "Capture screenshots for each test (default false)."
+          },
+          "video": {
+            "type": "boolean",
+            "description": "Record video (default true)."
+          },
+          "appProfiling": {
+            "type": "boolean",
+            "description": "Collect app performance profiling data (default false)."
+          },
+          "gpsLocation": {
+            "type": "string",
+            "description": "GPS coordinates 'lat,long', e.g. '40.730610,-73.935242'."
+          },
+          "geoLocation": {
+            "type": "string",
+            "description": "Two-letter country code for IP geolocation, e.g. 'FR'."
+          },
+          "networkProfile": {
+            "type": "string",
+            "description": "Predefined network throttling profile, e.g. '2g-gprs-good'."
+          },
+          "customNetwork": {
+            "type": "string",
+            "description": "Custom network 'download_kbps,upload_kbps,latency_ms,packet_loss_pct', e.g. '1000,1000,100,1'."
+          },
+          "language": {
+            "type": "string",
+            "description": "Device language, e.g. 'fr'."
+          },
+          "locale": {
+            "type": "string",
+            "description": "Device locale, e.g. 'fr_CA'."
+          },
+          "deviceOrientation": {
+            "type": "string",
+            "description": "Device orientation.",
+            "enum": [
+              "portrait",
+              "landscape"
+            ]
+          },
+          "uploadMedia": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "media:// URLs (from upload_media) to preload onto the device."
+          },
+          "acceptInsecureCerts": {
+            "type": "boolean",
+            "description": "Accept self-signed/insecure SSL certificates (default false)."
+          },
+          "local": {
+            "type": "boolean",
+            "description": "Route traffic through a BrowserStack Local tunnel (default false)."
+          },
+          "localIdentifier": {
+            "type": "string",
+            "description": "Identifier of the BrowserStack Local tunnel to use."
+          },
+          "idleTimeout": {
+            "type": "integer",
+            "description": "Seconds of inactivity before the session is ended (60-900, default 900).",
+            "minimum": 60,
+            "maximum": 900
+          },
+          "singleRunnerInvocation": {
+            "type": "boolean",
+            "description": "Run all tests in a single test-runner invocation (default false)."
+          },
+          "only-testing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Only run these tests: 'Target/Class' or 'Target/Class/testMethod'."
+          },
+          "skip-testing": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Skip these tests: 'Target/Class' or 'Target/Class/testMethod'."
+          },
+          "dynamicTests": {
+            "type": "boolean",
+            "description": "Enable discovery of dynamically generated tests."
+          },
+          "setEnvVariables": {
+            "type": "object",
+            "description": "Environment variables passed to the test runner, as key-value pairs.",
+            "additionalProperties": true
+          },
+          "enableResultBundle": {
+            "type": "boolean",
+            "description": "Generate an .xcresult bundle (download with get_xcuitest_result_bundle)."
+          },
+          "resignApp": {
+            "type": "boolean",
+            "description": "Re-sign the app with BrowserStack's certificate (default true; set false for enterprise-signed apps)."
+          }
+        },
+        "required": [
+          "app",
+          "testSuite"
+        ]
+      }
+    },
+    {
+      "name": "list_xcuitest_builds",
+      "description": "List recent XCUITest builds (id, start_time).",
+      "method": "GET",
+      "path": "/app-automate/xcuitest/v2/builds",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "Number of results to return (default 10, max 100).",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "offset": {
+            "type": "integer",
+            "description": "Number of results to skip; use with limit for pagination.",
+            "minimum": 0
+          },
+          "status": {
+            "type": "string",
+            "description": "Filter by status.",
+            "enum": [
+              "running",
+              "done",
+              "timeout",
+              "failed"
+            ]
+          },
+          "project": {
+            "type": "string",
+            "description": "Filter by project name."
+          }
+        }
+      }
+    },
+    {
+      "name": "get_xcuitest_build",
+      "description": "Get XCUITest build status: overall status, duration, devices and per-device sessions with test case counts (passed/failed/skipped/...).",
+      "method": "GET",
+      "path": "/app-automate/xcuitest/v2/builds/{build_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "build_id": {
+            "type": "string",
+            "description": "build_id from run_xcuitest_build."
+          }
+        },
+        "required": [
+          "build_id"
+        ]
+      }
+    },
+    {
+      "name": "stop_xcuitest_build",
+      "description": "Stop a running XCUITest build and all its sessions.",
+      "method": "POST",
+      "path": "/app-automate/xcuitest/v2/builds/{build_id}/stop",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "build_id": {
+            "type": "string",
+            "description": "build_id from run_xcuitest_build."
+          }
+        },
+        "required": [
+          "build_id"
+        ]
+      }
+    },
+    {
+      "name": "get_xcuitest_session",
+      "description": "Get a XCUITest session's details including every test case's status, duration and video/log links.",
+      "method": "GET",
+      "path": "/app-automate/xcuitest/v2/builds/{build_id}/sessions/{session_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "build_id": {
+            "type": "string",
+            "description": "build_id from run_xcuitest_build."
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Session id from get_xcuitest_build (devices[].sessions[].id)."
+          }
+        },
+        "required": [
+          "build_id",
+          "session_id"
+        ]
+      }
+    },
+    {
+      "name": "get_xcuitest_result_bundle",
+      "description": "Download the .xcresult bundle (zip) of an XCUITest session. Requires enableResultBundle=true on the build.",
+      "method": "GET",
+      "path": "/app-automate/xcuitest/v2/builds/{build_id}/sessions/{session_id}/resultbundle",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "build_id": {
+            "type": "string",
+            "description": "build_id from run_xcuitest_build."
+          },
+          "session_id": {
+            "type": "string",
+            "description": "Session id from get_xcuitest_build."
+          }
+        },
+        "required": [
+          "build_id",
+          "session_id"
+        ]
+      },
+      "response_type": "binary",
+      "timeout_ms": 120000
+    },
+    {
+      "name": "app_live_upload_app",
+      "description": "Upload an app (.apk/.aab/.ipa, max 1 GB) for App Live manual/interactive testing, from a file or a public URL (pass data='{\"url\":\"https://...\"}'). Optional data='{\"custom_id\":\"...\"}'.",
+      "method": "POST",
+      "path": "/app-live/upload",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "file": {
+            "description": "File content to upload: a file/blob envelope, data URL or base64 string."
+          },
+          "filename": {
+            "type": "string",
+            "description": "Filename to send with the uploaded file, including extension (e.g. app-release.apk, MyApp.ipa, tests.zip). BrowserStack uses the extension to detect the file type."
+          },
+          "data": {
+            "type": "string",
+            "description": "JSON string of options: {\"url\": public app URL} and/or {\"custom_id\": label}."
+          }
+        }
+      },
+      "multipart_form": {
+        "file_fields": {
+          "file": "file"
+        },
+        "field_names": [
+          "data"
+        ]
+      },
+      "timeout_ms": 300000
+    },
+    {
+      "name": "app_live_list_recent_apps",
+      "description": "List apps recently uploaded to App Live (deleted apps excluded).",
+      "method": "GET",
+      "path": "/app-live/recent_apps",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "description": "Number of apps to return (default 10).",
+            "minimum": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "app_live_delete_app",
+      "description": "Permanently delete an App Live app. Cannot be undone.",
+      "method": "DELETE",
+      "path": "/app-live/app/delete/{app_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "app_id": {
+            "type": "string",
+            "description": "App ID (the hash after bs:// in the app_url)."
+          }
+        },
+        "required": [
+          "app_id"
+        ]
+      }
+    }
+  ]
+}

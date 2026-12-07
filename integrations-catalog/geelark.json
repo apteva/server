@@ -1,0 +1,1179 @@
+{
+  "slug": "geelark",
+  "name": "GeeLark",
+  "description": "GeeLark cloud phones (cloud Android devices for multi-account work): create, list, start, stop, restart and delete phones, take screenshots and UI dumps, run shell commands, toggle ADB, install/launch/uninstall apps and track automation tasks. Uses GeeLark token authentication (Bearer token + a per-request traceId UUID). All requests are POST with JSON bodies; a response `code` of 0 means success.",
+  "logo": "https://www.google.com/s2/favicons?domain=geelark.com&sz=128",
+  "categories": [
+    "mobile",
+    "devices",
+    "automation",
+    "cloud-phone"
+  ],
+  "base_url": "https://openapi.geelark.com",
+  "auth": {
+    "types": [
+      "bearer"
+    ],
+    "headers": {
+      "Authorization": "Bearer {{api_key}}",
+      "Content-Type": "application/json"
+    },
+    "credential_fields": [
+      {
+        "name": "api_key",
+        "label": "API Token",
+        "type": "password",
+        "required": true,
+        "description": "GeeLark API token for token authentication. In the GeeLark desktop client open GeeHub (sidebar) to view the token. The appId/apiKey signed-key mode is not supported by this integration; use the token."
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "create_phones",
+      "description": "Create one or more cloud phones (POST /open/v1/phone/addNew, 'Create new V2'). PAID: creates billable cloud phones (on-demand per-minute or monthly depending on chargeMode). Basic plan can create only one phone per call; Pro supports batch (up to 100). Each profile needs a proxy: set proxyInformation (or 'LocalNetwork' for no proxy), proxyNumber of an added proxy, or dynamicProxy+dynamicProxyLocation. Returns details[].id = new cloud phone IDs.",
+      "method": "POST",
+      "path": "/open/v1/phone/addNew",
+      "header_params": {
+        "trace_id": "traceId"
+      },
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          0
+        ],
+        "message_path": "msg"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "trace_id": {
+            "type": "string",
+            "description": "Required by GeeLark on every request (sent as the traceId header). Generate a fresh random Version 4 UUID for each call, e.g. 'db6094ab-3797-4186-84d5-b0b58eebad56'."
+          },
+          "mobileType": {
+            "type": "string",
+            "enum": [
+              "Android 9",
+              "Android 10",
+              "Android 11",
+              "Android 12",
+              "Android 13",
+              "Android 14",
+              "Android 15",
+              "Android 16"
+            ],
+            "description": "Default Android version for all profiles in this request."
+          },
+          "chargeMode": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ],
+            "description": "Billing mode: 0 on-demand (default), 1 monthly."
+          },
+          "region": {
+            "type": "string",
+            "enum": [
+              "cn",
+              "sgp",
+              "us"
+            ],
+            "description": "Server location: cn (China), sgp (Singapore), us (United States)."
+          },
+          "data": {
+            "type": "array",
+            "description": "Profiles to create, up to 100. Each item: profileName (required), optional mobileType, proxyInformation (e.g. 'socks5://user:pass@host:port' or 'LocalNetwork'), refreshUrl, proxyQueryChannel (1 ip-api, 2 IP2Location), proxyNumber (serial number of an added proxy), dynamicProxy (IPHTML/kookeey/Luminati(BrightData)/rolaip/Proxyma/DECODO/NodeMaven/kookeeyMobile/GProxyResidential), dynamicProxyLocation (country code, required with dynamicProxy), mobileRegion, mobileProvince, mobileCity, mobileLanguage ('default', 'baseOnIP' or a language code), profileGroup, profileTags (string[]), profileNote, surfaceBrandName + surfaceModelName, isTeamBrand, netType (0 Wi-Fi, 1 mobile; Android 12+), phoneNumber, phoneName, wifiId, protocol/sessionType/filterMode (GProxy only).",
+            "items": {
+              "type": "object",
+              "properties": {
+                "profileName": {
+                  "type": "string",
+                  "description": "Cloud phone name."
+                },
+                "mobileType": {
+                  "type": "string",
+                  "description": "Per-profile Android version override, e.g. 'Android 12'."
+                },
+                "proxyInformation": {
+                  "type": "string",
+                  "description": "Proxy URL (http, https, socks5) or 'LocalNetwork' for no proxy."
+                },
+                "proxyNumber": {
+                  "type": "integer",
+                  "description": "Serial number of a proxy already added in GeeLark."
+                },
+                "dynamicProxy": {
+                  "type": "string",
+                  "description": "Saved dynamic proxy provider name."
+                },
+                "dynamicProxyLocation": {
+                  "type": "string",
+                  "description": "Dynamic proxy country code (required with dynamicProxy)."
+                },
+                "mobileLanguage": {
+                  "type": "string",
+                  "description": "'default' (English), 'baseOnIP', or a language code."
+                },
+                "profileGroup": {
+                  "type": "string",
+                  "description": "Group name; created if missing."
+                },
+                "profileTags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Tag names; created if missing."
+                },
+                "profileNote": {
+                  "type": "string",
+                  "description": "Remark."
+                },
+                "surfaceBrandName": {
+                  "type": "string",
+                  "description": "Phone brand (send with surfaceModelName)."
+                },
+                "surfaceModelName": {
+                  "type": "string",
+                  "description": "Phone model (send with surfaceBrandName)."
+                },
+                "netType": {
+                  "type": "integer",
+                  "enum": [
+                    0,
+                    1
+                  ],
+                  "description": "0 Wi-Fi, 1 mobile (Android 12+ only)."
+                }
+              },
+              "required": [
+                "profileName"
+              ],
+              "additionalProperties": true
+            }
+          }
+        },
+        "required": [
+          "trace_id",
+          "mobileType",
+          "data"
+        ]
+      }
+    },
+    {
+      "name": "list_phones",
+      "description": "List cloud phones with pagination and filters (POST /open/v1/phone/list). Returns total, page, pageSize and items[] with each phone's id, serialName, status, group, tags, proxy and equipment info. If `ids` is given, page/pageSize are ignored.",
+      "method": "POST",
+      "path": "/open/v1/phone/list",
+      "header_params": {
+        "trace_id": "traceId"
+      },
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          0
+        ],
+        "message_path": "msg"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "trace_id": {
+            "type": "string",
+            "description": "Required by GeeLark on every request (sent as the traceId header). Generate a fresh random Version 4 UUID for each call, e.g. 'db6094ab-3797-4186-84d5-b0b58eebad56'."
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Page number, starting at 1."
+          },
+          "pageSize": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Items per page (1-100)."
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Cloud phone IDs to fetch (max 100)."
+          },
+          "serialName": {
+            "type": "string",
+            "description": "Filter by cloud phone name."
+          },
+          "remark": {
+            "type": "string",
+            "description": "Filter by remark."
+          },
+          "groupName": {
+            "type": "string",
+            "description": "Filter by group name."
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Filter by tag names."
+          },
+          "chargeMode": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ],
+            "description": "0 pay per minute, 1 monthly; omit for all."
+          },
+          "openStatus": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ],
+            "description": "Power state: 0 off, 1 on."
+          },
+          "proxyIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Filter by proxy IDs (max 10)."
+          },
+          "serialNos": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Filter by cloud phone serial numbers (max 100)."
+          }
+        },
+        "required": [
+          "trace_id"
+        ]
+      }
+    },
+    {
+      "name": "get_phone_status",
+      "description": "Get the status of cloud phones (POST /open/v1/phone/status). Returns successDetails[] with id, serialName and status (0 started, 1 starting, 2 shut down, 3 expired), plus failDetails[] (42001 = phone does not exist).",
+      "method": "POST",
+      "path": "/open/v1/phone/status",
+      "header_params": {
+        "trace_id": "traceId"
+      },
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          0
+        ],
+        "message_path": "msg"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "trace_id": {
+            "type": "string",
+            "description": "Required by GeeLark on every request (sent as the traceId header). Generate a fresh random Version 4 UUID for each call, e.g. 'db6094ab-3797-4186-84d5-b0b58eebad56'."
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Cloud phone IDs (max 100)."
+          }
+        },
+        "required": [
+          "trace_id",
+          "ids"
+        ]
+      }
+    },
+    {
+      "name": "start_phones",
+      "description": "Batch start cloud phones (POST /open/v1/phone/start). BILLABLE: on-demand phones are billed while running; for API/background use you must call stop_phones to stop billing. Returns per-phone success/fail details including a browser URL to view the phone.",
+      "method": "POST",
+      "path": "/open/v1/phone/start",
+      "header_params": {
+        "trace_id": "traceId"
+      },
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          0
+        ],
+        "message_path": "msg"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "trace_id": {
+            "type": "string",
+            "description": "Required by GeeLark on every request (sent as the traceId header). Generate a fresh random Version 4 UUID for each call, e.g. 'db6094ab-3797-4186-84d5-b0b58eebad56'."
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Cloud phone IDs to start (max 200)."
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 200,
+            "maximum": 600,
+            "description": "Display width in px for the web view (default 336)."
+          },
+          "center": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ],
+            "description": "Center the display: 0 no, 1 yes (default 1)."
+          },
+          "enableEnergySavingModeAfterMinutes": {
+            "type": "integer",
+            "enum": [
+              0,
+              30,
+              60,
+              90
+            ],
+            "description": "Auto shut down after this many idle minutes (only when opened via browser); 0 disables."
+          },
+          "cleanupSDcardAfterDays": {
+            "type": "integer",
+            "enum": [
+              0,
+              3,
+              7
+            ],
+            "description": "Clean SD card data older than N days to speed startup; 0 disables; omit to keep team default."
+          },
+          "materialTagIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Library material tag IDs to show (max 10; requires OEM permission)."
+          }
+        },
+        "required": [
+          "trace_id",
+          "ids"
+        ]
+      }
+    },
+    {
+      "name": "stop_phones",
+      "description": "Batch shut down cloud phones (POST /open/v1/phone/stop). Stops on-demand billing.",
+      "method": "POST",
+      "path": "/open/v1/phone/stop",
+      "header_params": {
+        "trace_id": "traceId"
+      },
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          0
+        ],
+        "message_path": "msg"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "trace_id": {
+            "type": "string",
+            "description": "Required by GeeLark on every request (sent as the traceId header). Generate a fresh random Version 4 UUID for each call, e.g. 'db6094ab-3797-4186-84d5-b0b58eebad56'."
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Cloud phone IDs to stop (max 200)."
+          }
+        },
+        "required": [
+          "trace_id",
+          "ids"
+        ]
+      }
+    },
+    {
+      "name": "restart_phone",
+      "description": "Restart one cloud phone (POST /open/v1/phone/restart). The phone must already be started.",
+      "method": "POST",
+      "path": "/open/v1/phone/restart",
+      "header_params": {
+        "trace_id": "traceId"
+      },
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          0
+        ],
+        "message_path": "msg"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "trace_id": {
+            "type": "string",
+            "description": "Required by GeeLark on every request (sent as the traceId header). Generate a fresh random Version 4 UUID for each call, e.g. 'db6094ab-3797-4186-84d5-b0b58eebad56'."
+          },
+          "id": {
+            "type": "string",
+            "description": "Cloud phone ID (the `id` returned by list_phones or create_phones)."
+          }
+        },
+        "required": [
+          "trace_id",
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "delete_phones",
+      "description": "DESTRUCTIVE: permanently delete cloud phones and their data (POST /open/v1/phone/delete). Phones must be stopped first (error 43009 if started). Max 100 IDs.",
+      "method": "POST",
+      "path": "/open/v1/phone/delete",
+      "header_params": {
+        "trace_id": "traceId"
+      },
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          0
+        ],
+        "message_path": "msg"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "trace_id": {
+            "type": "string",
+            "description": "Required by GeeLark on every request (sent as the traceId header). Generate a fresh random Version 4 UUID for each call, e.g. 'db6094ab-3797-4186-84d5-b0b58eebad56'."
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Cloud phone IDs to delete (max 100)."
+          }
+        },
+        "required": [
+          "trace_id",
+          "ids"
+        ]
+      }
+    },
+    {
+      "name": "take_screenshot",
+      "description": "Request a screenshot of a running cloud phone (POST /open/v1/phone/screenShot). Asynchronous: returns data.taskId; pass it to get_screenshot_result to get the PNG download link.",
+      "method": "POST",
+      "path": "/open/v1/phone/screenShot",
+      "header_params": {
+        "trace_id": "traceId"
+      },
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          0
+        ],
+        "message_path": "msg"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "trace_id": {
+            "type": "string",
+            "description": "Required by GeeLark on every request (sent as the traceId header). Generate a fresh random Version 4 UUID for each call, e.g. 'db6094ab-3797-4186-84d5-b0b58eebad56'."
+          },
+          "id": {
+            "type": "string",
+            "description": "Cloud phone ID (the `id` returned by list_phones or create_phones)."
+          }
+        },
+        "required": [
+          "trace_id",
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "get_screenshot_result",
+      "description": "Get the result of a take_screenshot task (POST /open/v1/phone/screenShot/result). Results are retrievable for 30 minutes. Returns status (0 failed, 1 in progress, 2 succeeded, 3 execution failed) and downloadLink (signed PNG URL).",
+      "method": "POST",
+      "path": "/open/v1/phone/screenShot/result",
+      "header_params": {
+        "trace_id": "traceId"
+      },
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          0
+        ],
+        "message_path": "msg"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "trace_id": {
+            "type": "string",
+            "description": "Required by GeeLark on every request (sent as the traceId header). Generate a fresh random Version 4 UUID for each call, e.g. 'db6094ab-3797-4186-84d5-b0b58eebad56'."
+          },
+          "taskId": {
+            "type": "string",
+            "description": "Task ID returned by take_screenshot."
+          }
+        },
+        "required": [
+          "trace_id",
+          "taskId"
+        ]
+      }
+    },
+    {
+      "name": "request_ui_dump",
+      "description": "Request a UI hierarchy dump (like 'uiautomator dump', supports dynamic pages) of a running cloud phone (POST /open/v1/phone/uiDump). Asynchronous: returns data.taskId; poll get_ui_dump_result.",
+      "method": "POST",
+      "path": "/open/v1/phone/uiDump",
+      "header_params": {
+        "trace_id": "traceId"
+      },
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          0
+        ],
+        "message_path": "msg"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "trace_id": {
+            "type": "string",
+            "description": "Required by GeeLark on every request (sent as the traceId header). Generate a fresh random Version 4 UUID for each call, e.g. 'db6094ab-3797-4186-84d5-b0b58eebad56'."
+          },
+          "id": {
+            "type": "string",
+            "description": "Cloud phone ID (the `id` returned by list_phones or create_phones)."
+          }
+        },
+        "required": [
+          "trace_id",
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "get_ui_dump_result",
+      "description": "Get the result of a request_ui_dump task (POST /open/v1/phone/uiDump/result), retrievable for 30 minutes. Returns status (0 failed, 1 in progress, 2 succeeded, 3 execution failed) and downloadLink (URL of the UI layout XML file).",
+      "method": "POST",
+      "path": "/open/v1/phone/uiDump/result",
+      "header_params": {
+        "trace_id": "traceId"
+      },
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          0
+        ],
+        "message_path": "msg"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "trace_id": {
+            "type": "string",
+            "description": "Required by GeeLark on every request (sent as the traceId header). Generate a fresh random Version 4 UUID for each call, e.g. 'db6094ab-3797-4186-84d5-b0b58eebad56'."
+          },
+          "taskId": {
+            "type": "string",
+            "description": "Task ID returned by request_ui_dump."
+          }
+        },
+        "required": [
+          "trace_id",
+          "taskId"
+        ]
+      }
+    },
+    {
+      "name": "execute_shell",
+      "description": "Execute a shell command on a running cloud phone (POST /open/v1/shell/execute), e.g. 'pm list packages' or 'input tap 500 800' / 'input text hello' / 'input keyevent 4' for input automation. Supported on Android 10/12/13/14/15/16 only. Returns status (bool) and output.",
+      "method": "POST",
+      "path": "/open/v1/shell/execute",
+      "header_params": {
+        "trace_id": "traceId"
+      },
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          0
+        ],
+        "message_path": "msg"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "trace_id": {
+            "type": "string",
+            "description": "Required by GeeLark on every request (sent as the traceId header). Generate a fresh random Version 4 UUID for each call, e.g. 'db6094ab-3797-4186-84d5-b0b58eebad56'."
+          },
+          "id": {
+            "type": "string",
+            "description": "Cloud phone ID (the `id` returned by list_phones or create_phones)."
+          },
+          "cmd": {
+            "type": "string",
+            "description": "Shell command to execute (no 'adb shell' prefix)."
+          }
+        },
+        "required": [
+          "trace_id",
+          "id",
+          "cmd"
+        ]
+      },
+      "timeout_ms": 60000
+    },
+    {
+      "name": "set_adb_status",
+      "description": "Enable or disable ADB on running cloud phones (POST /open/v1/adb/setStatus). Supported on Android 9/11/12/13/14/15/16. Asynchronous: wait ~3 seconds before calling get_adb_info.",
+      "method": "POST",
+      "path": "/open/v1/adb/setStatus",
+      "header_params": {
+        "trace_id": "traceId"
+      },
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          0
+        ],
+        "message_path": "msg"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "trace_id": {
+            "type": "string",
+            "description": "Required by GeeLark on every request (sent as the traceId header). Generate a fresh random Version 4 UUID for each call, e.g. 'db6094ab-3797-4186-84d5-b0b58eebad56'."
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Cloud phone IDs (max 200)."
+          },
+          "open": {
+            "type": "boolean",
+            "description": "true to enable ADB, false to disable."
+          }
+        },
+        "required": [
+          "trace_id",
+          "ids",
+          "open"
+        ]
+      }
+    },
+    {
+      "name": "get_adb_info",
+      "description": "Get ADB connection info (POST /open/v1/adb/getData). Returns items[] with id, ip, port and pwd (password for the 'glogin' command after 'adb connect ip:port'); per-item code 49001 = ADB not enabled, 42002 = phone not running.",
+      "method": "POST",
+      "path": "/open/v1/adb/getData",
+      "header_params": {
+        "trace_id": "traceId"
+      },
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          0
+        ],
+        "message_path": "msg"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "trace_id": {
+            "type": "string",
+            "description": "Required by GeeLark on every request (sent as the traceId header). Generate a fresh random Version 4 UUID for each call, e.g. 'db6094ab-3797-4186-84d5-b0b58eebad56'."
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Cloud phone IDs (max 200)."
+          }
+        },
+        "required": [
+          "trace_id",
+          "ids"
+        ]
+      }
+    },
+    {
+      "name": "list_installed_apps",
+      "description": "List apps installed on a cloud phone (POST /open/v1/app/list). Returns items[] with appId, appName, packageName, appVersionId, versionName and installStatus (0 installing, 1 installed, 2 failed, 3 uninstalling, 4 uninstalled, 5 uninstall failed).",
+      "method": "POST",
+      "path": "/open/v1/app/list",
+      "header_params": {
+        "trace_id": "traceId"
+      },
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          0
+        ],
+        "message_path": "msg"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "trace_id": {
+            "type": "string",
+            "description": "Required by GeeLark on every request (sent as the traceId header). Generate a fresh random Version 4 UUID for each call, e.g. 'db6094ab-3797-4186-84d5-b0b58eebad56'."
+          },
+          "envId": {
+            "type": "string",
+            "description": "Cloud phone ID (GeeLark calls it envId; the `id` returned by list_phones)."
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Page number."
+          },
+          "pageSize": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Items per page (1-100)."
+          }
+        },
+        "required": [
+          "trace_id",
+          "envId",
+          "page",
+          "pageSize"
+        ]
+      }
+    },
+    {
+      "name": "list_installable_apps",
+      "description": "List apps available to install on a cloud phone (POST /open/v1/app/installable/list). Use the returned app version ID with install_app.",
+      "method": "POST",
+      "path": "/open/v1/app/installable/list",
+      "header_params": {
+        "trace_id": "traceId"
+      },
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          0
+        ],
+        "message_path": "msg"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "trace_id": {
+            "type": "string",
+            "description": "Required by GeeLark on every request (sent as the traceId header). Generate a fresh random Version 4 UUID for each call, e.g. 'db6094ab-3797-4186-84d5-b0b58eebad56'."
+          },
+          "envId": {
+            "type": "string",
+            "description": "Cloud phone ID (GeeLark calls it envId; the `id` returned by list_phones)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Search keyword, e.g. 'tiktok'."
+          },
+          "getUploadApp": {
+            "type": "boolean",
+            "description": "Include apps uploaded by your team (upload_app)."
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Page number."
+          },
+          "pageSize": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "Items per page (1-100)."
+          }
+        },
+        "required": [
+          "trace_id",
+          "envId",
+          "page",
+          "pageSize"
+        ]
+      }
+    },
+    {
+      "name": "install_app",
+      "description": "Install an app on a cloud phone (POST /open/v1/app/install).",
+      "method": "POST",
+      "path": "/open/v1/app/install",
+      "header_params": {
+        "trace_id": "traceId"
+      },
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          0
+        ],
+        "message_path": "msg"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "trace_id": {
+            "type": "string",
+            "description": "Required by GeeLark on every request (sent as the traceId header). Generate a fresh random Version 4 UUID for each call, e.g. 'db6094ab-3797-4186-84d5-b0b58eebad56'."
+          },
+          "envId": {
+            "type": "string",
+            "description": "Cloud phone ID (GeeLark calls it envId; the `id` returned by list_phones)."
+          },
+          "appVersionId": {
+            "type": "string",
+            "description": "App version ID from list_installable_apps (or versionId from get_app_upload_status)."
+          }
+        },
+        "required": [
+          "trace_id",
+          "envId",
+          "appVersionId"
+        ]
+      }
+    },
+    {
+      "name": "start_app",
+      "description": "Launch an app on a cloud phone (POST /open/v1/app/start). Provide appVersionId or packageName.",
+      "method": "POST",
+      "path": "/open/v1/app/start",
+      "header_params": {
+        "trace_id": "traceId"
+      },
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          0
+        ],
+        "message_path": "msg"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "trace_id": {
+            "type": "string",
+            "description": "Required by GeeLark on every request (sent as the traceId header). Generate a fresh random Version 4 UUID for each call, e.g. 'db6094ab-3797-4186-84d5-b0b58eebad56'."
+          },
+          "envId": {
+            "type": "string",
+            "description": "Cloud phone ID (GeeLark calls it envId; the `id` returned by list_phones)."
+          },
+          "appVersionId": {
+            "type": "string",
+            "description": "App version ID."
+          },
+          "packageName": {
+            "type": "string",
+            "description": "Android package name, e.g. com.zhiliaoapp.musically."
+          }
+        },
+        "required": [
+          "trace_id",
+          "envId"
+        ]
+      }
+    },
+    {
+      "name": "stop_app",
+      "description": "Close an app on a cloud phone (POST /open/v1/app/stop). Provide appVersionId or packageName.",
+      "method": "POST",
+      "path": "/open/v1/app/stop",
+      "header_params": {
+        "trace_id": "traceId"
+      },
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          0
+        ],
+        "message_path": "msg"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "trace_id": {
+            "type": "string",
+            "description": "Required by GeeLark on every request (sent as the traceId header). Generate a fresh random Version 4 UUID for each call, e.g. 'db6094ab-3797-4186-84d5-b0b58eebad56'."
+          },
+          "envId": {
+            "type": "string",
+            "description": "Cloud phone ID (GeeLark calls it envId; the `id` returned by list_phones)."
+          },
+          "appVersionId": {
+            "type": "string",
+            "description": "App version ID."
+          },
+          "packageName": {
+            "type": "string",
+            "description": "Android package name."
+          }
+        },
+        "required": [
+          "trace_id",
+          "envId"
+        ]
+      }
+    },
+    {
+      "name": "uninstall_app",
+      "description": "Uninstall an app from a cloud phone (POST /open/v1/app/uninstall). Removes the app and its data.",
+      "method": "POST",
+      "path": "/open/v1/app/uninstall",
+      "header_params": {
+        "trace_id": "traceId"
+      },
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          0
+        ],
+        "message_path": "msg"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "trace_id": {
+            "type": "string",
+            "description": "Required by GeeLark on every request (sent as the traceId header). Generate a fresh random Version 4 UUID for each call, e.g. 'db6094ab-3797-4186-84d5-b0b58eebad56'."
+          },
+          "envId": {
+            "type": "string",
+            "description": "Cloud phone ID (GeeLark calls it envId; the `id` returned by list_phones)."
+          },
+          "packageName": {
+            "type": "string",
+            "description": "Android package name."
+          }
+        },
+        "required": [
+          "trace_id",
+          "envId",
+          "packageName"
+        ]
+      }
+    },
+    {
+      "name": "upload_app",
+      "description": "Upload an APK/XAPK to your team's GeeLark app library from a public URL (POST /open/v1/app/upload). Asynchronous: returns data.taskId for get_app_upload_status.",
+      "method": "POST",
+      "path": "/open/v1/app/upload",
+      "header_params": {
+        "trace_id": "traceId"
+      },
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          0
+        ],
+        "message_path": "msg"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "trace_id": {
+            "type": "string",
+            "description": "Required by GeeLark on every request (sent as the traceId header). Generate a fresh random Version 4 UUID for each call, e.g. 'db6094ab-3797-4186-84d5-b0b58eebad56'."
+          },
+          "fileUrl": {
+            "type": "string",
+            "description": "Download URL of the .apk or .xapk file."
+          },
+          "desc": {
+            "type": "string",
+            "description": "Remarks."
+          }
+        },
+        "required": [
+          "trace_id",
+          "fileUrl"
+        ]
+      }
+    },
+    {
+      "name": "get_app_upload_status",
+      "description": "Check an upload_app task (POST /open/v1/app/upload/status). Returns status (0 uploading, 1 uploaded, 2 failed, 3 not approved), appId and versionId (use versionId with install_app).",
+      "method": "POST",
+      "path": "/open/v1/app/upload/status",
+      "header_params": {
+        "trace_id": "traceId"
+      },
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          0
+        ],
+        "message_path": "msg"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "trace_id": {
+            "type": "string",
+            "description": "Required by GeeLark on every request (sent as the traceId header). Generate a fresh random Version 4 UUID for each call, e.g. 'db6094ab-3797-4186-84d5-b0b58eebad56'."
+          },
+          "taskId": {
+            "type": "string",
+            "description": "Task ID returned by upload_app."
+          }
+        },
+        "required": [
+          "trace_id",
+          "taskId"
+        ]
+      }
+    },
+    {
+      "name": "query_tasks",
+      "description": "Query automation tasks by ID (POST /open/v1/task/query). Returns items[] with id, taskType, envId, status (1 waiting, 2 in progress, 3 completed, 4 failed, 7 cancelled), failCode, failDesc and cost (seconds).",
+      "method": "POST",
+      "path": "/open/v1/task/query",
+      "header_params": {
+        "trace_id": "traceId"
+      },
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          0
+        ],
+        "message_path": "msg"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "trace_id": {
+            "type": "string",
+            "description": "Required by GeeLark on every request (sent as the traceId header). Generate a fresh random Version 4 UUID for each call, e.g. 'db6094ab-3797-4186-84d5-b0b58eebad56'."
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Task IDs (max 100)."
+          }
+        },
+        "required": [
+          "trace_id",
+          "ids"
+        ]
+      }
+    },
+    {
+      "name": "cancel_tasks",
+      "description": "Cancel waiting or in-progress automation tasks (POST /open/v1/task/cancel).",
+      "method": "POST",
+      "path": "/open/v1/task/cancel",
+      "header_params": {
+        "trace_id": "traceId"
+      },
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          0
+        ],
+        "message_path": "msg"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "trace_id": {
+            "type": "string",
+            "description": "Required by GeeLark on every request (sent as the traceId header). Generate a fresh random Version 4 UUID for each call, e.g. 'db6094ab-3797-4186-84d5-b0b58eebad56'."
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Task IDs (max 100)."
+          }
+        },
+        "required": [
+          "trace_id",
+          "ids"
+        ]
+      }
+    },
+    {
+      "name": "get_balance",
+      "description": "Get the account wallet balance (POST /open/v1/pay/wallet). Returns balance, giftMoney and availableTimeAddOn. Limited to 10 requests per minute.",
+      "method": "POST",
+      "path": "/open/v1/pay/wallet",
+      "header_params": {
+        "trace_id": "traceId"
+      },
+      "response_error": {
+        "type": "json_status",
+        "code_path": "code",
+        "success_codes": [
+          0
+        ],
+        "message_path": "msg"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "trace_id": {
+            "type": "string",
+            "description": "Required by GeeLark on every request (sent as the traceId header). Generate a fresh random Version 4 UUID for each call, e.g. 'db6094ab-3797-4186-84d5-b0b58eebad56'."
+          }
+        },
+        "required": [
+          "trace_id"
+        ]
+      }
+    }
+  ]
+}

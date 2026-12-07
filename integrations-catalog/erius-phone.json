@@ -1,0 +1,1070 @@
+{
+  "slug": "erius-phone",
+  "name": "ERIUS PHONE",
+  "description": "ERIUS PHONE (eriusphone.com) - a real Android phone in an isolated cloud container for your AI agent. Read the screen (screenshot, accessibility snapshot with refs, marked observe), tap/long-press/type/press/swipe/scroll/rotate, launch apps and intents, install APKs, read crash logs, feed audio to the microphone and video to the camera (beta), and run AI voice calls. Devices come with the account (no create/delete endpoint) and there is no shell/ADB endpoint.",
+  "logo": "https://www.google.com/s2/favicons?domain=eriusphone.com&sz=128",
+  "categories": [
+    "mobile",
+    "devices",
+    "android",
+    "testing",
+    "automation",
+    "ai-agents"
+  ],
+  "base_url": "https://api.eriusphone.com",
+  "auth": {
+    "types": [
+      "api_key"
+    ],
+    "headers": {
+      "X-API-Key": "{{api_key}}"
+    },
+    "credential_fields": [
+      {
+        "name": "api_key",
+        "label": "API Key",
+        "type": "password",
+        "required": true,
+        "description": "ERIUS PHONE API key. Sign up at eriusphone.com/start (24 h free trial after a EUR 0 card check); the key is shown once via the emailed link and can be rotated in the dashboard."
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "health_check",
+      "description": "Check the API is reachable (no key needed). Returns {ok: true}.",
+      "method": "GET",
+      "path": "/healthz",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "whoami",
+      "description": "Identify the API key: returns tenant, keyId and the device ids this key controls.",
+      "method": "GET",
+      "path": "/whoami",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "list_devices",
+      "description": "List your phones with state ('device' = online), bootCompleted, android, sdk, screen size, and mic/camera support flags.",
+      "method": "GET",
+      "path": "/devices",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "get_device",
+      "description": "One device entry plus foreground (the app and window currently on screen).",
+      "method": "GET",
+      "path": "/device/{id}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Device ID (e.g. dev_7f3a), from whoami or list_devices. Devices are provisioned with your account; there is no create-device endpoint."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "take_screenshot",
+      "description": "Fresh screenshot as image bytes (default full-size PNG, ~3 MB at 1440x3120). For agent loops ask for e.g. format=jpeg&quality=70&scale=0.5. Response headers X-Device-Width/Height and X-Image-Scale give the real size.",
+      "method": "GET",
+      "path": "/device/{id}/screenshot",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Device ID (e.g. dev_7f3a), from whoami or list_devices. Devices are provisioned with your account; there is no create-device endpoint."
+          },
+          "format": {
+            "type": "string",
+            "description": "Image format (default png).",
+            "enum": [
+              "png",
+              "jpeg",
+              "webp"
+            ]
+          },
+          "quality": {
+            "type": "integer",
+            "description": "JPEG/WebP quality 1-100.",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "scale": {
+            "type": "number",
+            "description": "Scale factor 0.1-1 (e.g. 0.5).",
+            "minimum": 0.1,
+            "maximum": 1
+          },
+          "maxSide": {
+            "type": "integer",
+            "description": "Longest side of the returned image in pixels, 64-8192.",
+            "minimum": 64,
+            "maximum": 8192
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "get_ui_snapshot",
+      "description": "Accessibility tree of the current screen with [ref=N] on every actionable element, plus foreground. format=text returns only the tree as plain text.",
+      "method": "GET",
+      "path": "/device/{id}/snapshot",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Device ID (e.g. dev_7f3a), from whoami or list_devices. Devices are provisioned with your account; there is no create-device endpoint."
+          },
+          "format": {
+            "type": "string",
+            "description": "text for a plain-text tree; omit for JSON.",
+            "enum": [
+              "text"
+            ]
+          },
+          "maxDepth": {
+            "type": "integer",
+            "description": "Optional max tree depth."
+          },
+          "maxNodes": {
+            "type": "integer",
+            "description": "Optional max node count."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "observe_screen",
+      "description": "One-call look at the phone: a marked screenshot (base64 JPEG in image.base64; marks are refs), the actionable elements with bounds/center in screen pixels, the tree, foreground and treeCoverage ('thin' means tap by coordinates).",
+      "method": "GET",
+      "path": "/device/{id}/observe",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Device ID (e.g. dev_7f3a), from whoami or list_devices. Devices are provisioned with your account; there is no create-device endpoint."
+          },
+          "format": {
+            "type": "string",
+            "description": "Image format (default png).",
+            "enum": [
+              "png",
+              "jpeg",
+              "webp"
+            ]
+          },
+          "quality": {
+            "type": "integer",
+            "description": "JPEG/WebP quality 1-100.",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "scale": {
+            "type": "number",
+            "description": "Scale factor 0.1-1 (e.g. 0.5).",
+            "minimum": 0.1,
+            "maximum": 1
+          },
+          "maxSide": {
+            "type": "integer",
+            "description": "Longest side of the returned image in pixels, 64-8192.",
+            "minimum": 64,
+            "maximum": 8192
+          },
+          "image": {
+            "type": "integer",
+            "description": "0 to leave the image out (elements and tree only).",
+            "enum": [
+              0
+            ]
+          },
+          "allWindows": {
+            "type": "integer",
+            "description": "1 to read every window (keyboard, system dialogs), not only the front app.",
+            "enum": [
+              1
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "get_foreground",
+      "description": "What is on screen now: package, activity, window, crashDialog and crashedPackage.",
+      "method": "GET",
+      "path": "/device/{id}/foreground",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Device ID (e.g. dev_7f3a), from whoami or list_devices. Devices are provisioned with your account; there is no create-device endpoint."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "wait_for_text",
+      "description": "Block until the given text appears on screen, then return the snapshot. 408 WaitTimeout on timeout.",
+      "method": "POST",
+      "path": "/device/{id}/wait",
+      "timeout_ms": 130000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Device ID (e.g. dev_7f3a), from whoami or list_devices. Devices are provisioned with your account; there is no create-device endpoint."
+          },
+          "text": {
+            "type": "string",
+            "description": "Text to wait for."
+          },
+          "timeout": {
+            "type": "integer",
+            "description": "Timeout in ms (default 10000, max 120000).",
+            "maximum": 120000
+          }
+        },
+        "required": [
+          "id",
+          "text"
+        ]
+      }
+    },
+    {
+      "name": "tap",
+      "description": "Tap an element or a point. Pass exactly one way of choosing: ref, text, contentDesc, target, mark, or x+y (optionally with of). Returns {ok:true}; 404 SelectorNotFound if nothing matched.",
+      "method": "POST",
+      "path": "/device/{id}/tap",
+      "timeout_ms": 60000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Device ID (e.g. dev_7f3a), from whoami or list_devices. Devices are provisioned with your account; there is no create-device endpoint."
+          },
+          "ref": {
+            "type": "integer",
+            "description": "Element ref from the latest get_ui_snapshot / observe_screen (refs reset on every snapshot)."
+          },
+          "text": {
+            "type": "string",
+            "description": "Visible text to match (exact, then case-insensitive, then substring)."
+          },
+          "contentDesc": {
+            "type": "string",
+            "description": "Content description (icon label) to match."
+          },
+          "target": {
+            "type": "object",
+            "description": "Nested selector form, e.g. {\"text\": \"Search\"}.",
+            "properties": {
+              "text": {
+                "type": "string"
+              }
+            }
+          },
+          "mark": {
+            "type": "integer",
+            "description": "Mark number drawn on the latest observe_screen image (same as ref)."
+          },
+          "x": {
+            "type": "number",
+            "description": "X in screen pixels (or in image pixels when 'of' is given)."
+          },
+          "y": {
+            "type": "number",
+            "description": "Y in screen pixels (or in image pixels when 'of' is given)."
+          },
+          "of": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "description": "[imageWidth, imageHeight] of the scaled image x/y were read from; the API maps them to the screen."
+          },
+          "verify": {
+            "description": "true, or a wait in ms (100-5000): wait for the screen to react and report screenChanged, changedRatio, reactionMs.",
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer",
+                "minimum": 100,
+                "maximum": 5000
+              }
+            ]
+          },
+          "human": {
+            "type": "boolean",
+            "description": "Tap like a finger (point inside the element, natural hold); response adds x, y, holdMs."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "long_press",
+      "description": "Long-press an element or point (same targets as tap).",
+      "method": "POST",
+      "path": "/device/{id}/longpress",
+      "timeout_ms": 60000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Device ID (e.g. dev_7f3a), from whoami or list_devices. Devices are provisioned with your account; there is no create-device endpoint."
+          },
+          "ref": {
+            "type": "integer",
+            "description": "Element ref from the latest get_ui_snapshot / observe_screen (refs reset on every snapshot)."
+          },
+          "text": {
+            "type": "string",
+            "description": "Visible text to match (exact, then case-insensitive, then substring)."
+          },
+          "contentDesc": {
+            "type": "string",
+            "description": "Content description (icon label) to match."
+          },
+          "target": {
+            "type": "object",
+            "description": "Nested selector form, e.g. {\"text\": \"Search\"}.",
+            "properties": {
+              "text": {
+                "type": "string"
+              }
+            }
+          },
+          "mark": {
+            "type": "integer",
+            "description": "Mark number drawn on the latest observe_screen image (same as ref)."
+          },
+          "x": {
+            "type": "number",
+            "description": "X in screen pixels (or in image pixels when 'of' is given)."
+          },
+          "y": {
+            "type": "number",
+            "description": "Y in screen pixels (or in image pixels when 'of' is given)."
+          },
+          "of": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2,
+            "description": "[imageWidth, imageHeight] of the scaled image x/y were read from; the API maps them to the screen."
+          },
+          "ms": {
+            "type": "integer",
+            "description": "Hold duration in ms (default 800)."
+          },
+          "human": {
+            "type": "boolean",
+            "description": "Human-like press."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "type_text",
+      "description": "Type into the focused field, or tap ref/target first. ASCII is typed key by key (\\n presses Enter); other characters are inserted at the cursor. 422 password_field for non-ASCII into a password field unless clear=true.",
+      "method": "POST",
+      "path": "/device/{id}/type",
+      "timeout_ms": 60000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Device ID (e.g. dev_7f3a), from whoami or list_devices. Devices are provisioned with your account; there is no create-device endpoint."
+          },
+          "text": {
+            "type": "string",
+            "description": "Text to type."
+          },
+          "ref": {
+            "type": "integer",
+            "description": "Element ref from the latest get_ui_snapshot / observe_screen (refs reset on every snapshot)."
+          },
+          "target": {
+            "type": "object",
+            "description": "Nested selector form, e.g. {\"text\": \"Search\"}.",
+            "properties": {
+              "text": {
+                "type": "string"
+              }
+            }
+          },
+          "clear": {
+            "type": "boolean",
+            "description": "Empty the field first."
+          },
+          "enter": {
+            "type": "boolean",
+            "description": "Press Enter afterwards."
+          },
+          "human": {
+            "type": "boolean",
+            "description": "Type at a human pace."
+          }
+        },
+        "required": [
+          "id",
+          "text"
+        ]
+      }
+    },
+    {
+      "name": "press_key",
+      "description": "Press a hardware or system key by name or numeric Android keycode.",
+      "method": "POST",
+      "path": "/device/{id}/press",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Device ID (e.g. dev_7f3a), from whoami or list_devices. Devices are provisioned with your account; there is no create-device endpoint."
+          },
+          "key": {
+            "description": "Key name (back, home, enter, delete, tab, escape, up, down, left, right, space, power, volup, voldown, recent, menu, wakeup, sleep, search) or an Android keycode integer.",
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "back",
+                  "home",
+                  "enter",
+                  "delete",
+                  "tab",
+                  "escape",
+                  "up",
+                  "down",
+                  "left",
+                  "right",
+                  "space",
+                  "power",
+                  "volup",
+                  "voldown",
+                  "recent",
+                  "menu",
+                  "wakeup",
+                  "sleep",
+                  "search"
+                ]
+              },
+              {
+                "type": "integer"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "key"
+        ]
+      }
+    },
+    {
+      "name": "swipe",
+      "description": "Swipe between two points in screen pixels.",
+      "method": "POST",
+      "path": "/device/{id}/swipe",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Device ID (e.g. dev_7f3a), from whoami or list_devices. Devices are provisioned with your account; there is no create-device endpoint."
+          },
+          "x1": {
+            "type": "number",
+            "description": "Start X (px)."
+          },
+          "y1": {
+            "type": "number",
+            "description": "Start Y (px)."
+          },
+          "x2": {
+            "type": "number",
+            "description": "End X (px)."
+          },
+          "y2": {
+            "type": "number",
+            "description": "End Y (px)."
+          },
+          "ms": {
+            "type": "integer",
+            "description": "Gesture duration in ms (default 300)."
+          }
+        },
+        "required": [
+          "id",
+          "x1",
+          "y1",
+          "x2",
+          "y2"
+        ]
+      }
+    },
+    {
+      "name": "scroll",
+      "description": "Scroll a specific scrollable element chosen by ref, target or text.",
+      "method": "POST",
+      "path": "/device/{id}/scroll",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Device ID (e.g. dev_7f3a), from whoami or list_devices. Devices are provisioned with your account; there is no create-device endpoint."
+          },
+          "ref": {
+            "type": "integer",
+            "description": "Element ref from the latest get_ui_snapshot / observe_screen (refs reset on every snapshot)."
+          },
+          "target": {
+            "type": "object",
+            "description": "Nested selector form, e.g. {\"text\": \"Search\"}.",
+            "properties": {
+              "text": {
+                "type": "string"
+              }
+            }
+          },
+          "text": {
+            "type": "string",
+            "description": "Visible text to match (exact, then case-insensitive, then substring)."
+          },
+          "direction": {
+            "type": "string",
+            "description": "Scroll direction.",
+            "enum": [
+              "up",
+              "down",
+              "left",
+              "right"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "direction"
+        ]
+      }
+    },
+    {
+      "name": "rotate",
+      "description": "Rotate the screen: orientation landscape/portrait or an exact rotation 0-3 (quarter turns). Waits 1-4 s for the redraw. applied=false (with a note) when the front app locks its orientation. The setting persists; rotate back when done.",
+      "method": "POST",
+      "path": "/device/{id}/rotate",
+      "timeout_ms": 30000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Device ID (e.g. dev_7f3a), from whoami or list_devices. Devices are provisioned with your account; there is no create-device endpoint."
+          },
+          "orientation": {
+            "type": "string",
+            "description": "Target orientation.",
+            "enum": [
+              "portrait",
+              "landscape"
+            ]
+          },
+          "rotation": {
+            "type": "integer",
+            "description": "Exact rotation in quarter turns, 0-3 (instead of orientation).",
+            "minimum": 0,
+            "maximum": 3
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "get_rotation",
+      "description": "Read the current rotation/orientation and screen size without changing anything.",
+      "method": "GET",
+      "path": "/device/{id}/rotation",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Device ID (e.g. dev_7f3a), from whoami or list_devices. Devices are provisioned with your account; there is no create-device endpoint."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "launch_app",
+      "description": "Open an installed app by package (optionally an activity), or open a URL (http, https, market) optionally in a given package. Returns component, launchState, totalTimeMs and foreground. 404 not_installed; 422 no_launcher_activity.",
+      "method": "POST",
+      "path": "/device/{id}/launch",
+      "timeout_ms": 60000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Device ID (e.g. dev_7f3a), from whoami or list_devices. Devices are provisioned with your account; there is no create-device endpoint."
+          },
+          "package": {
+            "type": "string",
+            "description": "Package name, e.g. org.fdroid.fdroid."
+          },
+          "activity": {
+            "type": "string",
+            "description": "Optional activity."
+          },
+          "url": {
+            "type": "string",
+            "description": "http/https/market URL to open instead of a package launch."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "start_intent",
+      "description": "Start an Android intent directly (deep links, app-specific entry points). extras values become boolean/integer/string extras by JSON type.",
+      "method": "POST",
+      "path": "/device/{id}/intent",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Device ID (e.g. dev_7f3a), from whoami or list_devices. Devices are provisioned with your account; there is no create-device endpoint."
+          },
+          "action": {
+            "type": "string",
+            "description": "Intent action, e.g. android.intent.action.VIEW."
+          },
+          "data": {
+            "type": "string",
+            "description": "Data URI, e.g. myapp://orders/42."
+          },
+          "package": {
+            "type": "string",
+            "description": "Target package."
+          },
+          "extras": {
+            "type": "object",
+            "description": "Intent extras: values must be boolean, integer or string.",
+            "additionalProperties": {
+              "type": [
+                "boolean",
+                "integer",
+                "string"
+              ]
+            }
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "install_apk",
+      "description": "Install an APK (raw bytes, up to 256 MB) on the phone; reinstalls over an existing version. Returns package, versionCode, versionName, label, launchActivity, sdk levels, abis and adbOutput. The API does not fetch APKs from links. One upload at a time per account (429 too_many_uploads). 400 not_an_apk; 422 INSTALL_FAILED_*.",
+      "method": "POST",
+      "path": "/device/{id}/install",
+      "query_params": [
+        "grant",
+        "downgrade"
+      ],
+      "body_binary_param": "apk",
+      "timeout_ms": 600000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Device ID (e.g. dev_7f3a), from whoami or list_devices. Devices are provisioned with your account; there is no create-device endpoint."
+          },
+          "apk": {
+            "type": "string",
+            "description": "The APK file. A blobref:// handle / binary file envelope from an upstream tool; sent as the raw request body."
+          },
+          "grant": {
+            "type": "integer",
+            "description": "1 to grant all runtime permissions at install.",
+            "enum": [
+              1
+            ]
+          },
+          "downgrade": {
+            "type": "integer",
+            "description": "1 to allow installing an older version over a newer one.",
+            "enum": [
+              1
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "apk"
+        ]
+      }
+    },
+    {
+      "name": "list_apps",
+      "description": "Installed packages. thirdParty=1 returns only user-installed apps as {count, packages[]}; without it every package with a thirdParty flag.",
+      "method": "GET",
+      "path": "/device/{id}/apps",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Device ID (e.g. dev_7f3a), from whoami or list_devices. Devices are provisioned with your account; there is no create-device endpoint."
+          },
+          "thirdParty": {
+            "type": "integer",
+            "description": "1 for user-installed apps only.",
+            "enum": [
+              1
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "uninstall_app",
+      "description": "DESTRUCTIVE: uninstall a package (and its data).",
+      "method": "DELETE",
+      "path": "/device/{id}/apps/{package}",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Device ID (e.g. dev_7f3a), from whoami or list_devices. Devices are provisioned with your account; there is no create-device endpoint."
+          },
+          "package": {
+            "type": "string",
+            "description": "Package name."
+          }
+        },
+        "required": [
+          "id",
+          "package"
+        ]
+      }
+    },
+    {
+      "name": "stop_app",
+      "description": "Force-stop an app (e.g. to start the next test from a cold launch).",
+      "method": "POST",
+      "path": "/device/{id}/stop",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Device ID (e.g. dev_7f3a), from whoami or list_devices. Devices are provisioned with your account; there is no create-device endpoint."
+          },
+          "package": {
+            "type": "string",
+            "description": "Package name."
+          }
+        },
+        "required": [
+          "id",
+          "package"
+        ]
+      }
+    },
+    {
+      "name": "get_crashes",
+      "description": "Recent lines from Android's crash log (Java FATAL EXCEPTIONs and native crashes). Empty lines[] means no crashes.",
+      "method": "GET",
+      "path": "/device/{id}/crashes",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Device ID (e.g. dev_7f3a), from whoami or list_devices. Devices are provisioned with your account; there is no create-device endpoint."
+          },
+          "lines": {
+            "type": "integer",
+            "description": "How many lines (default 200, max 5000).",
+            "maximum": 5000
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "play_mic_audio",
+      "description": "Play an audio clip into the phone's virtual microphone (any common format; converted to 48 kHz mono, cut at 600 s). Replaces the previous clip. 400 not_audio; 409 mic_unsupported.",
+      "method": "POST",
+      "path": "/device/{id}/mic",
+      "query_params": [
+        "loop"
+      ],
+      "body_binary_param": "audio",
+      "timeout_ms": 120000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Device ID (e.g. dev_7f3a), from whoami or list_devices. Devices are provisioned with your account; there is no create-device endpoint."
+          },
+          "audio": {
+            "type": "string",
+            "description": "Audio file. A blobref:// handle / binary file envelope from an upstream tool; sent as the raw request body."
+          },
+          "loop": {
+            "type": "integer",
+            "description": "1 to repeat until stopped.",
+            "enum": [
+              1
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "audio"
+        ]
+      }
+    },
+    {
+      "name": "get_mic_status",
+      "description": "Microphone playback state (idle, queued, playing, done, live), playedMs/totalMs, loop, and whether an app is recording.",
+      "method": "GET",
+      "path": "/device/{id}/mic/status",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Device ID (e.g. dev_7f3a), from whoami or list_devices. Devices are provisioned with your account; there is no create-device endpoint."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "stop_mic_audio",
+      "description": "Stop playback and remove the clip; the microphone returns to silence.",
+      "method": "DELETE",
+      "path": "/device/{id}/mic",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Device ID (e.g. dev_7f3a), from whoami or list_devices. Devices are provisioned with your account; there is no create-device endpoint."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "get_camera_feed",
+      "description": "BETA (devices with the camera flag only): current virtual camera feed. feed: null means the test card is showing.",
+      "method": "GET",
+      "path": "/device/{id}/camera",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Device ID (e.g. dev_7f3a), from whoami or list_devices. Devices are provisioned with your account; there is no create-device endpoint."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "set_camera_feed",
+      "description": "BETA: show a video clip (up to 256 MiB) to the phone's virtual camera; it loops at 1280x720, 30 fps. 400 not_a_video; 409 camera_unsupported.",
+      "method": "POST",
+      "path": "/device/{id}/camera",
+      "body_binary_param": "video",
+      "timeout_ms": 300000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Device ID (e.g. dev_7f3a), from whoami or list_devices. Devices are provisioned with your account; there is no create-device endpoint."
+          },
+          "video": {
+            "type": "string",
+            "description": "Video file. A blobref:// handle / binary file envelope from an upstream tool; sent as the raw request body."
+          }
+        },
+        "required": [
+          "id",
+          "video"
+        ]
+      }
+    },
+    {
+      "name": "clear_camera_feed",
+      "description": "BETA: remove the camera feed; the camera shows the test card again.",
+      "method": "DELETE",
+      "path": "/device/{id}/camera",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Device ID (e.g. dev_7f3a), from whoami or list_devices. Devices are provisioned with your account; there is no create-device endpoint."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "get_call_minutes",
+      "description": "Call minutes left on the account: balance_minutes, usable_minutes, period_end, unlimited, expired.",
+      "method": "GET",
+      "path": "/minutes",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "start_call",
+      "description": "PAID: open a voice call room on the phone; send guest_url to a person. The phone's AI persona answers (and says it is an AI). Billed per started minute once the guest joins. 402 no_minutes; 409 busy / calls_not_set_up.",
+      "method": "POST",
+      "path": "/device/{id}/calls",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Device ID (e.g. dev_7f3a), from whoami or list_devices. Devices are provisioned with your account; there is no create-device endpoint."
+          },
+          "app": {
+            "type": "string",
+            "description": "Call app; only web (browser voice call) is supported.",
+            "enum": [
+              "web"
+            ]
+          },
+          "max_seconds": {
+            "type": "integer",
+            "description": "Hard limit for this call, 30-3600 (default 600).",
+            "minimum": 30,
+            "maximum": 3600
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "get_call_status",
+      "description": "Current call state (idle, ringing, connected) and last (how the previous call ended).",
+      "method": "GET",
+      "path": "/device/{id}/calls",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Device ID (e.g. dev_7f3a), from whoami or list_devices. Devices are provisioned with your account; there is no create-device endpoint."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "hangup_call",
+      "description": "End the current call.",
+      "method": "POST",
+      "path": "/device/{id}/calls/hangup",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Device ID (e.g. dev_7f3a), from whoami or list_devices. Devices are provisioned with your account; there is no create-device endpoint."
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    }
+  ]
+}
