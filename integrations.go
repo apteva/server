@@ -663,6 +663,12 @@ type AppToolDef struct {
 	// next-page URL returned by the provider. The executor requires the same
 	// scheme and host as the resolved tool base URL before following it.
 	ContinuationURLParam string `json:"continuation_url_param,omitempty"`
+	// HostnameParam names an input that becomes one DNS label in the host of
+	// an https base_url written as "https://{name}.example.com" (RunPod's
+	// per-endpoint hosts). The value is validated, kept out of the request
+	// body and query, and the call neither follows redirects nor skips the
+	// dial guard for user-chosen hosts.
+	HostnameParam string `json:"hostname_param,omitempty"`
 	// HeaderParams maps agent-facing input names to upstream HTTP header
 	// names. Values are copied from the input and excluded from the normal
 	// request body/query. Fish Audio uses this for its required model header.
