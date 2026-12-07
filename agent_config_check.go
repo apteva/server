@@ -125,6 +125,7 @@ var coreConfigSettings = []struct {
 	{"providers", func() any { return new([]coreProviderSettings) }},
 	{"threads", func() any { return new([]coreThreadSettings) }},
 	{"unconscious", func() any { return new(bool) }},
+	{"memory", func() any { return new(coreMemorySettings) }},
 	{"execution_control", func() any { return new(coreExecutionControlSettings) }},
 	{"realtime_enabled", func() any { return new(bool) }},
 	{"realtime_voice", func() any { return new(string) }},
@@ -151,6 +152,13 @@ func checkCoreConfigSettings(body map[string]any) error {
 		}
 		if setting.key == "realtime_voice_mcp" {
 			body[setting.key] = compactSettingList(*target.(*[]string))
+		}
+		// Core refuses to boot on a level, scope or embeddings value it does
+		// not know, so the values are checked here and not only the types.
+		if setting.key == "memory" {
+			if _, err := checkAgentMemory(value); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
