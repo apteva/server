@@ -15,7 +15,16 @@ type dashboardWidgetInstance struct {
 	ID        string                    `json:"id"`
 	Component string                    `json:"component"`
 	Size      string                    `json:"size"`
-	Settings  map[string]any            `json:"settings,omitempty"`
+	// Rows is the widget's height in canvas rows, 1 to 3. Zero (absent)
+	// means the widget fits its content.
+	Rows     int            `json:"rows,omitempty"`
+	Settings map[string]any `json:"settings,omitempty"`
+}
+
+// validDashboardWidgetRows reports whether rows is a height a widget can be
+// saved with. Zero is "fit content".
+func validDashboardWidgetRows(rows int) bool {
+	return rows >= 0 && rows <= 3
 }
 
 type dashboardWidgetNativeRenderer struct {
@@ -257,6 +266,9 @@ func resolvedWidgetLayout(document json.RawMessage, projectID, slot string) []da
 		}
 		if !validDashboardWidgetSize(widget.Size) {
 			widget.Size = "half"
+		}
+		if !validDashboardWidgetRows(widget.Rows) {
+			widget.Rows = 0
 		}
 		layout = append(layout, widget)
 	}

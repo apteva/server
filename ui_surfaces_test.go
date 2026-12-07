@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	sdk "github.com/apteva/app-sdk"
@@ -107,5 +108,20 @@ func TestDashboardHomeSurfacePreservesExplicitLayoutWithoutMergingDefaults(t *te
 	got := resolvedDashboardHomeLayout(document, "project-a")
 	if len(got) != 1 || got[0].Component != "tasks:overview" || got[0].Size != "full" {
 		t.Fatalf("layout=%+v", got)
+	}
+}
+
+func TestDashboardHomeSurfaceKeepsWidgetRows(t *testing.T) {
+	document := json.RawMessage(`{"projects":{"p":{"slots":{"dashboard.home":[
+		{"id":"a","component":"billing:revenue","size":"quarter","rows":1},
+		{"id":"b","component":"tasks:overview","size":"half"},
+		{"id":"c","component":"tasks:overview","size":"half","rows":9}]}}}}`)
+	got := resolvedDashboardHomeLayout(document, "p")
+	if len(got) != 3 || got[0].Rows != 1 || got[1].Rows != 0 || got[2].Rows != 0 {
+		t.Fatalf("layout=%+v", got)
+	}
+	encoded, _ := json.Marshal(got)
+	if !strings.Contains(string(encoded), `"rows":1`) || strings.Count(string(encoded), `"rows"`) != 1 {
+		t.Fatalf("encoded=%s", encoded)
 	}
 }
