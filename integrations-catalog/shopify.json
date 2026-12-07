@@ -1,7 +1,7 @@
 {
   "slug": "shopify",
   "name": "Shopify",
-  "description": "MCP server for Shopify e-commerce platform - products, orders, customers, inventory, fulfillment, metafields, discounts, and webhooks",
+  "description": "Shopify Admin API: products, variants, collections, inventory, orders, fulfilment, customers, metafields, discounts and webhooks, plus a GraphQL tool for anything else.",
   "logo": "https://www.google.com/s2/favicons?domain=shopify.com&sz=128",
   "categories": [
     "e-commerce",
@@ -12,86 +12,98 @@
     "fulfillment",
     "discounts"
   ],
-  "base_url": "https://{shop}.myshopify.com/admin/api/2024-01",
+  "base_url": "https://{{credential.shop}}.myshopify.com/admin/api/{{credential.api_version}}",
   "auth": {
     "types": [
-      "bearer",
-      "oauth2"
+      "api_key"
     ],
+    "token_exchange": {
+      "url": "https://{{credential.shop}}.myshopify.com/admin/oauth/access_token",
+      "method": "POST",
+      "content_type": "application/x-www-form-urlencoded",
+      "body_params": {
+        "grant_type": "client_credentials",
+        "client_id": "{{credential.client_id}}",
+        "client_secret": "{{credential.client_secret}}"
+      },
+      "access_token_path": "access_token",
+      "expires_in_path": "expires_in",
+      "expiry_skew_seconds": 300
+    },
     "headers": {
-      "X-Shopify-Access-Token": "{{token}}"
+      "X-Shopify-Access-Token": "{{access_token}}",
+      "Content-Type": "application/json"
     },
     "credential_fields": [
       {
-        "name": "token",
-        "label": "access_token"
+        "name": "shop",
+        "label": "Shop subdomain",
+        "type": "text",
+        "required": true,
+        "description": "The part before .myshopify.com, for example acme for acme.myshopify.com."
       },
       {
-        "name": "scope",
-        "label": "scope"
+        "name": "client_id",
+        "label": "Client ID",
+        "type": "text",
+        "required": true,
+        "description": "From an app created in the Shopify Dev Dashboard by the store's own organization and installed on the store with the scopes the tools need (read_products, read_inventory, read_locations, ...)."
       },
       {
-        "name": "associated_user",
-        "label": "associated_user"
+        "name": "client_secret",
+        "label": "Client secret",
+        "type": "password",
+        "required": true,
+        "description": "The same app's client secret. Apteva exchanges it for a 24-hour access token."
+      },
+      {
+        "name": "api_version",
+        "label": "API version",
+        "type": "text",
+        "required": false,
+        "default": "2026-10",
+        "description": "Shopify Admin API version. Leave empty for 2026-10."
       }
-    ],
-    "oauth2": {
-      "authorize_url": "https://{shop}.myshopify.com/admin/oauth/authorize",
-      "token_url": "https://{shop}.myshopify.com/admin/oauth/access_token",
-      "scopes": [
-        "read_products",
-        "write_products",
-        "read_product_listings",
-        "read_customers",
-        "write_customers",
-        "read_orders",
-        "write_orders",
-        "read_all_orders",
-        "read_draft_orders",
-        "write_draft_orders",
-        "read_inventory",
-        "write_inventory",
-        "read_locations",
-        "read_script_tags",
-        "write_script_tags",
-        "read_fulfillments",
-        "write_fulfillments",
-        "read_assigned_fulfillment_orders",
-        "write_assigned_fulfillment_orders",
-        "read_merchant_managed_fulfillment_orders",
-        "write_merchant_managed_fulfillment_orders",
-        "read_shipping",
-        "write_shipping",
-        "read_analytics",
-        "read_checkouts",
-        "write_checkouts",
-        "read_reports",
-        "write_reports",
-        "read_price_rules",
-        "write_price_rules",
-        "read_discounts",
-        "write_discounts",
-        "read_marketing_events",
-        "write_marketing_events",
-        "read_resource_feedbacks",
-        "write_resource_feedbacks",
-        "read_shopify_payments_payouts",
-        "read_shopify_payments_disputes",
-        "read_translations",
-        "write_translations",
-        "read_locales",
-        "write_locales"
-      ],
-      "client_id_required": true,
-      "pkce": false
-    }
+    ]
+  },
+  "health_check": {
+    "tool": "get_shop_info"
   },
   "tools": [
     {
+      "name": "graphql",
+      "description": "Run a GraphQL Admin API query or mutation. Use this for reads that need cursors (products with variants, collections and their products, inventory levels by location) and for anything the REST tools do not cover. Throttling comes back as an error whose details carry extensions.code THROTTLED.",
+      "method": "POST",
+      "path": "/graphql.json",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "GraphQL document."
+          },
+          "variables": {
+            "type": "object",
+            "description": "Variables for the document."
+          }
+        },
+        "required": [
+          "query"
+        ]
+      },
+      "response_error": {
+        "type": "graphql",
+        "paths": [
+          "errors"
+        ]
+      },
+      "timeout_ms": 60000
+    },
+    {
       "name": "get_shop_info",
-      "description": "Get information about the Shopify store",
+      "description": "Shop settings, including name, domain, currency and timezone.",
       "method": "GET",
-      "path": "/get-shop-info",
+      "path": "/shop.json",
       "input_schema": {
         "type": "object",
         "properties": {}
@@ -99,38 +111,56 @@
     },
     {
       "name": "list_products",
-      "description": "List products in the store",
+      "description": "List products with their variants and images.",
       "method": "GET",
-      "path": "/list-products",
+      "path": "/products.json",
       "input_schema": {
         "type": "object",
         "properties": {
           "limit": {
             "type": "number",
-            "description": "Number of products to return"
+            "description": "Results per page, at most 250."
+          },
+          "page_info": {
+            "type": "string",
+            "description": "Cursor from the previous page's Link header. When set, only limit may be sent with it."
           },
           "since_id": {
             "type": "string",
-            "description": "Restrict results to after the specified ID"
+            "description": "Only products after this id."
           },
           "collection_id": {
+            "type": "string"
+          },
+          "status": {
             "type": "string",
-            "description": "Filter by collection"
+            "description": "active, archived or draft."
+          },
+          "ids": {
+            "type": "string",
+            "description": "Comma-separated product ids."
+          },
+          "updated_at_min": {
+            "type": "string",
+            "description": "ISO 8601."
+          },
+          "fields": {
+            "type": "string",
+            "description": "Comma-separated fields to return."
           }
         }
       }
     },
     {
       "name": "get_product",
-      "description": "Get a single product by ID",
+      "description": "Get one product with its variants and images.",
       "method": "GET",
-      "path": "/get-product",
+      "path": "/products/{product_id}.json",
       "input_schema": {
         "type": "object",
         "properties": {
           "product_id": {
-            "type": "string",
-            "description": "Product ID"
+            "type": "string"
           }
         },
         "required": [
@@ -140,87 +170,54 @@
     },
     {
       "name": "create_product",
-      "description": "Create a new product",
+      "description": "Create a product. product carries title, body_html, vendor, product_type, tags, status, options and variants.",
       "method": "POST",
-      "path": "/create-product",
+      "path": "/products.json",
       "input_schema": {
         "type": "object",
         "properties": {
-          "title": {
-            "type": "string",
-            "description": "Product title"
-          },
-          "body_html": {
-            "type": "string",
-            "description": "Product description HTML"
-          },
-          "vendor": {
-            "type": "string",
-            "description": "Product vendor"
-          },
-          "product_type": {
-            "type": "string",
-            "description": "Product type"
-          },
-          "tags": {
-            "type": "string",
-            "description": "Comma-separated tags"
-          },
-          "variants": {
-            "type": "array",
-            "description": "Product variants"
+          "product": {
+            "type": "object",
+            "description": "Shopify product fields."
           }
         },
         "required": [
-          "title"
+          "product"
         ]
       }
     },
     {
       "name": "update_product",
-      "description": "Update an existing product",
+      "description": "Update a product. product carries only the fields to change.",
       "method": "PUT",
-      "path": "/update-product",
+      "path": "/products/{product_id}.json",
       "input_schema": {
         "type": "object",
         "properties": {
           "product_id": {
-            "type": "string",
-            "description": "Product ID"
+            "type": "string"
           },
-          "title": {
-            "type": "string",
-            "description": "Product title"
-          },
-          "body_html": {
-            "type": "string",
-            "description": "Product description HTML"
-          },
-          "vendor": {
-            "type": "string",
-            "description": "Product vendor"
-          },
-          "tags": {
-            "type": "string",
-            "description": "Comma-separated tags"
+          "product": {
+            "type": "object",
+            "description": "Fields to change."
           }
         },
         "required": [
-          "product_id"
+          "product_id",
+          "product"
         ]
       }
     },
     {
       "name": "delete_product",
-      "description": "Delete a product",
+      "description": "Delete a product.",
       "method": "DELETE",
-      "path": "/delete-product",
+      "path": "/products/{product_id}.json",
       "input_schema": {
         "type": "object",
         "properties": {
           "product_id": {
-            "type": "string",
-            "description": "Product ID"
+            "type": "string"
           }
         },
         "required": [
@@ -230,15 +227,22 @@
     },
     {
       "name": "get_product_variants",
-      "description": "Get variants for a product",
+      "description": "List a product's variants.",
       "method": "GET",
-      "path": "/get-product-variants",
+      "path": "/products/{product_id}/variants.json",
       "input_schema": {
         "type": "object",
         "properties": {
           "product_id": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "number",
+            "description": "Results per page, at most 250."
+          },
+          "page_info": {
             "type": "string",
-            "description": "Product ID"
+            "description": "Cursor from the previous page's Link header. When set, only limit may be sent with it."
           }
         },
         "required": [
@@ -248,78 +252,75 @@
     },
     {
       "name": "update_product_variant",
-      "description": "Update a product variant",
+      "description": "Update a variant. variant carries price, compare_at_price, sku, option1-3 and similar fields. Stock is changed with adjust_inventory or set_inventory, not here.",
       "method": "PUT",
-      "path": "/update-product-variant",
+      "path": "/variants/{variant_id}.json",
       "input_schema": {
         "type": "object",
         "properties": {
           "variant_id": {
-            "type": "string",
-            "description": "Variant ID"
+            "type": "string"
           },
-          "price": {
-            "type": "string",
-            "description": "Variant price"
-          },
-          "sku": {
-            "type": "string",
-            "description": "SKU"
-          },
-          "inventory_quantity": {
-            "type": "number",
-            "description": "Inventory quantity"
+          "variant": {
+            "type": "object",
+            "description": "Fields to change."
           }
         },
         "required": [
-          "variant_id"
+          "variant_id",
+          "variant"
         ]
       }
     },
     {
       "name": "list_orders",
-      "description": "List orders in the store",
+      "description": "List orders. By default only open orders are returned; pass status=any for all.",
       "method": "GET",
-      "path": "/list-orders",
+      "path": "/orders.json",
       "input_schema": {
         "type": "object",
         "properties": {
           "limit": {
             "type": "number",
-            "description": "Number of orders to return"
+            "description": "Results per page, at most 250."
+          },
+          "page_info": {
+            "type": "string",
+            "description": "Cursor from the previous page's Link header. When set, only limit may be sent with it."
           },
           "status": {
             "type": "string",
-            "enum": [
-              "open",
-              "closed",
-              "cancelled",
-              "any"
-            ],
-            "description": "Order status filter"
+            "description": "open, closed, cancelled or any."
           },
           "financial_status": {
-            "type": "string",
-            "description": "Financial status filter"
+            "type": "string"
           },
           "fulfillment_status": {
+            "type": "string"
+          },
+          "created_at_min": {
             "type": "string",
-            "description": "Fulfillment status filter"
+            "description": "ISO 8601."
+          },
+          "since_id": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "string"
           }
         }
       }
     },
     {
       "name": "get_order",
-      "description": "Get a single order by ID",
+      "description": "Get one order.",
       "method": "GET",
-      "path": "/get-order",
+      "path": "/orders/{order_id}.json",
       "input_schema": {
         "type": "object",
         "properties": {
           "order_id": {
-            "type": "string",
-            "description": "Order ID"
+            "type": "string"
           }
         },
         "required": [
@@ -329,23 +330,25 @@
     },
     {
       "name": "cancel_order",
-      "description": "Cancel an order",
-      "method": "GET",
-      "path": "/cancel-order",
+      "description": "Cancel an order.",
+      "method": "POST",
+      "path": "/orders/{order_id}/cancel.json",
       "input_schema": {
         "type": "object",
         "properties": {
           "order_id": {
-            "type": "string",
-            "description": "Order ID"
+            "type": "string"
           },
           "reason": {
             "type": "string",
-            "description": "Cancellation reason"
+            "description": "customer, inventory, fraud, declined or other."
           },
           "restock": {
+            "type": "boolean"
+          },
+          "email": {
             "type": "boolean",
-            "description": "Whether to restock items"
+            "description": "Notify the customer."
           }
         },
         "required": [
@@ -354,42 +357,15 @@
       }
     },
     {
-      "name": "fulfill_order",
-      "description": "Create fulfillment for an order",
+      "name": "list_fulfillment_orders",
+      "description": "List an order's fulfillment orders, which create_fulfillment needs.",
       "method": "GET",
-      "path": "/fulfill-order",
+      "path": "/orders/{order_id}/fulfillment_orders.json",
       "input_schema": {
         "type": "object",
         "properties": {
           "order_id": {
-            "type": "string",
-            "description": "Order ID"
-          },
-          "tracking_number": {
-            "type": "string",
-            "description": "Tracking number"
-          },
-          "tracking_company": {
-            "type": "string",
-            "description": "Shipping carrier"
-          }
-        },
-        "required": [
-          "order_id"
-        ]
-      }
-    },
-    {
-      "name": "process_order",
-      "description": "Process an order",
-      "method": "GET",
-      "path": "/process-order",
-      "input_schema": {
-        "type": "object",
-        "properties": {
-          "order_id": {
-            "type": "string",
-            "description": "Order ID to process"
+            "type": "string"
           }
         },
         "required": [
@@ -399,256 +375,135 @@
     },
     {
       "name": "create_fulfillment",
-      "description": "Create a fulfillment for an order with tracking information",
+      "description": "Fulfil one or more fulfillment orders. fulfillment carries line_items_by_fulfillment_order, tracking_info and notify_customer.",
       "method": "POST",
-      "path": "/create-fulfillment",
+      "path": "/fulfillments.json",
       "input_schema": {
         "type": "object",
         "properties": {
-          "orderId": {
-            "type": "string",
-            "description": "Order ID or GID"
-          },
-          "lineItems": {
-            "type": "array",
-            "description": "Line items to fulfill"
-          },
-          "trackingNumber": {
-            "type": "string",
-            "description": "Tracking number"
-          },
-          "trackingCompany": {
-            "type": "string",
-            "description": "Shipping carrier"
-          },
-          "trackingUrl": {
-            "type": "string",
-            "description": "Tracking URL"
-          },
-          "notifyCustomer": {
-            "type": "boolean",
-            "description": "Whether to notify the customer"
+          "fulfillment": {
+            "type": "object"
           }
         },
         "required": [
-          "orderId"
+          "fulfillment"
         ]
       }
     },
     {
-      "name": "update_fulfillment",
-      "description": "Update fulfillment tracking information",
-      "method": "PUT",
-      "path": "/update-fulfillment",
+      "name": "update_fulfillment_tracking",
+      "description": "Change a fulfillment's tracking. fulfillment carries tracking_info and notify_customer.",
+      "method": "POST",
+      "path": "/fulfillments/{fulfillment_id}/update_tracking.json",
       "input_schema": {
         "type": "object",
         "properties": {
-          "fulfillmentId": {
-            "type": "string",
-            "description": "Fulfillment ID or GID"
+          "fulfillment_id": {
+            "type": "string"
           },
-          "trackingNumber": {
-            "type": "string",
-            "description": "Tracking number"
-          },
-          "trackingCompany": {
-            "type": "string",
-            "description": "Shipping carrier"
-          },
-          "trackingUrl": {
-            "type": "string",
-            "description": "Tracking URL"
-          },
-          "notifyCustomer": {
-            "type": "boolean",
-            "description": "Whether to notify the customer"
+          "fulfillment": {
+            "type": "object"
           }
         },
         "required": [
-          "fulfillmentId"
+          "fulfillment_id",
+          "fulfillment"
         ]
       }
     },
     {
       "name": "cancel_fulfillment",
-      "description": "Cancel a fulfillment in Shopify",
-      "method": "GET",
-      "path": "/cancel-fulfillment",
+      "description": "Cancel a fulfillment.",
+      "method": "POST",
+      "path": "/fulfillments/{fulfillment_id}/cancel.json",
       "input_schema": {
         "type": "object",
         "properties": {
-          "fulfillmentId": {
-            "type": "string",
-            "description": "Fulfillment ID or GID"
+          "fulfillment_id": {
+            "type": "string"
           }
         },
         "required": [
-          "fulfillmentId"
+          "fulfillment_id"
         ]
       }
     },
     {
       "name": "create_draft_order",
-      "description": "Create a draft order in Shopify",
+      "description": "Create a draft order. draft_order carries line_items, customer, email, addresses, note and tags.",
       "method": "POST",
-      "path": "/create-draft-order",
+      "path": "/draft_orders.json",
       "input_schema": {
         "type": "object",
         "properties": {
-          "customerId": {
-            "type": "string",
-            "description": "Customer ID or GID"
-          },
-          "email": {
-            "type": "string",
-            "description": "Customer email"
-          },
-          "lineItems": {
-            "type": "array",
-            "description": "Array of line items with variantId and quantity"
-          },
-          "shippingAddress": {
-            "type": "object",
-            "description": "Shipping address object"
-          },
-          "billingAddress": {
-            "type": "object",
-            "description": "Billing address object"
-          },
-          "note": {
-            "type": "string",
-            "description": "Order note"
-          },
-          "tags": {
-            "type": "array",
-            "description": "Order tags"
+          "draft_order": {
+            "type": "object"
           }
         },
         "required": [
-          "lineItems"
+          "draft_order"
         ]
       }
     },
     {
       "name": "complete_draft_order",
-      "description": "Complete a draft order and convert it to an order",
-      "method": "GET",
-      "path": "/complete-draft-order",
+      "description": "Turn a draft order into an order.",
+      "method": "PUT",
+      "path": "/draft_orders/{draft_order_id}/complete.json",
       "input_schema": {
         "type": "object",
         "properties": {
-          "draftOrderId": {
-            "type": "string",
-            "description": "Draft order ID or GID"
+          "draft_order_id": {
+            "type": "string"
           },
-          "paymentPending": {
+          "payment_pending": {
             "type": "boolean",
-            "description": "Whether payment is pending"
+            "description": "Leave the order unpaid."
           }
         },
         "required": [
-          "draftOrderId"
+          "draft_order_id"
         ]
-      }
+      },
+      "query_params": [
+        "payment_pending"
+      ]
     },
     {
       "name": "list_customers",
-      "description": "List customers",
+      "description": "List customers.",
       "method": "GET",
-      "path": "/list-customers",
+      "path": "/customers.json",
       "input_schema": {
         "type": "object",
         "properties": {
           "limit": {
             "type": "number",
-            "description": "Number of customers to return"
+            "description": "Results per page, at most 250."
+          },
+          "page_info": {
+            "type": "string",
+            "description": "Cursor from the previous page's Link header. When set, only limit may be sent with it."
           },
           "since_id": {
-            "type": "string",
-            "description": "Restrict results to after the specified ID"
+            "type": "string"
+          },
+          "fields": {
+            "type": "string"
           }
         }
       }
     },
     {
       "name": "get_customer",
-      "description": "Get a single customer by ID",
+      "description": "Get one customer.",
       "method": "GET",
-      "path": "/get-customer",
+      "path": "/customers/{customer_id}.json",
       "input_schema": {
         "type": "object",
         "properties": {
           "customer_id": {
-            "type": "string",
-            "description": "Customer ID"
-          }
-        },
-        "required": [
-          "customer_id"
-        ]
-      }
-    },
-    {
-      "name": "create_customer",
-      "description": "Create a new customer",
-      "method": "POST",
-      "path": "/create-customer",
-      "input_schema": {
-        "type": "object",
-        "properties": {
-          "email": {
-            "type": "string",
-            "description": "Customer email"
-          },
-          "first_name": {
-            "type": "string",
-            "description": "First name"
-          },
-          "last_name": {
-            "type": "string",
-            "description": "Last name"
-          },
-          "phone": {
-            "type": "string",
-            "description": "Phone number"
-          },
-          "tags": {
-            "type": "string",
-            "description": "Comma-separated tags"
-          }
-        },
-        "required": [
-          "email"
-        ]
-      }
-    },
-    {
-      "name": "update_customer",
-      "description": "Update a customer",
-      "method": "PUT",
-      "path": "/update-customer",
-      "input_schema": {
-        "type": "object",
-        "properties": {
-          "customer_id": {
-            "type": "string",
-            "description": "Customer ID"
-          },
-          "email": {
-            "type": "string",
-            "description": "Customer email"
-          },
-          "first_name": {
-            "type": "string",
-            "description": "First name"
-          },
-          "last_name": {
-            "type": "string",
-            "description": "Last name"
-          },
-          "tags": {
-            "type": "string",
-            "description": "Comma-separated tags"
+            "type": "string"
           }
         },
         "required": [
@@ -658,15 +513,22 @@
     },
     {
       "name": "search_customers",
-      "description": "Search for customers",
+      "description": "Search customers, e.g. query=email:bob@example.com.",
       "method": "GET",
-      "path": "/search-customers",
+      "path": "/customers/search.json",
       "input_schema": {
         "type": "object",
         "properties": {
           "query": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "number",
+            "description": "Results per page, at most 250."
+          },
+          "page_info": {
             "type": "string",
-            "description": "Search query"
+            "description": "Cursor from the previous page's Link header. When set, only limit may be sent with it."
           }
         },
         "required": [
@@ -675,548 +537,531 @@
       }
     },
     {
-      "name": "get_inventory_levels",
-      "description": "Get inventory levels",
-      "method": "GET",
-      "path": "/get-inventory-levels",
+      "name": "create_customer",
+      "description": "Create a customer. customer carries email, first_name, last_name, phone and tags.",
+      "method": "POST",
+      "path": "/customers.json",
       "input_schema": {
         "type": "object",
         "properties": {
+          "customer": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "customer"
+        ]
+      }
+    },
+    {
+      "name": "update_customer",
+      "description": "Update a customer.",
+      "method": "PUT",
+      "path": "/customers/{customer_id}.json",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "customer_id": {
+            "type": "string"
+          },
+          "customer": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "customer_id",
+          "customer"
+        ]
+      }
+    },
+    {
+      "name": "list_locations",
+      "description": "List the shop's locations.",
+      "method": "GET",
+      "path": "/locations.json",
+      "input_schema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "get_inventory_levels",
+      "description": "Stock per inventory item and location. Pass inventory_item_ids, location_ids or both.",
+      "method": "GET",
+      "path": "/inventory_levels.json",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "number",
+            "description": "Results per page, at most 250."
+          },
+          "page_info": {
+            "type": "string",
+            "description": "Cursor from the previous page's Link header. When set, only limit may be sent with it."
+          },
           "inventory_item_ids": {
             "type": "string",
-            "description": "Comma-separated inventory item IDs"
+            "description": "Comma-separated, at most 50."
           },
           "location_ids": {
             "type": "string",
-            "description": "Comma-separated location IDs"
+            "description": "Comma-separated, at most 50."
           }
         }
       }
     },
     {
       "name": "adjust_inventory",
-      "description": "Adjust inventory quantity",
-      "method": "GET",
-      "path": "/adjust-inventory",
+      "description": "Change available stock at a location by a relative amount.",
+      "method": "POST",
+      "path": "/inventory_levels/adjust.json",
       "input_schema": {
         "type": "object",
         "properties": {
           "inventory_item_id": {
-            "type": "string",
-            "description": "Inventory item ID"
+            "type": "number"
           },
           "location_id": {
-            "type": "string",
-            "description": "Location ID"
+            "type": "number"
           },
-          "adjustment": {
+          "available_adjustment": {
             "type": "number",
-            "description": "Quantity to adjust (positive or negative)"
+            "description": "Positive or negative."
           }
         },
         "required": [
           "inventory_item_id",
           "location_id",
-          "adjustment"
+          "available_adjustment"
         ]
       }
     },
     {
-      "name": "update_inventory",
-      "description": "Update inventory levels",
-      "method": "PUT",
-      "path": "/update-inventory",
+      "name": "set_inventory",
+      "description": "Set available stock at a location to an absolute amount.",
+      "method": "POST",
+      "path": "/inventory_levels/set.json",
       "input_schema": {
         "type": "object",
         "properties": {
-          "inventoryItemId": {
-            "type": "string",
-            "description": "Inventory item ID or GID"
+          "inventory_item_id": {
+            "type": "number"
           },
-          "locationId": {
-            "type": "string",
-            "description": "Location ID or GID"
+          "location_id": {
+            "type": "number"
           },
           "available": {
-            "type": "number",
-            "description": "New available quantity"
+            "type": "number"
           }
         },
         "required": [
-          "inventoryItemId",
-          "locationId",
+          "inventory_item_id",
+          "location_id",
           "available"
         ]
       }
     },
     {
-      "name": "list_locations",
-      "description": "List store locations from Shopify",
+      "name": "list_custom_collections",
+      "description": "List manually curated collections.",
       "method": "GET",
-      "path": "/list-locations",
-      "input_schema": {
-        "type": "object",
-        "properties": {
-          "first": {
-            "type": "number",
-            "description": "Number of locations to return"
-          },
-          "after": {
-            "type": "string",
-            "description": "Cursor for pagination"
-          }
-        }
-      }
-    },
-    {
-      "name": "list_collections",
-      "description": "List product collections",
-      "method": "GET",
-      "path": "/list-collections",
+      "path": "/custom_collections.json",
       "input_schema": {
         "type": "object",
         "properties": {
           "limit": {
             "type": "number",
-            "description": "Number of collections to return"
+            "description": "Results per page, at most 250."
+          },
+          "page_info": {
+            "type": "string",
+            "description": "Cursor from the previous page's Link header. When set, only limit may be sent with it."
+          },
+          "since_id": {
+            "type": "string"
+          },
+          "product_id": {
+            "type": "string",
+            "description": "Only collections containing this product."
           }
         }
       }
     },
     {
-      "name": "create_collection",
-      "description": "Create a product collection",
-      "method": "POST",
-      "path": "/create-collection",
+      "name": "list_smart_collections",
+      "description": "List rule-based collections.",
+      "method": "GET",
+      "path": "/smart_collections.json",
       "input_schema": {
         "type": "object",
         "properties": {
-          "title": {
-            "type": "string",
-            "description": "Collection title"
+          "limit": {
+            "type": "number",
+            "description": "Results per page, at most 250."
           },
-          "body_html": {
+          "page_info": {
             "type": "string",
-            "description": "Collection description"
+            "description": "Cursor from the previous page's Link header. When set, only limit may be sent with it."
+          },
+          "since_id": {
+            "type": "string"
+          },
+          "product_id": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "get_collection_products",
+      "description": "List the products in any collection.",
+      "method": "GET",
+      "path": "/collections/{collection_id}/products.json",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "collection_id": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "number",
+            "description": "Results per page, at most 250."
+          },
+          "page_info": {
+            "type": "string",
+            "description": "Cursor from the previous page's Link header. When set, only limit may be sent with it."
           }
         },
         "required": [
-          "title"
+          "collection_id"
         ]
       }
     },
     {
-      "name": "add_product_to_collection",
-      "description": "Add a product to a collection in Shopify",
-      "method": "GET",
-      "path": "/add-product-to-collection",
+      "name": "create_collection",
+      "description": "Create a manually curated collection. custom_collection carries title, body_html and handle.",
+      "method": "POST",
+      "path": "/custom_collections.json",
       "input_schema": {
         "type": "object",
         "properties": {
-          "collectionId": {
-            "type": "string",
-            "description": "Collection ID or GID"
-          },
-          "productId": {
-            "type": "string",
-            "description": "Product ID or GID"
+          "custom_collection": {
+            "type": "object"
           }
         },
         "required": [
-          "collectionId",
-          "productId"
+          "custom_collection"
+        ]
+      }
+    },
+    {
+      "name": "list_collects",
+      "description": "List product-to-collection links for custom collections.",
+      "method": "GET",
+      "path": "/collects.json",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "number",
+            "description": "Results per page, at most 250."
+          },
+          "page_info": {
+            "type": "string",
+            "description": "Cursor from the previous page's Link header. When set, only limit may be sent with it."
+          },
+          "collection_id": {
+            "type": "string"
+          },
+          "product_id": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "add_product_to_collection",
+      "description": "Add a product to a custom collection. collect carries product_id and collection_id.",
+      "method": "POST",
+      "path": "/collects.json",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "collect": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "collect"
         ]
       }
     },
     {
       "name": "remove_product_from_collection",
-      "description": "Remove a product from a collection in Shopify",
+      "description": "Remove a product from a custom collection by its collect id (see list_collects).",
       "method": "DELETE",
-      "path": "/remove-product-from-collection",
+      "path": "/collects/{collect_id}.json",
       "input_schema": {
         "type": "object",
         "properties": {
-          "collectionId": {
-            "type": "string",
-            "description": "Collection ID or GID"
-          },
-          "productId": {
-            "type": "string",
-            "description": "Product ID or GID"
+          "collect_id": {
+            "type": "string"
           }
         },
         "required": [
-          "collectionId",
-          "productId"
+          "collect_id"
         ]
       }
     },
     {
-      "name": "get_metafields",
-      "description": "Get metafields for a resource in Shopify",
+      "name": "list_metafields",
+      "description": "List a resource's metafields, e.g. owner_resource=products.",
       "method": "GET",
-      "path": "/get-metafields",
+      "path": "/{owner_resource}/{owner_id}/metafields.json",
       "input_schema": {
         "type": "object",
         "properties": {
-          "ownerId": {
+          "owner_resource": {
             "type": "string",
-            "description": "Owner resource GID (product, customer, order, etc.)"
+            "description": "products, variants, collections, customers, orders or shop-level 'shop'."
+          },
+          "owner_id": {
+            "type": "string"
           },
           "namespace": {
-            "type": "string",
-            "description": "Metafield namespace filter"
+            "type": "string"
           },
-          "first": {
+          "limit": {
             "type": "number",
-            "description": "Number of metafields to return"
+            "description": "Results per page, at most 250."
           },
-          "after": {
+          "page_info": {
             "type": "string",
-            "description": "Cursor for pagination"
+            "description": "Cursor from the previous page's Link header. When set, only limit may be sent with it."
           }
         },
         "required": [
-          "ownerId"
+          "owner_resource",
+          "owner_id"
         ]
       }
     },
     {
       "name": "create_metafield",
-      "description": "Add a metafield to a resource in Shopify",
+      "description": "Create a metafield on a resource. metafield carries namespace, key, value and type.",
       "method": "POST",
-      "path": "/create-metafield",
+      "path": "/{owner_resource}/{owner_id}/metafields.json",
       "input_schema": {
         "type": "object",
         "properties": {
-          "ownerId": {
-            "type": "string",
-            "description": "Owner resource GID"
+          "owner_resource": {
+            "type": "string"
           },
-          "namespace": {
-            "type": "string",
-            "description": "Metafield namespace"
+          "owner_id": {
+            "type": "string"
           },
-          "key": {
-            "type": "string",
-            "description": "Metafield key"
-          },
-          "value": {
-            "type": "string",
-            "description": "Metafield value"
-          },
-          "type": {
-            "type": "string",
-            "description": "Metafield type (e.g., single_line_text_field, number_integer)"
+          "metafield": {
+            "type": "object"
           }
         },
         "required": [
-          "ownerId",
-          "namespace",
-          "key",
-          "value",
-          "type"
+          "owner_resource",
+          "owner_id",
+          "metafield"
         ]
       }
     },
     {
       "name": "update_metafield",
-      "description": "Update a metafield in Shopify",
+      "description": "Update a metafield's value.",
       "method": "PUT",
-      "path": "/update-metafield",
+      "path": "/metafields/{metafield_id}.json",
       "input_schema": {
         "type": "object",
         "properties": {
-          "metafieldId": {
-            "type": "string",
-            "description": "Metafield ID or GID"
+          "metafield_id": {
+            "type": "string"
           },
-          "value": {
-            "type": "string",
-            "description": "New metafield value"
+          "metafield": {
+            "type": "object"
           }
         },
         "required": [
-          "metafieldId",
-          "value"
+          "metafield_id",
+          "metafield"
         ]
       }
     },
     {
       "name": "delete_metafield",
-      "description": "Delete a metafield from Shopify",
+      "description": "Delete a metafield.",
       "method": "DELETE",
-      "path": "/delete-metafield",
+      "path": "/metafields/{metafield_id}.json",
       "input_schema": {
         "type": "object",
         "properties": {
-          "metafieldId": {
-            "type": "string",
-            "description": "Metafield ID or GID"
+          "metafield_id": {
+            "type": "string"
           }
         },
         "required": [
-          "metafieldId"
-        ]
-      }
-    },
-    {
-      "name": "create_price_rule",
-      "description": "Create a discount/price rule in Shopify",
-      "method": "POST",
-      "path": "/create-price-rule",
-      "input_schema": {
-        "type": "object",
-        "properties": {
-          "title": {
-            "type": "string",
-            "description": "Price rule title"
-          },
-          "valueType": {
-            "type": "string",
-            "enum": [
-              "PERCENTAGE",
-              "FIXED_AMOUNT"
-            ],
-            "description": "Type of discount value"
-          },
-          "value": {
-            "type": "number",
-            "description": "Discount value (percentage or fixed amount)"
-          },
-          "targetType": {
-            "type": "string",
-            "enum": [
-              "LINE_ITEM",
-              "SHIPPING_LINE"
-            ],
-            "description": "What the discount applies to"
-          },
-          "targetSelection": {
-            "type": "string",
-            "enum": [
-              "ALL",
-              "ENTITLED"
-            ],
-            "description": "Which items the discount applies to"
-          },
-          "allocationMethod": {
-            "type": "string",
-            "enum": [
-              "ACROSS",
-              "EACH"
-            ],
-            "description": "How the discount is allocated"
-          },
-          "customerSelection": {
-            "type": "string",
-            "enum": [
-              "ALL",
-              "PREREQUISITE"
-            ],
-            "description": "Which customers can use the discount"
-          },
-          "startsAt": {
-            "type": "string",
-            "description": "Start date (ISO 8601)"
-          },
-          "endsAt": {
-            "type": "string",
-            "description": "End date (ISO 8601)"
-          },
-          "usageLimit": {
-            "type": "number",
-            "description": "Maximum usage count"
-          },
-          "oncePerCustomer": {
-            "type": "boolean",
-            "description": "Whether discount can only be used once per customer"
-          }
-        },
-        "required": [
-          "title",
-          "valueType",
-          "value"
+          "metafield_id"
         ]
       }
     },
     {
       "name": "list_price_rules",
-      "description": "List active price rules in Shopify",
+      "description": "List price rules.",
       "method": "GET",
-      "path": "/list-price-rules",
-      "input_schema": {
-        "type": "object",
-        "properties": {
-          "first": {
-            "type": "number",
-            "description": "Number of price rules to return"
-          },
-          "after": {
-            "type": "string",
-            "description": "Cursor for pagination"
-          }
-        }
-      }
-    },
-    {
-      "name": "apply_discount",
-      "description": "Validate and get discount code details",
-      "method": "GET",
-      "path": "/apply-discount",
-      "input_schema": {
-        "type": "object",
-        "properties": {
-          "code": {
-            "type": "string",
-            "description": "Discount code to validate"
-          }
-        },
-        "required": [
-          "code"
-        ]
-      }
-    },
-    {
-      "name": "create_discount_code",
-      "description": "Create a discount code",
-      "method": "POST",
-      "path": "/create-discount-code",
-      "input_schema": {
-        "type": "object",
-        "properties": {
-          "price_rule_id": {
-            "type": "string",
-            "description": "Price rule ID"
-          },
-          "code": {
-            "type": "string",
-            "description": "Discount code"
-          }
-        },
-        "required": [
-          "price_rule_id",
-          "code"
-        ]
-      }
-    },
-    {
-      "name": "create_webhook",
-      "description": "Create a webhook",
-      "method": "POST",
-      "path": "/create-webhook",
-      "input_schema": {
-        "type": "object",
-        "properties": {
-          "topic": {
-            "type": "string",
-            "description": "Webhook topic (e.g., orders/create)"
-          },
-          "address": {
-            "type": "string",
-            "description": "Webhook URL"
-          },
-          "format": {
-            "type": "string",
-            "enum": [
-              "json",
-              "xml"
-            ],
-            "description": "Response format"
-          }
-        },
-        "required": [
-          "topic",
-          "address"
-        ]
-      }
-    },
-    {
-      "name": "list_webhooks",
-      "description": "List registered webhooks in Shopify",
-      "method": "GET",
-      "path": "/list-webhooks",
-      "input_schema": {
-        "type": "object",
-        "properties": {
-          "first": {
-            "type": "number",
-            "description": "Number of webhooks to return"
-          },
-          "after": {
-            "type": "string",
-            "description": "Cursor for pagination"
-          }
-        }
-      }
-    },
-    {
-      "name": "delete_webhook",
-      "description": "Delete a webhook from Shopify",
-      "method": "DELETE",
-      "path": "/delete-webhook",
-      "input_schema": {
-        "type": "object",
-        "properties": {
-          "webhookId": {
-            "type": "string",
-            "description": "Webhook ID or GID"
-          }
-        },
-        "required": [
-          "webhookId"
-        ]
-      }
-    },
-    {
-      "name": "get_abandoned_checkouts",
-      "description": "List abandoned carts from Shopify",
-      "method": "GET",
-      "path": "/get-abandoned-checkouts",
-      "input_schema": {
-        "type": "object",
-        "properties": {
-          "first": {
-            "type": "number",
-            "description": "Number of abandoned checkouts to return"
-          },
-          "after": {
-            "type": "string",
-            "description": "Cursor for pagination"
-          }
-        }
-      }
-    },
-    {
-      "name": "get_sales_report",
-      "description": "Get sales report data",
-      "method": "GET",
-      "path": "/get-sales-report",
-      "input_schema": {
-        "type": "object",
-        "properties": {
-          "since": {
-            "type": "string",
-            "description": "Start date (ISO 8601)"
-          },
-          "until": {
-            "type": "string",
-            "description": "End date (ISO 8601)"
-          }
-        }
-      }
-    },
-    {
-      "name": "get_top_products",
-      "description": "Get top selling products",
-      "method": "GET",
-      "path": "/get-top-products",
+      "path": "/price_rules.json",
       "input_schema": {
         "type": "object",
         "properties": {
           "limit": {
             "type": "number",
-            "description": "Number of products to return"
+            "description": "Results per page, at most 250."
+          },
+          "page_info": {
+            "type": "string",
+            "description": "Cursor from the previous page's Link header. When set, only limit may be sent with it."
+          },
+          "since_id": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "create_price_rule",
+      "description": "Create a price rule. price_rule carries title, value_type, value, target_type, target_selection, allocation_method, customer_selection, starts_at and usage_limit.",
+      "method": "POST",
+      "path": "/price_rules.json",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "price_rule": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "price_rule"
+        ]
+      }
+    },
+    {
+      "name": "create_discount_code",
+      "description": "Create a discount code under a price rule.",
+      "method": "POST",
+      "path": "/price_rules/{price_rule_id}/discount_codes.json",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "price_rule_id": {
+            "type": "string"
+          },
+          "discount_code": {
+            "type": "object",
+            "description": "Carries code."
+          }
+        },
+        "required": [
+          "price_rule_id",
+          "discount_code"
+        ]
+      }
+    },
+    {
+      "name": "lookup_discount_code",
+      "description": "Find a discount code and its price rule by its code.",
+      "method": "GET",
+      "path": "/discount_codes/lookup.json",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code"
+        ]
+      }
+    },
+    {
+      "name": "list_webhooks",
+      "description": "List webhook subscriptions.",
+      "method": "GET",
+      "path": "/webhooks.json",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "number",
+            "description": "Results per page, at most 250."
+          },
+          "page_info": {
+            "type": "string",
+            "description": "Cursor from the previous page's Link header. When set, only limit may be sent with it."
+          }
+        }
+      }
+    },
+    {
+      "name": "create_webhook",
+      "description": "Subscribe to a webhook topic. webhook carries topic, address and format.",
+      "method": "POST",
+      "path": "/webhooks.json",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "webhook": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "webhook"
+        ]
+      }
+    },
+    {
+      "name": "delete_webhook",
+      "description": "Delete a webhook subscription.",
+      "method": "DELETE",
+      "path": "/webhooks/{webhook_id}.json",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "webhook_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "webhook_id"
+        ]
+      }
+    },
+    {
+      "name": "list_abandoned_checkouts",
+      "description": "List abandoned checkouts.",
+      "method": "GET",
+      "path": "/checkouts.json",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "number",
+            "description": "Results per page, at most 250."
+          },
+          "page_info": {
+            "type": "string",
+            "description": "Cursor from the previous page's Link header. When set, only limit may be sent with it."
+          },
+          "since_id": {
+            "type": "string"
+          },
+          "created_at_min": {
+            "type": "string"
           }
         }
       }

@@ -213,118 +213,136 @@
     },
     {
       "name": "list_endpoints",
-      "description": "List Serverless endpoints. Set includeWorkers=true to include running workers.",
+      "description": "List Serverless endpoints through the v2 management API. The response wraps the endpoints array.",
       "method": "GET",
-      "path": "/endpoints",
-      "query_params": ["includeTemplate", "includeWorkers"],
+      "base_url": "https://api.runpod.io/v2",
+      "path": "/serverless",
       "input_schema": {
         "type": "object",
         "properties": {
-          "includeTemplate": { "type": "boolean", "default": false },
-          "includeWorkers": { "type": "boolean", "default": false }
         }
       }
     },
     {
       "name": "create_endpoint",
-      "description": "Create a RunPod Serverless endpoint from a template. Use workersMin=0 for scale-to-zero; workersMin > 0 keeps warm workers running and billable.",
+      "description": "Create a v2 Serverless endpoint from a worker image or template. Set the routing type and scaling policy explicitly. A worker minimum of 0 allows scale-to-zero.",
       "method": "POST",
-      "path": "/endpoints",
+      "base_url": "https://api.runpod.io/v2",
+      "path": "/serverless",
       "input_schema": {
         "type": "object",
         "properties": {
-          "name": { "type": "string" },
-          "templateId": { "type": "string" },
-          "computeType": { "type": "string", "enum": ["GPU", "CPU"], "default": "GPU" },
-          "gpuTypeIds": { "type": "array", "items": { "type": "string" } },
-          "gpuCount": { "type": "integer", "minimum": 1, "default": 1 },
-          "allowedCudaVersions": { "type": "array", "items": { "type": "string" } },
-          "minCudaVersion": { "type": "string" },
-          "dataCenterIds": { "type": "array", "items": { "type": "string" } },
-          "networkVolumeId": { "type": "string" },
-          "networkVolumeIds": { "type": "array", "items": { "type": "string" } },
-          "workersMin": { "type": "integer", "minimum": 0, "default": 0 },
-          "workersMax": { "type": "integer", "minimum": 0 },
-          "idleTimeout": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 5 },
-          "executionTimeoutMs": { "type": "integer", "description": "Per-job execution timeout in milliseconds." },
-          "scalerType": { "type": "string", "enum": ["QUEUE_DELAY", "REQUEST_COUNT"], "default": "QUEUE_DELAY" },
-          "scalerValue": { "type": "integer", "minimum": 1, "default": 4 },
-          "flashboot": { "type": "boolean" },
-          "cpuFlavorIds": { "type": "array", "items": { "type": "string" } },
-          "vcpuCount": { "type": "integer" }
+          "name": {"type": "string"},
+          "image": {"type": "string"},
+          "type": {"type": "string", "enum": ["QUEUE", "LOAD_BALANCER"]},
+          "templateId": {"type": "string"},
+          "gpu": {"type": "object"},
+          "cpu": {"type": "array", "items": {"type": "object"}},
+          "workers": {"type": "object", "properties": {"min": {"type": "integer", "minimum": 0}, "max": {"type": "integer", "minimum": 0}, "idleTimeout": {"type": "integer", "minimum": 1}, "initTimeout": {"type": "integer", "minimum": 1}}},
+          "scaling": {"type": "object", "properties": {"type": {"type": "string", "enum": ["QUEUE_DELAY", "REQUEST_COUNT"]}, "queueDelay": {"type": "integer", "minimum": 1}, "requestCount": {"type": "integer", "minimum": 1}}, "required": ["type"]},
+          "disk": {"type": "integer", "minimum": 1},
+          "dataCenterIds": {"type": "array", "items": {"type": "string"}},
+          "ports": {"type": "array", "items": {"type": "string"}},
+          "env": {"type": "object", "additionalProperties": {"type": "string"}},
+          "timeout": {"type": "integer", "minimum": 1},
+          "mounts": {"type": "object"},
+          "registry": {"type": "object"},
+          "flashboot": {"type": "string", "enum": ["OFF", "FLASHBOOT", "PRIORITY_FLASHBOOT"]},
+          "entrypoint": {"type": "array", "items": {"type": "string"}},
+          "cmd": {"type": "array", "items": {"type": "string"}},
+          "args": {"type": "string"}
         },
-        "required": ["templateId"]
+        "required": ["name", "type", "scaling"]
       }
     },
     {
       "name": "get_endpoint",
-      "description": "Get a Serverless endpoint by ID.",
+      "description": "Get the effective Serverless endpoint configuration without waking a worker.",
       "method": "GET",
-      "path": "/endpoints/{endpointId}",
+      "base_url": "https://api.runpod.io/v2",
+      "path": "/serverless/{endpointId}",
       "input_schema": {
         "type": "object",
-        "properties": { "endpointId": { "type": "string" } },
+        "properties": {
+          "endpointId": {"type": "string"}
+        },
+        "required": ["endpointId"]
+      }
+    },
+    {
+      "name": "list_endpoint_workers",
+      "description": "Read Serverless worker states, counts, and configuration revisions without submitting a job.",
+      "method": "GET",
+      "base_url": "https://api.runpod.io/v2",
+      "path": "/serverless/{endpointId}/workers",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "endpointId": {"type": "string"}
+        },
         "required": ["endpointId"]
       }
     },
     {
       "name": "update_endpoint",
-      "description": "Patch an endpoint. This can trigger a rolling release when changing template/worker resource fields.",
+      "description": "Patch v2 Serverless endpoint settings. Changes to worker configuration can start a rolling release.",
       "method": "PATCH",
-      "path": "/endpoints/{endpointId}",
+      "base_url": "https://api.runpod.io/v2",
+      "path": "/serverless/{endpointId}",
       "input_schema": {
         "type": "object",
         "properties": {
-          "endpointId": { "type": "string" },
-          "name": { "type": "string" },
-          "templateId": { "type": "string" },
-          "gpuTypeIds": { "type": "array", "items": { "type": "string" } },
-          "gpuCount": { "type": "integer" },
-          "dataCenterIds": { "type": "array", "items": { "type": "string" } },
-          "networkVolumeId": { "type": "string" },
-          "networkVolumeIds": { "type": "array", "items": { "type": "string" } },
-          "workersMin": { "type": "integer" },
-          "workersMax": { "type": "integer" },
-          "idleTimeout": { "type": "integer" },
-          "executionTimeoutMs": { "type": "integer" },
-          "scalerType": { "type": "string", "enum": ["QUEUE_DELAY", "REQUEST_COUNT"] },
-          "scalerValue": { "type": "integer" },
-          "flashboot": { "type": "boolean" },
-          "cpuFlavorIds": { "type": "array", "items": { "type": "string" } },
-          "vcpuCount": { "type": "integer" }
+          "endpointId": {"type": "string"},
+          "name": {"type": "string"},
+          "image": {"type": "string"},
+          "gpu": {"type": "object"},
+          "cpu": {"type": "array", "items": {"type": "object"}},
+          "workers": {"type": "object", "properties": {"min": {"type": "integer", "minimum": 0}, "max": {"type": "integer", "minimum": 0}, "idleTimeout": {"type": "integer", "minimum": 1}, "initTimeout": {"type": "integer", "minimum": 1}}},
+          "scaling": {"type": "object", "properties": {"type": {"type": "string", "enum": ["QUEUE_DELAY", "REQUEST_COUNT"]}, "queueDelay": {"type": "integer", "minimum": 1}, "requestCount": {"type": "integer", "minimum": 1}}, "required": ["type"]},
+          "disk": {"type": "integer", "minimum": 1},
+          "dataCenterIds": {"type": "array", "items": {"type": "string"}},
+          "ports": {"type": "array", "items": {"type": "string"}},
+          "env": {"type": "object", "additionalProperties": {"type": "string"}},
+          "timeout": {"type": "integer", "minimum": 1},
+          "mounts": {"type": "object"},
+          "registry": {"type": "object"},
+          "flashboot": {"type": "string", "enum": ["OFF", "FLASHBOOT", "PRIORITY_FLASHBOOT"]},
+          "entrypoint": {"type": "array", "items": {"type": "string"}},
+          "cmd": {"type": "array", "items": {"type": "string"}},
+          "args": {"type": "string"}
         },
         "required": ["endpointId"]
       }
     },
     {
       "name": "update_endpoint_in_place",
-      "description": "Update lightweight endpoint fields in place, such as name, scaler, idle timeout, execution timeout, and worker min/max.",
-      "method": "POST",
-      "path": "/endpoints/{endpointId}/update",
+      "description": "Patch v2 Serverless endpoint scaling or timeout settings.",
+      "method": "PATCH",
+      "base_url": "https://api.runpod.io/v2",
+      "path": "/serverless/{endpointId}",
       "input_schema": {
         "type": "object",
         "properties": {
-          "endpointId": { "type": "string" },
-          "name": { "type": "string" },
-          "workersMin": { "type": "integer" },
-          "workersMax": { "type": "integer" },
-          "idleTimeout": { "type": "integer" },
-          "executionTimeoutMs": { "type": "integer" },
-          "scalerType": { "type": "string", "enum": ["QUEUE_DELAY", "REQUEST_COUNT"] },
-          "scalerValue": { "type": "integer" },
-          "flashboot": { "type": "boolean" }
+          "endpointId": {"type": "string"},
+          "name": {"type": "string"},
+          "workers": {"type": "object", "properties": {"min": {"type": "integer", "minimum": 0}, "max": {"type": "integer", "minimum": 0}, "idleTimeout": {"type": "integer", "minimum": 1}, "initTimeout": {"type": "integer", "minimum": 1}}},
+          "scaling": {"type": "object", "properties": {"type": {"type": "string", "enum": ["QUEUE_DELAY", "REQUEST_COUNT"]}, "queueDelay": {"type": "integer", "minimum": 1}, "requestCount": {"type": "integer", "minimum": 1}}, "required": ["type"]},
+          "timeout": {"type": "integer", "minimum": 1}
         },
         "required": ["endpointId"]
       }
     },
     {
       "name": "delete_endpoint",
-      "description": "Delete a Serverless endpoint.",
+      "description": "Delete a v2 Serverless endpoint. The provider terminates its workers and cancels outstanding jobs.",
       "method": "DELETE",
-      "path": "/endpoints/{endpointId}",
+      "base_url": "https://api.runpod.io/v2",
+      "path": "/serverless/{endpointId}",
       "input_schema": {
         "type": "object",
-        "properties": { "endpointId": { "type": "string" } },
+        "properties": {
+          "endpointId": {"type": "string"}
+        },
         "required": ["endpointId"]
       }
     },
@@ -363,6 +381,31 @@
           "s3Config": { "type": "object" }
         },
         "required": ["endpointId", "input"]
+      }
+    },
+    {
+      "name": "chat_completion",
+      "description": "Generate a chat completion with a load-balancing Serverless endpoint that serves the OpenAI-compatible /v1/chat/completions route. Returns a complete JSON response. Worker-specific OpenAI-compatible options can be supplied as additional fields.",
+      "method": "POST",
+      "base_url": "https://{endpointId}.api.runpod.ai",
+      "path": "/v1/chat/completions",
+      "hostname_param": "endpointId",
+      "headers": { "Content-Type": "application/json" },
+      "timeout_ms": 450000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "endpointId": { "type": "string", "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$", "description": "Runpod endpoint ID, the first label of the endpoint's api.runpod.ai hostname." },
+          "model": { "type": "string", "description": "Model name served by the worker. Supply it when the worker requires one." },
+          "messages": { "type": "array", "minItems": 1, "items": { "type": "object", "properties": { "role": { "type": "string" }, "content": {} }, "required": ["role"] } },
+          "max_tokens": { "type": "integer", "minimum": 1 },
+          "temperature": { "type": "number", "minimum": 0, "maximum": 2 },
+          "top_p": { "type": "number", "minimum": 0, "maximum": 1 },
+          "stop": { "type": ["string", "array"], "items": { "type": "string" } },
+          "stream": { "type": "boolean", "const": false, "description": "Omit or set to false to receive a single JSON response." }
+        },
+        "required": ["endpointId", "messages"],
+        "additionalProperties": true
       }
     },
     {
