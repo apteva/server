@@ -2152,6 +2152,16 @@ func executeIntegrationToolOnce(app *AppTemplate, tool *AppToolDef, credentials 
 	if tool.BaseURL != "" {
 		baseURL = tool.BaseURL
 	}
+	// A host taken from credentials or from tool input is chosen by the
+	// user, not the catalog: guard its dials and do not follow redirects.
+	userChosenHost := integrationURLHostIsTemplated(baseURL)
+	if tool.HostnameParam != "" {
+		withHost, rest, err := applyIntegrationHostnameParam(baseURL, tool.HostnameParam, input)
+		if err != nil {
+			return nil, err
+		}
+		baseURL, input, userChosenHost = withHost, rest, true
+	}
 	resolvedBase := resolveTemplate(baseURL, credentials)
 	resolvedPath := resolveTemplate(tool.Path, credentials)
 	url := buildURL(resolvedBase, resolvedPath, input)
@@ -2586,11 +2596,11 @@ func executeIntegrationToolOnce(app *AppTemplate, tool *AppToolDef, credentials 
 	}
 
 	timeout := integrationTimeoutFromContext(requestCtx, tool, 30*time.Second)
-	client, err := integrationHTTPClient(app, credentials, timeout, integrationURLHostIsTemplated(baseURL))
+	client, err := integrationHTTPClient(app, credentials, timeout, userChosenHost)
 	if err != nil {
 		return nil, err
 	}
-	if tool.MCPTool != "" {
+	if tool.MCPTool != "" || tool.HostnameParam != "" {
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
 	if err := waitForIntegrationToolRateLimit(req.Context(), app, tool, credentials); err != nil {
