@@ -36,6 +36,35 @@ func exposedName(name string) string {
 	return clean + "_" + hex.EncodeToString(sum[:3])
 }
 
+// calledName is the name Claude calls a caller's tool by.
+func calledName(name string) string {
+	return toolPrefix + exposedName(name)
+}
+
+// toolNamesNote is added to the system text of a session that has tools.
+// The caller's own text, and the conversation, name the tools without the
+// prefix Claude Code gives them.
+const toolNamesNote = "\n\nTool names: every tool you have is named " + toolPrefix + "<name>. " +
+	"Instructions and earlier messages may mention a tool by its short name, such as <name>. " +
+	"Always call it by its full name, " + toolPrefix + "<name>. A call by the short name fails."
+
+// rejectedCall describes, for the log, a call Claude Code answered itself:
+// a short name of a tool the session has, or a tool it does not have.
+func (p *Pool) rejectedCall(sess *session, name string) string {
+	if strings.HasPrefix(name, toolPrefix) {
+		return name + " (not in the tool list Claude last read)"
+	}
+	p.mu.Lock()
+	tools := sess.tools
+	p.mu.Unlock()
+	for _, tool := range tools {
+		if tool.Name == name || exposedName(tool.Name) == name {
+			return name + " (short name; the tool is " + calledName(tool.Name) + ")"
+		}
+	}
+	return name + " (no such tool)"
+}
+
 // originalToolName maps a tool name Claude used back to the caller's name.
 func (p *Pool) originalToolName(sess *session, name string) string {
 	short := strings.TrimPrefix(name, toolPrefix)

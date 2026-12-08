@@ -752,7 +752,7 @@ func (p *Pool) readReply(ctx context.Context, sess *session, proc *process, emit
 			blocks[ev.Index] = b
 			if b.kind == "tool_use" && !p.clientHasTool(sess, ev.ContentBlock.Name) {
 				b.rejected = true
-				rejected = append(rejected, ev.ContentBlock.Name)
+				rejected = append(rejected, p.rejectedCall(sess, ev.ContentBlock.Name))
 				continue
 			}
 			if b.kind == "tool_use" {
@@ -801,7 +801,7 @@ func (p *Pool) readReply(ctx context.Context, sess *session, proc *process, emit
 			}
 		case "message_stop":
 			if len(rejected) > 0 {
-				p.cfg.Logf("[CLAUDE-POOL] session %s: Claude called %s, which its tool list does not have; not passing the call on", short(sess.id), strings.Join(rejected, ", "))
+				p.cfg.Logf("[CLAUDE-POOL] session %s: Claude called %s; Claude Code answered with an error and the call was not passed on", short(sess.id), strings.Join(rejected, ", "))
 				if stopReason == "tool_use" && len(reply.ToolCalls) == 0 {
 					// Claude Code answers those calls with an error, and the
 					// model carries on in its next message.
@@ -1083,6 +1083,9 @@ func (p *Pool) spawn(sess *session) error {
 		return err
 	}
 	systemFile := filepath.Join(dir, "system.md")
+	if len(tools) > 0 {
+		system += toolNamesNote
+	}
 	if err := os.WriteFile(systemFile, []byte(system), 0o600); err != nil {
 		return err
 	}

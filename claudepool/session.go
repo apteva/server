@@ -299,7 +299,9 @@ func renderTranscript(messages []Message) pieces {
 				ps.addText(fmt.Sprintf("[assistant]\n%s\n\n", msg.Text))
 			}
 			for _, call := range msg.ToolCalls {
-				ps.addText(fmt.Sprintf("[assistant called tool %s, id %s]\n%s\n\n", call.Name, call.ID, call.Arguments))
+				// The name is written as Claude must call it. Left bare, the
+				// model copies it and Claude Code answers "No such tool".
+				ps.addText(fmt.Sprintf("[assistant called tool %s, id %s]\n%s\n\n", calledName(call.Name), call.ID, call.Arguments))
 			}
 		case "tool":
 			ps.addText(renderToolResult(msg))

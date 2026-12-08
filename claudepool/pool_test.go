@@ -492,7 +492,7 @@ func TestUnknownHistoryIsReseeded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"<conversation>", "[user]\nfirst", "[assistant called tool lookup, id call_1]\n{\"q\":1}", "[tool result for call call_1]\n42", "[assistant]\nthe answer is 42", "</conversation>\n\nthanks"} {
+	for _, want := range []string{"<conversation>", "[user]\nfirst", "[assistant called tool mcp__apteva__lookup, id call_1]\n{\"q\":1}", "[tool result for call call_1]\n42", "[assistant]\nthe answer is 42", "</conversation>\n\nthanks"} {
 		if !strings.Contains(r.text, want) {
 			t.Fatalf("reseed transcript misses %q:\n%s", want, r.text)
 		}
