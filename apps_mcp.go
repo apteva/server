@@ -129,6 +129,7 @@ func (s *Server) registerAppMCPWithSurface(installID int64, surface appMCPSurfac
 		toolNames = append(toolNames, t.Name)
 	}
 	allowedJSON, _ := json.Marshal(toolNames)
+	toolLoading := appMCPToolLoading(tools)
 
 	// Loopback URL through our own proxy, not the sidecar's direct
 	// URL: the proxy port is stable across sidecar restarts and the
@@ -193,10 +194,11 @@ func (s *Server) registerAppMCPWithSurface(installID int64, surface appMCPSurfac
 				tool_count = ?,
 				status = 'running',
 				project_id = ?,
-				user_id = ?
+				user_id = ?,
+				tool_loading = ?
 			 WHERE id = ?`,
 			mcpName, desc, mcpURL, string(allowedJSON), len(toolNames),
-			projectID, ownerID, existingID,
+			projectID, ownerID, toolLoading, existingID,
 		)
 		if err != nil {
 			return fmt.Errorf("update mcp_servers: %w", err)
@@ -207,10 +209,10 @@ func (s *Server) registerAppMCPWithSurface(installID int64, surface appMCPSurfac
 		res, err := s.store.dbExec(
 			`INSERT INTO mcp_servers
 				(user_id, name, description, status, tool_count,
-				 source, transport, url, project_id, allowed_tools, upstream_id)
-			 VALUES (?, ?, ?, 'running', ?, 'app', 'http', ?, ?, ?, ?)`,
+				 source, transport, url, project_id, allowed_tools, upstream_id, tool_loading)
+			 VALUES (?, ?, ?, 'running', ?, 'app', 'http', ?, ?, ?, ?, ?)`,
 			ownerID, mcpName, desc, len(toolNames),
-			mcpURL, projectID, string(allowedJSON), upstream,
+			mcpURL, projectID, string(allowedJSON), upstream, toolLoading,
 		)
 		if err != nil {
 			return fmt.Errorf("insert mcp_servers: %w", err)
@@ -220,6 +222,33 @@ func (s *Server) registerAppMCPWithSurface(installID int64, surface appMCPSurfac
 			appName, installID, newID, len(toolNames), projectID)
 	}
 	return nil
+}
+
+// appMCPToolLoading is the stored form of the load modes an app's manifest
+// declares for its agent-facing tools: JSON such as {"send":"always"}, or ""
+// when it declares none. Core keys the policy by the tool's own name, which
+// is the name in the manifest.
+func appMCPToolLoading(tools []sdk.MCPToolSpec) string {
+	modes := sdk.Provides{MCPTools: tools}.ToolLoadModes()
+	if len(modes) == 0 {
+		return ""
+	}
+	raw, _ := json.Marshal(modes)
+	return string(raw)
+}
+
+// mcpToolLoadingConfig is the tool_loading block of an agent's config entry
+// for a row, or nil when the row declares no load modes.
+func mcpToolLoadingConfig(record MCPServerRecord) map[string]any {
+	modes := record.ToolLoading()
+	if len(modes) == 0 {
+		return nil
+	}
+	tools := make(map[string]any, len(modes))
+	for name, mode := range modes {
+		tools[name] = mode
+	}
+	return map[string]any{"tools": tools}
 }
 
 // agentVisibleMCPTools is the single platform-side filter for surfaces that

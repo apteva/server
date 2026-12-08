@@ -2437,11 +2437,17 @@ func gatewayMCPConfigFromRecord(record MCPServerRecord, projectID, serverPort, i
 		if projectID != "" {
 			u = addQueryParam(u, "project_id", projectID)
 		}
-		return map[string]any{
+		entry := map[string]any{
 			"name":      record.Name,
 			"transport": "http",
 			"url":       u,
-		}, nil
+		}
+		// The app's manifest may keep a few tools loaded (load: always) so
+		// agents need no search before calling them.
+		if loading := mcpToolLoadingConfig(record); loading != nil {
+			entry["tool_loading"] = loading
+		}
+		return entry, nil
 	case record.Source == deviceMCPSource && record.UpstreamID != "":
 		return map[string]any{"name": record.Name, "transport": "http", "url": fmt.Sprintf("http://127.0.0.1:%s/mcp/devices/%s", serverPort, record.UpstreamID)}, nil
 	case record.Source == "remote" && record.URL != "":

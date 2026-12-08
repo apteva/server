@@ -1090,6 +1090,9 @@ func (s *Store) migrate() error {
 	// upstream_id stores a durable identifier supplied by a remote MCP or app.
 	// The local mcp_servers.id remains stable when an upstream identity changes.
 	s.dbExec("ALTER TABLE mcp_servers ADD COLUMN upstream_id TEXT NOT NULL DEFAULT ''")
+	// tool_loading holds, for an app's row, the tools whose manifest entry
+	// declares a load mode, as JSON: {"send":"always"}. Empty = none.
+	s.dbExec("ALTER TABLE mcp_servers ADD COLUMN tool_loading TEXT NOT NULL DEFAULT ''")
 
 	s.db.Exec(`CREATE TABLE IF NOT EXISTS app_oauth_reconnects (
 		id TEXT PRIMARY KEY,
