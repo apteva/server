@@ -1485,6 +1485,10 @@ func (s *Store) migrate() error {
 		ON agent_event_executions(agent_id, core_execution_id) WHERE core_execution_id != ''`); err != nil {
 		return fmt.Errorf("index agent event executions: %w", err)
 	}
+	// The lifecycle relay asks every second which agents have an event in
+	// flight; this keeps that question off the settled history.
+	s.dbExec(`CREATE INDEX IF NOT EXISTS idx_agent_event_open
+		ON agent_event_executions(agent_id) WHERE state NOT IN ('event.settled','event.error')`)
 	// Retry state for direct delivery to the originating sidecar's /events
 	// endpoint. payload_json makes pending delivery independent of telemetry
 	// retention and lets the worker retry after a server restart.

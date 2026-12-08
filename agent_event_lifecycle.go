@@ -24,7 +24,12 @@ const (
 	agentLifecyclePollInterval     = time.Second
 	agentLifecycleDeliveryInterval = 500 * time.Millisecond
 	agentLifecycleBatchLimit       = 256
-	agentLifecycleHTTPBodyLimit    = 8 << 20
+	// An agent with nothing in flight is asked for transitions this often
+	// instead of every poll interval. See relayDue.
+	agentLifecycleIdleInterval = 5 * time.Second
+	// How long after its last transition an agent still counts as busy.
+	agentLifecycleBusyWindow    = 30 * time.Second
+	agentLifecycleHTTPBodyLimit = 8 << 20
 )
 
 var (
@@ -479,6 +484,11 @@ type AgentEventLifecycleService struct {
 	mu     sync.Mutex
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+
+	// When each agent was last asked for transitions and last had one.
+	paceMu     sync.Mutex
+	lastAsked  map[int64]time.Time
+	lastActive map[int64]time.Time
 }
 
 func NewAgentEventLifecycleService(server *Server) *AgentEventLifecycleService {
@@ -533,52 +543,118 @@ func (r *AgentEventLifecycleService) relayLoop(ctx context.Context) {
 }
 
 func (r *AgentEventLifecycleService) relayOnce(ctx context.Context) error {
-	agents, err := r.server.store.ListAgentsByStatus("running")
+	// Only ids are needed here. Loading whole agent rows every second read
+	// every running agent's directive and config each time.
+	ids, err := r.server.store.runningAgentIDs(ctx)
 	if err != nil {
 		return err
 	}
-	parallelJobs(ctx, len(agents), 16, func(i int) {
-		if r.server.agents.GetPort(agents[i].ID) == 0 {
+	open, err := r.server.store.agentsWithOpenEventExecutions(ctx)
+	if err != nil {
+		// Without the list, ask every agent, as before.
+		open = nil
+		for _, id := range ids {
+			if open == nil {
+				open = map[int64]bool{}
+			}
+			open[id] = true
+		}
+	}
+	now := time.Now()
+	due := make([]int64, 0, len(ids))
+	r.paceMu.Lock()
+	if r.lastAsked == nil {
+		r.lastAsked, r.lastActive = map[int64]time.Time{}, map[int64]time.Time{}
+	}
+	running := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		running[id] = true
+		if r.relayDue(id, open[id], now) {
+			r.lastAsked[id] = now
+			due = append(due, id)
+		}
+	}
+	for id := range r.lastAsked {
+		if !running[id] {
+			delete(r.lastAsked, id)
+			delete(r.lastActive, id)
+		}
+	}
+	r.paceMu.Unlock()
+	parallelJobs(ctx, len(due), 16, func(i int) {
+		id := due[i]
+		if r.server.agents.GetPort(id) == 0 {
 			return
 		}
-		if err := r.relayAgent(ctx, &agents[i]); err != nil {
-			log.Printf("[AGENT-EVENTS] relay agent=%d: %v", agents[i].ID, err)
+		n, err := r.relayAgentTransitions(ctx, &Agent{ID: id})
+		if err != nil {
+			log.Printf("[AGENT-EVENTS] relay agent=%d: %v", id, err)
+		}
+		if n > 0 {
+			r.paceMu.Lock()
+			r.lastActive[id] = time.Now()
+			r.paceMu.Unlock()
 		}
 	})
 	return nil
 }
 
+// relayDue decides whether to ask an agent for transitions on this pass. An
+// agent is asked on every pass while a tracked event of its is still open or
+// it produced a transition in the last agentLifecycleBusyWindow, so nothing
+// in flight is delayed. An agent with neither is asked every
+// agentLifecycleIdleInterval, which only delays the first transition of work
+// nobody is tracking. Callers hold paceMu.
+func (r *AgentEventLifecycleService) relayDue(id int64, open bool, now time.Time) bool {
+	asked, seen := r.lastAsked[id]
+	if !seen || open {
+		return true
+	}
+	if active, ok := r.lastActive[id]; ok && now.Sub(active) < agentLifecycleBusyWindow {
+		return true
+	}
+	return now.Sub(asked) >= agentLifecycleIdleInterval
+}
+
 func (r *AgentEventLifecycleService) relayAgent(ctx context.Context, agent *Agent) error {
+	_, err := r.relayAgentTransitions(ctx, agent)
+	return err
+}
+
+// relayAgentTransitions moves one batch of an agent's lifecycle transitions
+// from its Core into the store and reports how many the Core returned.
+func (r *AgentEventLifecycleService) relayAgentTransitions(ctx context.Context, agent *Agent) (int, error) {
 	port := r.server.agents.GetPort(agent.ID)
 	if port == 0 {
-		return nil
+		return 0, nil
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		fmt.Sprintf("http://127.0.0.1:%d/event-lifecycle?limit=%d", port, agentLifecycleBatchLimit), nil)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if key := r.server.agents.GetCoreAPIKey(agent.ID); key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		return nil // older Core without lifecycle support
+		return 0, nil // older Core without lifecycle support
 	}
 	if resp.StatusCode/100 != 2 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("core lifecycle http %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return 0, fmt.Errorf("core lifecycle http %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	var result struct {
 		Transitions []coreEventLifecycleTransition `json:"transitions"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, agentLifecycleHTTPBodyLimit)).Decode(&result); err != nil {
-		return err
+		return 0, err
 	}
+	n := len(result.Transitions)
 	if len(result.Transitions) > agentLifecycleBatchLimit {
 		result.Transitions = result.Transitions[:agentLifecycleBatchLimit]
 	}
@@ -594,13 +670,13 @@ func (r *AgentEventLifecycleService) relayAgent(ctx context.Context, agent *Agen
 		}
 	}
 	if len(ackIDs) == 0 {
-		return nil
+		return n, nil
 	}
 	body, _ := json.Marshal(map[string]any{"ack_ids": ackIDs})
 	ackReq, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		fmt.Sprintf("http://127.0.0.1:%d/event-lifecycle", port), bytes.NewReader(body))
 	if err != nil {
-		return err
+		return n, err
 	}
 	ackReq.Header.Set("Content-Type", "application/json")
 	if key := r.server.agents.GetCoreAPIKey(agent.ID); key != "" {
@@ -608,14 +684,14 @@ func (r *AgentEventLifecycleService) relayAgent(ctx context.Context, agent *Agen
 	}
 	ackResp, err := (&http.Client{Timeout: 5 * time.Second}).Do(ackReq)
 	if err != nil {
-		return err
+		return n, err
 	}
 	defer ackResp.Body.Close()
 	if ackResp.StatusCode/100 != 2 {
 		ackBody, _ := io.ReadAll(io.LimitReader(ackResp.Body, 4096))
-		return fmt.Errorf("core lifecycle ack http %d: %s", ackResp.StatusCode, strings.TrimSpace(string(ackBody)))
+		return n, fmt.Errorf("core lifecycle ack http %d: %s", ackResp.StatusCode, strings.TrimSpace(string(ackBody)))
 	}
-	return nil
+	return n, nil
 }
 
 func (r *AgentEventLifecycleService) deliveryLoop(ctx context.Context) {
@@ -704,4 +780,43 @@ func (r *AgentEventLifecycleService) deliver(ctx context.Context, delivery pendi
 		return fmt.Errorf("app events http %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	return nil
+}
+
+// runningAgentIDs lists the agents marked running, without their rows.
+func (s *Store) runningAgentIDs(ctx context.Context) ([]int64, error) {
+	rows, err := s.dbQueryContext(ctx, `SELECT id FROM agents WHERE status='running'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// agentsWithOpenEventExecutions lists the agents that have a tracked event
+// still in flight: delivered to the agent and not yet settled or failed.
+// Executions untouched for a day are taken as lost, not as in flight.
+func (s *Store) agentsWithOpenEventExecutions(ctx context.Context) (map[int64]bool, error) {
+	rows, err := s.dbQueryContext(ctx, `SELECT DISTINCT agent_id FROM agent_event_executions
+		WHERE state NOT IN ('event.settled','event.error') AND updated_at > datetime('now','-1 day')`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
 }

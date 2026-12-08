@@ -2308,7 +2308,7 @@ func (s *Server) handleListInstances(w http.ResponseWriter, r *http.Request) {
 	if instances == nil {
 		instances = []Agent{}
 	}
-	writeJSON(w, instances)
+	writeJSONList(w, r, instances)
 }
 
 // GET/DELETE /instances/:id

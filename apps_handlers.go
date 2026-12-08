@@ -1038,7 +1038,7 @@ func (s *Server) handleListApps(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	writeJSON(w, out)
+	writeJSONList(w, r, out)
 }
 
 // surfacesFromFrameworkApp computes a surfaces summary for an app
