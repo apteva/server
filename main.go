@@ -169,8 +169,10 @@ type Server struct {
 	// platformStatus polls the published version manifest and exposes
 	// "update available" info to the dashboard. The actual update
 	// action lives in the `apteva update` CLI subcommand.
-	platformStatus  *platformStatusPoller
-	appBus          *AppEventBus
+	platformStatus *platformStatusPoller
+	appBus         *AppEventBus
+	// projectChanges feeds the dashboard's change stream (project_changes.go).
+	projectChanges  projectChangeHub
 	orchestratorURL string
 	// localApps supervises app sidecars run as native subprocesses on
 	// this host (binary spawn — no Docker). Used in single-host /
@@ -812,6 +814,8 @@ func main() {
 	apiMux.HandleFunc("/auth/onboarding/complete", s.authMiddleware(s.handleCompleteOnboarding))
 	apiMux.HandleFunc("/auth/onboarding/prepare", s.authMiddleware(s.handlePrepareOnboarding))
 	apiMux.HandleFunc("/auth/onboarding/status", s.authMiddleware(s.handleOnboardingStatus))
+	apiMux.HandleFunc("/changes/stream", s.authMiddleware(s.handleProjectChangeStream))
+	apiMux.HandleFunc("/admin/profile/", s.authMiddleware(s.handleAdminProfile))
 	apiMux.HandleFunc("/notifications", s.authMiddleware(s.handleUserNotifications))
 	apiMux.HandleFunc("/notifications/", s.authMiddleware(s.handleUserNotifications))
 	s.registerDeviceRoutes(apiMux)

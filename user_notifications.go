@@ -713,6 +713,27 @@ func (s *Server) notificationSnapshot(uid, before int64) (map[string]any, error)
 	}
 	return map[string]any{"items": items, "unread_count": unread, "tab_count": tab, "next_before": next}, nil
 }
+
+// notificationSnapshotMaxAge bounds how long a stream goes without rebuilding
+// the full snapshot when its mark has not moved.
+const notificationSnapshotMaxAge = 30 * time.Second
+
+// notificationMark is a small value that changes whenever one of the user's
+// visible notifications is added, read or dismissed, or their channel
+// preferences change.
+func (s *Server) notificationMark(uid int64) (string, error) {
+	var maxID, count, read, dismissed int64
+	err := s.store.dbQueryRow(`SELECT COALESCE(MAX(n.id),0),COUNT(*),COALESCE(SUM(n.is_read),0),COALESCE(SUM(n.dismissed),0)`+notificationReadAccess, uid).Scan(&maxID, &count, &read, &dismissed)
+	if err != nil {
+		return "", err
+	}
+	var prefs string
+	if err := s.store.dbQueryRow(`SELECT COALESCE((SELECT channels FROM user_notification_preferences WHERE user_id=?),'')`, uid).Scan(&prefs); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%d:%d:%d:%d:%s", maxID, count, read, dismissed, prefs), nil
+}
+
 func (s *Server) streamUserNotifications(w http.ResponseWriter, r *http.Request, uid int64) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -725,27 +746,38 @@ func (s *Server) streamUserNotifications(w http.ResponseWriter, r *http.Request,
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	var previous [32]byte
+	var lastMark string
+	var builtAt time.Time
 	// Reconnect always sends a full authoritative snapshot, including read and
 	// dismissed changes from other devices. This needs no process-local replay ring.
 	for {
-		snapshot, err := s.notificationSnapshot(uid, 0)
-		if err != nil {
-			return
-		}
-		raw, err := json.Marshal(snapshot)
-		if err != nil {
-			return
-		}
-		hash := sha256.Sum256(raw)
-		if hash != previous {
-			if _, err = fmt.Fprintf(w, "data: %s\n\n", raw); err != nil {
+		// Between changes the stream reads one small aggregate, not the whole
+		// snapshot. Notifications are only ever added, read or dismissed, and
+		// the mark moves with each of those. Anything it cannot see (a rule
+		// that hides a kind of notification) is caught by the full rebuild
+		// every notificationSnapshotMaxAge.
+		mark, markErr := s.notificationMark(uid)
+		if markErr != nil || mark != lastMark || time.Since(builtAt) >= notificationSnapshotMaxAge {
+			snapshot, err := s.notificationSnapshot(uid, 0)
+			if err != nil {
 				return
 			}
-			previous = hash
-		} else {
-			if _, err = fmt.Fprint(w, ": keepalive\n\n"); err != nil {
+			raw, err := json.Marshal(snapshot)
+			if err != nil {
 				return
 			}
+			lastMark, builtAt = mark, time.Now()
+			hash := sha256.Sum256(raw)
+			if hash != previous {
+				if _, err = fmt.Fprintf(w, "data: %s\n\n", raw); err != nil {
+					return
+				}
+				previous = hash
+			} else if _, err = fmt.Fprint(w, ": keepalive\n\n"); err != nil {
+				return
+			}
+		} else if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
+			return
 		}
 		flusher.Flush()
 		select {
