@@ -1508,17 +1508,43 @@ func (s *Server) handleCallbackAppProxy(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, "calling app is not running", http.StatusUnauthorized)
 		return
 	}
-	callerUserID, requestedProjectID, ok := s.runtimeCallerProject(
-		w, r, callerInstallID, q.Get("project_id"), ProjectViewer,
-	)
-	if !ok {
-		return
+	// A platform-wide caller has no project of its own and cannot look up the
+	// project of an install it is bound to. When it names none, the call runs
+	// in the bound target's project, as an ordinary app call does. The project
+	// is still authorized below for the same user as before.
+	requestedProjectID := strings.TrimSpace(q.Get("project_id"))
+	if caller.project == "" && requestedProjectID == "" {
+		requestedProjectID = target.ProjectID
+	}
+	var callerUserID int64
+	if caller.project == "" && requestedProjectID == "" {
+		// Both installs are platform-wide: there is no project to authorize.
+		callerUserID = caller.owner
+		if principal, ok := r.Context().Value(appCallbackPrincipalKey{}).(appCallbackPrincipal); ok && principal.installID == callerInstallID && principal.userSession {
+			callerUserID = principal.userID
+		}
+		if callerUserID == 0 {
+			http.Error(w, "install not found", http.StatusUnauthorized)
+			return
+		}
+	} else {
+		var ok bool
+		callerUserID, requestedProjectID, ok = s.runtimeCallerProject(
+			w, r, callerInstallID, requestedProjectID, ProjectViewer,
+		)
+		if !ok {
+			return
+		}
 	}
 	if target.ProjectID != "" && requestedProjectID != target.ProjectID {
 		http.Error(w, "project_id does not match bound target install", http.StatusForbidden)
 		return
 	}
-	q.Set("project_id", requestedProjectID)
+	if requestedProjectID != "" {
+		q.Set("project_id", requestedProjectID)
+	} else {
+		q.Del("project_id")
+	}
 	r.URL.RawQuery = q.Encode()
 	asserted, err := s.assertedSubjectPrincipal(r, callerInstallID, callerAppName, requestedProjectID)
 	if err != nil {
