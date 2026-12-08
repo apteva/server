@@ -298,9 +298,7 @@ func TestExclusivePolicySurvivesRestartAndPendingRecovery(t *testing.T) {
 					t.Fatal(err)
 				}
 				if status == "running" && version == "2.0.0" && pending == "" {
-					s.localApps.inflightG.Lock()
-					_, busy := s.localApps.inflight[id]
-					s.localApps.inflightG.Unlock()
+					busy, _ := s.localApps.installBusy(id)
 					if !busy {
 						break
 					}
