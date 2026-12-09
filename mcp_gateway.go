@@ -112,8 +112,8 @@ func runMCPGateway(dbPath string, userID int64, secret []byte) error {
 			"include_details": {Type: "boolean", Description: "Add up to 3 raw messages per group."},
 		})}},
 		// Apps
-		{Name: "apps_list", Description: "List compact installed-app summaries with short descriptions. Searchable and paginated; defaults to the current project and includes global installs. Use apps_get only when full metadata for one install is needed.", InputSchema: toolSchema{Type: "object", Properties: map[string]toolParam{"project_id": {Type: "string", Description: "Optional Apteva project ID. Defaults to the current project."}, "query": {Type: "string", Description: "Optional app name or description search"}, "limit": {Type: "integer", Description: "Page size, default 20 and maximum 100"}, "offset": {Type: "integer", Description: "Zero-based page offset; use next_offset from the previous result"}}}},
-		{Name: "apps_get", Description: "Inspect an installed app. Use view=readiness for compact progress, errors and published widgets; watch=true resumes this conversation on completion without polling.", InputSchema: toolSchema{Type: "object", Properties: map[string]toolParam{"view": {Type: "string", Description: "readiness for compact status; details for metadata (default)."}, "watch": {Type: "boolean", Description: "Optional. Subscribe this conversation to the current operation instead of polling."}, "install_id": {Type: "integer", Description: "Installed app ID"}, "project_id": {Type: "string", Description: "Optional project scope; defaults to the current project"}}, Required: []string{"install_id"}}},
+		{Name: "apps_list", Description: "List installed apps and which agents have each one attached (attached_agents; an empty list means no agent has it). Compact summaries with short descriptions. Searchable and paginated; defaults to the current project and includes global installs. Use apps_get only when full metadata for one install is needed.", InputSchema: toolSchema{Type: "object", Properties: map[string]toolParam{"project_id": {Type: "string", Description: "Optional Apteva project ID. Defaults to the current project."}, "query": {Type: "string", Description: "Optional app name or description search"}, "limit": {Type: "integer", Description: "Page size, default 20 and maximum 100"}, "offset": {Type: "integer", Description: "Zero-based page offset; use next_offset from the previous result"}}}},
+		{Name: "apps_get", Description: "Inspect an installed app, including every agent it is attached to (attached_agents). Use view=readiness for compact progress, errors and published widgets; watch=true resumes this conversation on completion without polling.", InputSchema: toolSchema{Type: "object", Properties: map[string]toolParam{"view": {Type: "string", Description: "readiness for compact status; details for metadata (default)."}, "watch": {Type: "boolean", Description: "Optional. Subscribe this conversation to the current operation instead of polling."}, "install_id": {Type: "integer", Description: "Installed app ID"}, "project_id": {Type: "string", Description: "Optional project scope; defaults to the current project"}}, Required: []string{"install_id"}}},
 		{Name: "apps_marketplace", Description: "Search the app marketplace using compact paginated results, marking apps installed in the current project.", InputSchema: toolSchema{Type: "object", Properties: map[string]toolParam{"project_id": {Type: "string", Description: "Optional Apteva project ID. Defaults to the current project."}, "registry_url": {Type: "string", Description: "Optional registry URL override."}, "query": {Type: "string", Description: "Optional app name, description or tag search"}, "category": {Type: "string", Description: "Optional marketplace category"}, "limit": {Type: "integer", Description: "Page size, default 20 and maximum 100"}, "offset": {Type: "integer", Description: "Zero-based result offset"}}}},
 		{Name: "apps_install", Description: "Install or reuse a compatible app and return a trackable readiness receipt. When _apteva_async.will_notify is true, completion resumes this conversation; do not poll or sleep.", InputSchema: toolSchema{Type: "object", Properties: map[string]toolParam{"manifest_url": {Type: "string", Description: "Manifest URL to install"}, "manifest_yaml": {Type: "string", Description: "Inline manifest YAML"}, "repo": {Type: "string", Description: "Optional source repository"}, "ref": {Type: "string", Description: "Optional source ref"}, "project_id": {Type: "string", Description: "Optional project; defaults to current"}, "global": {Type: "boolean", Description: "Install globally when explicitly true"}, "config": {Type: "object", Description: "Optional app configuration"}, "upgrade_policy": {Type: "string", Description: "manual, auto-patch, or auto-minor"}, "bindings": {Type: "object", Description: "Required role to connection/install ID map"}}}},
 		{Name: "apps_upgrade", Description: "Upgrade an installed app and return a compact receipt.", InputSchema: toolSchema{Type: "object", Properties: map[string]toolParam{"install_id": {Type: "integer", Description: "App install ID"}, "approve_new_permissions": {Type: "boolean", Description: "Approve newly requested permissions"}}, Required: []string{"install_id"}}},
@@ -165,7 +165,7 @@ func runMCPGateway(dbPath string, userID int64, secret []byte) error {
 			return handleGatewayAgentTool(name, args, projectID, serverAPI, store, selfPath)
 		}
 		if strings.HasPrefix(name, "apps_") {
-			return handleGatewayAppTool(name, args, projectID, serverAPI)
+			return handleGatewayAppTool(name, args, projectID, serverAPI, store)
 		}
 		switch name {
 		case "setup_presets_list", "setup_preview", "setup_apply":
@@ -1458,7 +1458,7 @@ func (c gatewayAPIClient) doWithTimeout(method, path string, body any, out any, 
 	return nil
 }
 
-func handleGatewayAppTool(name string, args map[string]any, defaultProjectID string, serverAPI gatewayAPIClient) (any, error) {
+func handleGatewayAppTool(name string, args map[string]any, defaultProjectID string, serverAPI gatewayAPIClient, store *Store) (any, error) {
 	switch name {
 	case "apps_list":
 		pid := gatewayProjectIDArg(args, defaultProjectID)
@@ -1480,6 +1480,16 @@ func handleGatewayAppTool(name string, args map[string]any, defaultProjectID str
 		}
 		page, err := gatewayPage(items, args, "apps")
 		if err != nil {
+			return nil, err
+		}
+		// Only the returned page is looked up, in one query.
+		var shown []map[string]any
+		for _, value := range gatewayArray(page["apps"]) {
+			if row, ok := value.(map[string]any); ok {
+				shown = append(shown, row)
+			}
+		}
+		if err := gatewayAttachAppAgents(shown, pid, serverAPI, store, gatewayAppListAgentCap); err != nil {
 			return nil, err
 		}
 		page["agent_usage"] = gatewayAppAttachmentGuidance
@@ -1521,7 +1531,11 @@ func handleGatewayAppTool(name string, args map[string]any, defaultProjectID str
 			row := gatewayObject(value)
 			id, _ := parseIntArg(row["install_id"])
 			if id == installID {
-				return compactGatewayApp(row, true), nil
+				app := compactGatewayApp(row, true)
+				if err := gatewayAttachAppAgents([]map[string]any{app}, pid, serverAPI, store, 0); err != nil {
+					return nil, err
+				}
+				return app, nil
 			}
 		}
 		return nil, fmt.Errorf("installed app %d not found in the current project", installID)
