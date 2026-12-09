@@ -30,6 +30,7 @@ type ProjectPresetAgent struct {
 	Directive    string            `json:"directive"`
 	Mode         string            `json:"mode"`
 	Unconscious  bool              `json:"unconscious,omitempty"`
+	MemoryLevel  string            `json:"memory_level,omitempty"`
 	Apps         []string          `json:"apps,omitempty"`
 }
 
@@ -278,6 +279,7 @@ type ProjectPresetAgentPreview struct {
 	Directive     string            `json:"directive"`
 	Mode          string            `json:"mode"`
 	Unconscious   bool              `json:"unconscious"`
+	MemoryLevel   string            `json:"memory_level,omitempty"`
 	Apps          []string          `json:"apps,omitempty"`
 	AppInstallIDs []int64           `json:"app_install_ids,omitempty"`
 }
@@ -372,7 +374,7 @@ func (s *Server) compileProjectPresetPreview(ctx context.Context, userID int64, 
 		agent := ProjectPresetAgentPreview{
 			Key: spec.Key, Icon: spec.Icon, Name: expandPresetTemplate(spec.Name, templateValues),
 			Directive: expandPresetTemplate(spec.Directive, templateValues),
-			Mode:      spec.Mode, Unconscious: spec.Unconscious, Capabilities: spec.Capabilities,
+			Mode:      spec.Mode, Unconscious: spec.Unconscious, MemoryLevel: spec.MemoryLevel, Capabilities: spec.Capabilities,
 		}
 		for _, name := range spec.Apps {
 			agent.Apps = append(agent.Apps, name)
@@ -948,7 +950,7 @@ func (s *Server) handleProjectPresetApply(w http.ResponseWriter, r *http.Request
 		}
 		payload := map[string]any{
 			"name": agent.Name, "directive": agent.Directive, "mode": agent.Mode, "icon": agent.Icon,
-			"project_id": projectID, "start": true, "unconscious": agent.Unconscious,
+			"project_id": projectID, "start": true, "unconscious": agent.Unconscious, "memory_level": agent.MemoryLevel,
 			"bound_app_install_ids": agent.AppInstallIDs,
 			"capabilities":          agent.Capabilities,
 			"idempotency_key":       "preset:" + body.PresetID + ":" + agent.Key,

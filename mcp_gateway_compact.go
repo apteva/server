@@ -327,7 +327,7 @@ func compactGatewaySetup(value any, name string) any {
 	compactAgentSpec := func(raw any) map[string]any {
 		row := gatewayObject(raw)
 		out := map[string]any{}
-		for _, key := range []string{"key", "name", "mode", "unconscious", "apps", "app_install_ids"} {
+		for _, key := range []string{"key", "name", "mode", "unconscious", "memory_level", "apps", "app_install_ids"} {
 			if value, ok := row[key]; ok {
 				out[key] = value
 			}

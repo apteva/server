@@ -112,6 +112,7 @@ type Agent struct {
 	CoreStartedAt       string    `json:"core_started_at,omitempty"`
 	TargetCoreVersion   string    `json:"target_core_version,omitempty"`
 	CoreUpdateAvailable bool      `json:"core_update_available,omitempty"`
+	MemoryLevels        bool      `json:"memory_levels"` // the agent's Core has memory levels; not stored
 	CreatedAt           time.Time `json:"created_at"`
 
 	// The running core can't use the provider credentials saved now: its
@@ -832,6 +833,7 @@ func (s *Store) migrate() error {
 			directive        TEXT NOT NULL,
 			mode             TEXT NOT NULL DEFAULT 'learn',
 			unconscious      INTEGER NOT NULL DEFAULT 0,
+			memory_level     TEXT NOT NULL DEFAULT '',
 			recommended_apps TEXT NOT NULL DEFAULT '[]',
 			-- requirements: JSON array of typed entries declaring what
 			-- the wizard's Setup step needs to install/configure.
@@ -907,6 +909,9 @@ func (s *Store) migrate() error {
 	// CREATE above. Default '[]' keeps existing rows valid JSON.
 	if !columnExists(s.db, "agent_templates", "requirements") {
 		s.dbExec("ALTER TABLE agent_templates ADD COLUMN requirements TEXT NOT NULL DEFAULT '[]'")
+	}
+	if !columnExists(s.db, "agent_templates", "memory_level") {
+		s.dbExec("ALTER TABLE agent_templates ADD COLUMN memory_level TEXT NOT NULL DEFAULT ''")
 	}
 	if !columnExists(s.db, "agent_templates", "highlights") {
 		s.dbExec("ALTER TABLE agent_templates ADD COLUMN highlights TEXT NOT NULL DEFAULT '[]'")

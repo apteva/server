@@ -741,6 +741,9 @@ func (s *Server) captureProjectPreset(userID int64, body presetCaptureRequest) (
 		var config map[string]any
 		if json.Unmarshal([]byte(configRaw), &config) == nil {
 			agent.Unconscious, _ = config["unconscious"].(bool)
+			if block := savedMemory(config); block != nil {
+				agent.MemoryLevel = block.Level
+			}
 			probe := &Agent{Config: configRaw}
 			if policy, restricted := platformToolPolicy(probe); restricted && platformMCPAttached(probe) {
 				tools := make([]string, 0, len(policy))

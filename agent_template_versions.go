@@ -49,13 +49,14 @@ type agentTemplateBody struct {
 	PresetDirective string        `json:"preset_directive,omitempty"`
 	Mode            string        `json:"mode"`
 	Unconscious     bool          `json:"unconscious"`
+	MemoryLevel     string        `json:"memory_level,omitempty"`
 	RecommendedApps []string      `json:"recommended_apps"`
 	Requirements    []Requirement `json:"requirements"`
 }
 
 func agentTemplateBodyOf(t AgentTemplate) agentTemplateBody {
 	b := agentTemplateBody{
-		Directive: t.Directive, PresetDirective: t.PresetDirective, Mode: t.Mode, Unconscious: t.Unconscious,
+		Directive: t.Directive, PresetDirective: t.PresetDirective, Mode: t.Mode, Unconscious: t.Unconscious, MemoryLevel: t.MemoryLevel,
 		RecommendedApps: t.RecommendedApps, Requirements: t.Requirements,
 	}
 	if b.RecommendedApps == nil {
@@ -953,6 +954,9 @@ func (s *Server) handleSaveAgentAsTemplate(w http.ResponseWriter, r *http.Reques
 		Highlights: body.Highlights, Directive: directive, Mode: agentMode(inst.Mode),
 		Unconscious: s.backgroundMemoryEnabled(inst), RecommendedApps: apps, Requirements: requirements,
 		SortOrder: 100,
+	}
+	if block := savedMemory(s.savedAgentConfig(inst)); block != nil {
+		t.MemoryLevel = block.Level
 	}
 	if t.Icon == "" {
 		t.Icon = inst.Icon

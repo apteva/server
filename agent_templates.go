@@ -45,6 +45,7 @@ type AgentTemplate struct {
 	Directive       string   `json:"directive"`
 	Mode            string   `json:"mode"`
 	Unconscious     bool     `json:"unconscious"`
+	MemoryLevel     string   `json:"memory_level,omitempty"` // level new agents start with; empty keeps the older switch
 	RecommendedApps []string `json:"recommended_apps"`
 	// Requirements is the structured TODO list the wizard's Setup
 	// step renders into install + bind + connect actions, and that
@@ -74,7 +75,7 @@ type AgentTemplate struct {
 // saved before versioning reports version 1, which it gets when first used.
 const agentTemplateSelect = `
 		SELECT t.id, COALESCE(t.user_id, 0), t.source, t.source_ref, t.name, t.icon,
-		       t.description, t.highlights, t.directive, t.mode, t.unconscious, t.recommended_apps,
+		       t.description, t.highlights, t.directive, t.mode, t.unconscious, t.memory_level, t.recommended_apps,
 		       t.requirements, t.sort_order, t.created_at, t.updated_at,
 		       COALESCE((SELECT MAX(v.version) FROM agent_template_versions v WHERE v.template_id = t.id), 1)
 		  FROM agent_templates t`
@@ -170,7 +171,7 @@ func presetAgentTemplates() ([]AgentTemplate, error) {
 				ID: "preset:" + preset.ID + ":" + agent.Key, Source: "builtin", SourceRef: preset.ID,
 				Category: preset.Category, PresetName: preset.Name,
 				Name: agent.Name, Icon: agent.Icon, Description: description, Directive: directive,
-				Mode: agent.Mode, Unconscious: agent.Unconscious, RecommendedApps: agent.Apps,
+				Mode: agent.Mode, Unconscious: agent.Unconscious, MemoryLevel: agent.MemoryLevel, RecommendedApps: agent.Apps,
 				Requirements: requirements, SortOrder: len(out), PresetDirective: agent.Directive,
 			})
 		}
@@ -192,16 +193,17 @@ func seedBuiltinTemplates(db *sql.DB) error {
 		_, err := db.Exec(`
    INSERT INTO agent_templates
     (id, user_id, source, source_ref, name, icon, description, directive, mode,
-     unconscious, recommended_apps, requirements, sort_order)
-   VALUES (?, NULL, 'builtin', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     unconscious, memory_level, recommended_apps, requirements, sort_order)
+   VALUES (?, NULL, 'builtin', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
    ON CONFLICT(id) DO UPDATE SET source_ref=excluded.source_ref,
     name=excluded.name, icon=excluded.icon, description=excluded.description,
     directive=excluded.directive, mode=excluded.mode, unconscious=excluded.unconscious,
+    memory_level=excluded.memory_level,
     recommended_apps=excluded.recommended_apps, requirements=excluded.requirements,
     sort_order=excluded.sort_order
    WHERE agent_templates.source='builtin'`,
 			t.ID, t.SourceRef, t.Name, t.Icon, t.Description, t.Directive, t.Mode,
-			boolToInt(t.Unconscious), string(appsJSON), string(reqJSON), t.SortOrder)
+			boolToInt(t.Unconscious), t.MemoryLevel, string(appsJSON), string(reqJSON), t.SortOrder)
 		if err != nil {
 			return fmt.Errorf("seed agent template %s: %w", t.ID, err)
 		}
@@ -292,11 +294,11 @@ func (s *Store) CreateAgentTemplate(userID int64, t AgentTemplate) (*AgentTempla
 	_, err = tx.Exec(`
 		INSERT INTO agent_templates
 			(id, user_id, source, source_ref, name, icon, description,
-			 highlights, directive, mode, unconscious, recommended_apps, requirements,
+			 highlights, directive, mode, unconscious, memory_level, recommended_apps, requirements,
 			 sort_order)
-		VALUES (?, ?, 'user', '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		VALUES (?, ?, 'user', '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, userID, t.Name, t.Icon, t.Description, string(highlightsJSON), t.Directive,
-		t.Mode, boolToInt(t.Unconscious), string(appsJSON), string(reqJSON),
+		t.Mode, boolToInt(t.Unconscious), t.MemoryLevel, string(appsJSON), string(reqJSON),
 		t.SortOrder,
 	)
 	if err != nil {
@@ -343,13 +345,13 @@ func (s *Store) UpdateAgentTemplate(userID int64, id string, t AgentTemplate, ex
 	result, err := tx.Exec(`
 		UPDATE agent_templates
 		   SET name = ?, icon = ?, description = ?, highlights = ?, directive = ?,
-		       mode = ?, unconscious = ?, recommended_apps = ?,
+		       mode = ?, unconscious = ?, memory_level = ?, recommended_apps = ?,
 		       requirements = ?, sort_order = ?,
 		       updated_at = CURRENT_TIMESTAMP
 		 WHERE id = ?
 		   AND user_id = ?`,
 		t.Name, t.Icon, t.Description, string(highlightsJSON), t.Directive, t.Mode,
-		boolToInt(t.Unconscious), string(appsJSON), string(reqJSON),
+		boolToInt(t.Unconscious), t.MemoryLevel, string(appsJSON), string(reqJSON),
 		t.SortOrder, id, userID,
 	)
 	if err != nil {
@@ -471,7 +473,7 @@ func scanAgentTemplate(r rowScanner) (AgentTemplate, error) {
 	)
 	if err := r.Scan(
 		&t.ID, &uid, &t.Source, &t.SourceRef, &t.Name, &t.Icon,
-		&t.Description, &highlightsJSON, &t.Directive, &t.Mode, &unc, &appsJSON,
+		&t.Description, &highlightsJSON, &t.Directive, &t.Mode, &unc, &t.MemoryLevel, &appsJSON,
 		&reqJSON, &t.SortOrder, &createdAt, &updatedAt, &t.Version,
 	); err != nil {
 		return t, err
@@ -696,6 +698,9 @@ func validateWritableAgentTemplate(t AgentTemplate) error {
 	}
 	if strings.TrimSpace(t.Directive) == "" || len(t.Directive) > 32000 {
 		return errors.New("directive is required and must be at most 32000 characters")
+	}
+	if t.MemoryLevel != "" && !validMemoryLevel(t.MemoryLevel) {
+		return errors.New("memory_level must be one of " + strings.Join(memoryLevels, ", "))
 	}
 	if !validAgentMode(t.Mode) {
 		return errors.New("mode must be autonomous, cautious, or learn")

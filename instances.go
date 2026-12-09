@@ -80,6 +80,8 @@ type coreRuntimeInfo struct {
 	BuildTime           string
 	UptimeSeconds       int
 	ProviderUnavailable *coreProviderUnavailable
+	// MemoryLevels is true when this Core reports memory levels in /status.
+	MemoryLevels bool
 }
 
 func (r *runningAgent) process() *os.Process {
@@ -149,6 +151,7 @@ func (r *runningAgent) procSnapshot() string {
 }
 
 type AgentManager struct {
+	memoryLevelCores     memoryLevelCores // Core versions seen reporting memory levels
 	LoadProcessResources func(int64) (runtimeResourceRecord, error)
 	internalMCPSecret    string
 	AuthorizeMCPConfig   func(*Agent, map[string]any) error
@@ -1755,11 +1758,15 @@ func (im *AgentManager) coreRuntimeInfoContext(ctx context.Context, instanceID i
 		BuildTime           string                   `json:"core_build_time"`
 		UptimeSeconds       int                      `json:"uptime_seconds"`
 		ProviderUnavailable *coreProviderUnavailable `json:"provider_unavailable"`
+		Memory              json.RawMessage          `json:"memory"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		return coreRuntimeInfo{}, false
 	}
+	memoryLevels := len(body.Memory) > 0 && string(body.Memory) != "null"
+	im.memoryLevelCores.observe(body.Version, memoryLevels)
 	info := coreRuntimeInfo{
+		MemoryLevels:        memoryLevels,
 		Version:             strings.TrimSpace(body.Version),
 		BuildTime:           strings.TrimSpace(body.BuildTime),
 		UptimeSeconds:       body.UptimeSeconds,
@@ -1786,6 +1793,7 @@ func (s *Server) enrichAgentRuntime(inst *Agent) {
 		return
 	}
 	inst.TargetCoreVersion = CoreVersion
+	inst.MemoryLevels = s.agentMemoryLevels(inst, false)
 	if !s.agents.IsRunning(inst.ID) {
 		inst.Status = "stopped"
 		inst.LastStartError = s.agents.LastStartError(inst.ID)
@@ -1848,6 +1856,11 @@ func (s *Server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		// stateless agent can stay out of the memory-write cycle
 		// while a personal-assistant-style agent enables it.
 		Unconscious *bool `json:"unconscious,omitempty"`
+		// MemoryLevel picks one of Core's memory levels; Memory is the full
+		// block for callers that also set single switches or the scope.
+		// Either replaces Unconscious: the level decides the learner.
+		MemoryLevel string `json:"memory_level,omitempty"`
+		Memory      any    `json:"memory,omitempty"`
 		// BoundAppInstallIDs — installed apps the operator picked in the
 		// wizard's Setup step. MCP-capable apps are added to the agent's
 		// actual mcp_servers config; app_agent_bindings is synchronized
@@ -1950,6 +1963,24 @@ func (s *Server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 			unconscious := selection.Body.Unconscious
 			body.Unconscious = &unconscious
 		}
+		if body.MemoryLevel == "" && body.Memory == nil {
+			body.MemoryLevel = selection.Body.MemoryLevel
+		}
+	}
+	var memoryBlock *coreMemorySettings
+	if body.Memory != nil {
+		block, err := checkAgentMemory(body.Memory)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		memoryBlock = block
+	} else if body.MemoryLevel != "" {
+		if !validMemoryLevel(body.MemoryLevel) {
+			http.Error(w, "memory_level must be one of "+strings.Join(memoryLevels, ", "), http.StatusBadRequest)
+			return
+		}
+		memoryBlock = &coreMemorySettings{Level: body.MemoryLevel}
 	}
 	if body.Directive == "" {
 		body.Directive = "Idle. Waiting for configuration via directive."
@@ -2181,6 +2212,9 @@ func (s *Server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		if body.Unconscious != nil {
 			instCfg["unconscious"] = *body.Unconscious
 		}
+		if memoryBlock != nil {
+			setMemoryConfig(instCfg, memoryBlock)
+		}
 		if out, err := json.Marshal(instCfg); err == nil {
 			inst.Config = string(out)
 		}
@@ -2201,6 +2235,21 @@ func (s *Server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[CREATE] seed saved MCP servers agent=%d: %v", inst.ID, err)
 		http.Error(w, "persist initial agent config", http.StatusInternalServerError)
 		return
+	}
+	// Core reads its memory level from config.json at boot, and Start builds
+	// that file from disk, so the level is written there before the first start.
+	if memoryBlock != nil {
+		unlock := s.lockAgentConfig(inst.ID)
+		err := s.writeStoppedConfigAtomic(inst.ID, func(saved map[string]any) error {
+			setMemoryConfig(saved, memoryBlock)
+			return nil
+		})
+		unlock()
+		if err != nil {
+			log.Printf("[CREATE] seed memory level agent=%d: %v", inst.ID, err)
+			http.Error(w, "persist initial agent config", http.StatusInternalServerError)
+			return
+		}
 	}
 
 	// Start unless explicitly disabled. P1 fix: refuse to start when
@@ -2918,6 +2967,24 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	// Core starts and stops the learner only with the process, so a memory
+	// change that flips it is not applied to a running agent from here.
+	if value, sent := rawBody["memory"]; sent && value != nil && s.agents.IsRunning(inst.ID) {
+		saved := s.savedAgentConfig(inst)
+		next := map[string]any{"unconscious": saved["unconscious"], "threads": saved["threads"]}
+		if block, err := checkAgentMemory(value); err == nil {
+			setMemoryConfig(next, block)
+		}
+		if memoryLearnerEnabled(next) != memoryLearnerEnabled(saved) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"restart_required": true,
+				"error":            "restart required: this memory change turns the background learner on or off; use PUT /agents/:id/memory-settings with restart",
+			})
+			return
+		}
+	}
 	if _, ok := rawBody["computer"]; ok {
 		http.Error(w, "core computer config has been removed; use the Computer app instead", http.StatusGone)
 		return
@@ -3515,6 +3582,13 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 			}
 			cfg[setting.key] = v
 		}
+		// A memory block decides the learner; keep the older switch and the
+		// saved learner thread in step with it.
+		if v, ok := rawBody["memory"]; ok && v != nil {
+			if block, err := checkAgentMemory(v); err == nil {
+				setMemoryConfig(cfg, block)
+			}
+		}
 		// automatic_tool_loading was checked by automaticToolLoadingUpdate
 		// above; Core reads it only as a top-level config key.
 		if v, ok := rawBody[automaticToolLoadingKey]; ok {
@@ -3974,6 +4048,7 @@ func (s *Server) serveStoppedInstanceData(w http.ResponseWriter, inst *Agent, pa
 			"execution_control":  executionControl,
 			"sleep_state":        "stopped",
 			"sleep_remaining_ms": 0,
+			"memory":             memoryStatusFromConfig(config),
 		})
 
 	case "/config":
@@ -4007,6 +4082,7 @@ func (s *Server) serveStoppedInstanceData(w http.ResponseWriter, inst *Agent, pa
 			"providers":          config["providers"],
 			"threads":            config["threads"],
 			"unconscious":        config["unconscious"],
+			"memory":             config["memory"],
 			"execution_control":  config["execution_control"],
 			"realtime_enabled":   config["realtime_enabled"],
 			"realtime_voice":     config["realtime_voice"],
@@ -4458,21 +4534,30 @@ func (s *Server) backgroundMemoryEnabled(inst *Agent) bool {
 	if data, err := os.ReadFile(path); err == nil {
 		var cfg map[string]any
 		if json.Unmarshal(data, &cfg) == nil {
-			if enabled, ok := cfg["unconscious"].(bool); ok {
-				return enabled
+			// A memory block may switch the learner on or off by itself.
+			if _, ok := cfg["unconscious"].(bool); ok || savedMemory(cfg) != nil {
+				return memoryLearnerEnabled(cfg)
 			}
 		}
 	}
 	var cfg map[string]any
 	if json.Unmarshal([]byte(inst.Config), &cfg) == nil {
-		enabled, _ := cfg["unconscious"].(bool)
-		return enabled
+		return memoryLearnerEnabled(cfg)
 	}
 	return false
 }
 
 func setBackgroundMemoryConfig(cfg map[string]any, enabled bool) {
 	cfg["unconscious"] = enabled
+	// With a memory block Core follows its learner switch, so the two are
+	// always written together.
+	if block := savedMemory(cfg); block != nil {
+		if block.Write == nil {
+			block.Write = &coreMemoryWrite{}
+		}
+		block.Write.Learner = &enabled
+		cfg["memory"] = block
+	}
 	if enabled {
 		return
 	}

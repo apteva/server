@@ -1436,6 +1436,7 @@ func main() {
 			http.Error(w, "GET or POST", http.StatusMethodNotAllowed)
 		}
 	})
+	apiMux.HandleFunc("/memory-levels", s.authMiddleware(s.handleMemoryLevels))
 	apiMux.HandleFunc("/instances", instancesCollectionHandler)
 	// Phase 2 alias — /agents is the canonical name going forward.
 	// Both prefixes hit the same handler; internal path parsing below
@@ -1517,6 +1518,12 @@ func main() {
 		// require a controlled restart so core boot owns spawn/teardown.
 		if strings.HasSuffix(path, "/background-memory") {
 			s.handleBackgroundMemory(w, r)
+			return
+		}
+
+		// /instances/:id/memory-settings — the agent's memory level.
+		if strings.HasSuffix(path, "/memory-settings") {
+			s.handleAgentMemorySettings(w, r)
 			return
 		}
 
