@@ -2,6 +2,7 @@ package claudepool
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -142,5 +143,66 @@ func TestUnreadToolListRestartsProcessAtNextTurn(t *testing.T) {
 	spawns := tp.spawns(t)
 	if len(spawns) != 2 || spawns[1].Mode != "resume" {
 		t.Fatalf("spawns = %+v, want a resumed process with the current list", spawns)
+	}
+}
+
+// A session with tools is told how its tools are named: the caller's own
+// text names them without the prefix Claude Code gives them.
+func TestSystemTextSaysHowToolsAreNamed(t *testing.T) {
+	tp := newTestPool(t, Limits{})
+	if _, err := tp.run(t, Request{Owner: "a", System: "You are a test.", Tools: []Tool{lookupTool}, Messages: []Message{user("hello")}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tp.run(t, Request{Owner: "b", System: "You are a test.", Messages: []Message{user("hello")}}); err != nil {
+		t.Fatal(err)
+	}
+	spawns := tp.spawns(t)
+	if len(spawns) != 2 {
+		t.Fatalf("spawns = %+v", spawns)
+	}
+	if got := spawns[0].System; !strings.HasPrefix(got, "You are a test.") || !strings.Contains(got, "Always call it by its full name, mcp__apteva__<name>.") {
+		t.Fatalf("system text with tools = %q", got)
+	}
+	if got := spawns[1].System; got != "You are a test." {
+		t.Fatalf("system text without tools = %q", got)
+	}
+}
+
+// The replay of an earlier session names each call as Claude must call it,
+// also for a tool whose name the pool had to shorten.
+func TestReplayNamesToolsAsClaudeCallsThem(t *testing.T) {
+	long := strings.Repeat("very_long_tool_name_", 4)
+	ps := renderTranscript([]Message{
+		user("first"),
+		{Role: "assistant", ToolCalls: []ToolCall{{ID: "c1", Name: "lookup", Arguments: `{}`}, {ID: "c2", Name: long, Arguments: `{}`}}},
+		{Role: "tool", ToolCallID: "c1", Text: "1"},
+		{Role: "tool", ToolCallID: "c2", Text: "2"},
+	})
+	var text strings.Builder
+	for _, piece := range ps {
+		text.WriteString(piece.text)
+	}
+	for _, want := range []string{"[assistant called tool mcp__apteva__lookup, id c1]", "[assistant called tool mcp__apteva__" + exposedName(long) + ", id c2]"} {
+		if !strings.Contains(text.String(), want) {
+			t.Fatalf("replay misses %q:\n%s", want, text.String())
+		}
+	}
+	if strings.Contains(text.String(), "tool lookup,") || strings.Contains(text.String(), long) {
+		t.Fatalf("replay names a tool by its short name:\n%s", text.String())
+	}
+}
+
+// The log says why Claude Code answered a call itself.
+func TestRejectedCallSaysWhy(t *testing.T) {
+	p := &Pool{}
+	sess := &session{tools: []Tool{lookupTool}}
+	for name, want := range map[string]string{
+		"lookup":              "lookup (short name; the tool is mcp__apteva__lookup)",
+		"mcp__apteva__lookup": "mcp__apteva__lookup (not in the tool list Claude last read)",
+		"Bash":                "Bash (no such tool)",
+	} {
+		if got := p.rejectedCall(sess, name); got != want {
+			t.Errorf("rejectedCall(%q) = %q, want %q", name, got, want)
+		}
 	}
 }
