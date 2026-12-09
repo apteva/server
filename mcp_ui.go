@@ -71,6 +71,7 @@ func workspacePageToolDefinitions() []toolDef {
 		if d.name == "widget_add" || d.name == "widget_configure" {
 			properties["settings"] = toolParam{Type: "object", Description: "Widget settings matching the discovered settings_schema. False and zero are preserved."}
 			properties["size"] = toolParam{Type: "string", Description: "A supported size, half or full."}
+			properties["rows"] = toolParam{Type: "integer", Description: "Optional height in canvas rows: 1 (short), 2 (medium) or 3 (tall). 0 makes the widget fit its content, which is the default."}
 		}
 		if d.name == "widget_add" || d.name == "widget_move" {
 			properties["position"] = toolParam{Type: "integer", Description: "Zero-based insertion position. Add defaults to the end."}
@@ -120,6 +121,7 @@ type workspacePageRequest struct {
 	Revision    *int64          `json:"revision"`
 	Settings    json.RawMessage `json:"settings"`
 	Size        *string         `json:"size"`
+	Rows        *int            `json:"rows"`
 	Placement   *string         `json:"placement"`
 	Position    *int            `json:"position"`
 }
@@ -569,6 +571,16 @@ func mutatePageWidgets(req workspacePageRequest, widgets []json.RawMessage, surf
 		return nil, false, fmt.Errorf("unsupported widget size")
 	}
 	target["size"], _ = json.Marshal(size)
+	if req.Rows != nil {
+		if !validDashboardWidgetRows(*req.Rows) {
+			return nil, false, fmt.Errorf("rows must be 1, 2 or 3, or 0 to fit the content")
+		}
+		if *req.Rows == 0 {
+			delete(target, "rows")
+		} else {
+			target["rows"], _ = json.Marshal(*req.Rows)
+		}
+	}
 	if req.Placement != nil {
 		if *req.Placement != "" && !containsString([]string{"assistant", "main", "activity", "details"}, *req.Placement) {
 			return nil, false, fmt.Errorf("invalid workspace placement")

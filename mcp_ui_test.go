@@ -107,6 +107,30 @@ func TestPageMCPWidgetsPersistAndRetryWithoutDuplicates(t *testing.T) {
 	if configured.Size != "full" || configured.Settings["count"] != float64(4) || configured.Settings["enabled"] != false {
 		t.Fatalf("configuration lost typed values: %+v", configured)
 	}
+	rowsOf := func() string {
+		for _, raw := range state.Widgets {
+			var widget struct {
+				ID   string
+				Rows json.RawMessage
+			}
+			json.Unmarshal(raw, &widget)
+			if widget.ID == "metric-one" {
+				return string(widget.Rows)
+			}
+		}
+		return "missing"
+	}
+	state = readPageToolState(t, pageToolRequest(t, s, 1, "widget_configure", map[string]any{"page_id": "report", "widget_id": "metric-one", "rows": 2, "revision": state.Revision}))
+	if rowsOf() != "2" {
+		t.Fatalf("rows not saved: %s", rowsOf())
+	}
+	if rec := pageToolRequest(t, s, 1, "widget_configure", map[string]any{"page_id": "report", "widget_id": "metric-one", "rows": 4, "revision": state.Revision}); rec.Code != 400 {
+		t.Fatalf("rows 4 accepted: %d %s", rec.Code, rec.Body.String())
+	}
+	state = readPageToolState(t, pageToolRequest(t, s, 1, "widget_configure", map[string]any{"page_id": "report", "widget_id": "metric-one", "rows": 0, "revision": state.Revision}))
+	if rowsOf() != "" {
+		t.Fatalf("rows 0 did not clear the height: %s", rowsOf())
+	}
 	state = readPageToolState(t, pageToolRequest(t, s, 1, "widget_remove", map[string]any{"page_id": "report", "widget_id": "metric-two", "revision": state.Revision}))
 	if len(state.Widgets) != 3 {
 		t.Fatal("remove affected another instance")
