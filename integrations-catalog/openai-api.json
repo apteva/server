@@ -645,6 +645,16 @@
             "sillage"
           ],
           "default_voice": "brise"
+        },
+        {
+          "id": "gpt-live-1.1",
+          "name": "GPT-Live 1.1",
+          "available": true,
+          "voices": [
+            "brise",
+            "sillage"
+          ],
+          "default_voice": "brise"
         }
       ],
       "voices": [
