@@ -6,6 +6,8 @@ github.com/apteva/app-sdk v0.126.0 h1:G1jL7zaKtkgK5UZgxBH3H2o/GsLmnZWm90nuaGG+aA
 github.com/apteva/app-sdk v0.126.0/go.mod h1:Z49czKFBxCEHI/i5xWLOPQoGQd70l7Q09rYJoIQVdmY=
 github.com/apteva/app-sdk v0.128.0 h1:6lpF23IsZHy4N3n9fpwZ48ZFOA8jPgYCM/R8iq6dQK0=
 github.com/apteva/app-sdk v0.128.0/go.mod h1:Z49czKFBxCEHI/i5xWLOPQoGQd70l7Q09rYJoIQVdmY=
+github.com/apteva/app-sdk v0.129.0 h1:UNsmEBj5cpQHftN8tXx7tSeR6awDGLeroBy2m7sjXLY=
+github.com/apteva/app-sdk v0.129.0/go.mod h1:Z49czKFBxCEHI/i5xWLOPQoGQd70l7Q09rYJoIQVdmY=
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/decred/dcrd/crypto/blake256 v1.1.0 h1:zPMNGQCm0g4QTY27fOCorQW7EryeQ/U0x++OzVrdms8=
