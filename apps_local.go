@@ -132,7 +132,7 @@ type LocalSupervisor struct {
 
 	inflightG sync.Mutex
 	handoff   bool
-	inflight  map[int64]struct{}
+	inflight  map[int64]chan struct{} // closed when the install is released
 
 	installSem chan struct{}
 
@@ -178,7 +178,7 @@ func NewLocalSupervisor(cacheDir string) *LocalSupervisor {
 		cacheDir:          cacheDir,
 		procs:             map[int64]*localProc{},
 		buildMu:           map[string]*sync.Mutex{},
-		inflight:          map[int64]struct{}{},
+		inflight:          map[int64]chan struct{}{},
 		installSem:        make(chan struct{}, n),
 		pending:           map[int64]*localProc{},
 		fixedPorts:        map[fixedPortKey]fixedPortReservation{},
@@ -237,14 +237,42 @@ func (sup *LocalSupervisor) acquireInstall(id int64) bool {
 	if _, busy := sup.inflight[id]; busy {
 		return false
 	}
-	sup.inflight[id] = struct{}{}
+	sup.inflight[id] = make(chan struct{})
 	return true
 }
 
 func (sup *LocalSupervisor) releaseInstall(id int64) {
 	sup.inflightG.Lock()
-	delete(sup.inflight, id)
+	if done, ok := sup.inflight[id]; ok {
+		close(done)
+		delete(sup.inflight, id)
+	}
 	sup.inflightG.Unlock()
+}
+
+// installBusy reports why acquireInstall would refuse right now: busy when
+// another operation holds the install, handoff when the server is handing
+// over to its replacement and starts nothing new. During a handoff the work
+// is not lost: an upgrade already saved on the install is resumed by the
+// next start.
+func (sup *LocalSupervisor) installBusy(id int64) (busy, handoff bool) {
+	sup.inflightG.Lock()
+	defer sup.inflightG.Unlock()
+	_, busy = sup.inflight[id]
+	return busy, sup.handoff
+}
+
+// installIdle returns a channel that is closed when the operation holding
+// the install releases it. It is already closed when nothing holds it.
+func (sup *LocalSupervisor) installIdle(id int64) <-chan struct{} {
+	sup.inflightG.Lock()
+	defer sup.inflightG.Unlock()
+	if done, ok := sup.inflight[id]; ok {
+		return done
+	}
+	idle := make(chan struct{})
+	close(idle)
+	return idle
 }
 
 // acquireBuildSlot blocks until a global build slot is available,
@@ -798,12 +826,12 @@ func (s *Server) installLocally(installID int64, m *sdk.Manifest, projectID stri
 	if s.runtimeManaged(installID) {
 		return s.managedRuntimeUpgrade(installID, m)
 	}
-	// Drop a duplicate goroutine for the same install_id on the
-	// floor. Returning nil (not error) means: the in-flight call
-	// will write the final state to the DB; we don't need to.
+	// Another call is already installing this install_id and will write
+	// the final state. Say so, as installFromSource does: a caller that got
+	// nil here would go on as if its own manifest had been installed.
 	if !s.localApps.acquireInstall(installID) {
 		log.Printf("[APPS-LOCAL] install %d already in flight — skipping duplicate goroutine", installID)
-		return nil
+		return errInstallInFlight
 	}
 	defer s.localApps.releaseInstall(installID)
 	oldMCPSurface := s.snapshotAppMCPSurface(installID)
@@ -1534,6 +1562,10 @@ func (s *Server) ResumePendingLocalInstalls() {
 			} else {
 				err = s.installLocally(r.id, &m, r.projectID, cfg)
 			}
+			if errors.Is(err, errInstallInFlight) {
+				// Another operation has the install and writes its state.
+				return
+			}
 			if err != nil {
 				log.Printf("[APPS-LOCAL] resumed pending install=%d app=%s failed: %v", r.id, m.Name, err)
 				return
@@ -1714,11 +1746,18 @@ func (s *Server) queueExactRuntimeReconstruction(id int64, appName, projectID, c
 			_ = json.Unmarshal([]byte(plain), &cfg)
 		}
 	}
+	if busy, _ := s.localApps.installBusy(id); busy {
+		// Marking the row pending now would leave it pending for good: the
+		// build below would be dropped, and the operation that has the
+		// install may already have written its final state.
+		log.Printf("[APPS-LOCAL] reconstruct install=%d skipped: another operation is running", id)
+		return
+	}
 	s.store.dbExec(`UPDATE app_installs SET status='pending', status_message='Queued — reconstructing exact installed version', error_message='' WHERE id=?`, id)
 	go func() {
 		release := s.localApps.acquireRuntimeBuildSlot(m)
 		defer release()
-		if err := s.installFromSource(id, m, projectID, cfg); err != nil {
+		if err := s.installFromSource(id, m, projectID, cfg); err != nil && !errors.Is(err, errInstallInFlight) {
 			log.Printf("[APPS-LOCAL] exact reconstruction install=%d app=%s version=%s failed: %v", id, appName, installedVersion, err)
 		}
 	}()

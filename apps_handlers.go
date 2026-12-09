@@ -1553,7 +1553,7 @@ func (s *Server) handleInstallApp(w http.ResponseWriter, r *http.Request) {
 			// `static://` marker, remounts the HTTP table). Returning
 			// synchronously is fine because there's nothing to wait
 			// for. Errors bubble back as the JSON status field.
-			if err := s.installLocally(installID, manifest, body.ProjectID, body.Config); err != nil {
+			if err := s.installLocally(installID, manifest, body.ProjectID, body.Config); err != nil && !errors.Is(err, errInstallInFlight) {
 				log.Printf("[APPS-STATIC] install %d failed: %v", installID, err)
 				writeJSON(w, map[string]any{
 					"install_id": installID,
@@ -1582,7 +1582,7 @@ func (s *Server) handleInstallApp(w http.ResponseWriter, r *http.Request) {
 			go func() {
 				release := s.localApps.acquireRuntimeBuildSlot(manifest)
 				defer release()
-				if err := s.installFromSource(installID, manifest, body.ProjectID, body.Config); err != nil {
+				if err := s.installFromSource(installID, manifest, body.ProjectID, body.Config); err != nil && !errors.Is(err, errInstallInFlight) {
 					log.Printf("[APPS-SOURCE] install %d failed: %v", installID, err)
 				}
 			}()
@@ -1599,7 +1599,7 @@ func (s *Server) handleInstallApp(w http.ResponseWriter, r *http.Request) {
 			go func() {
 				release := s.localApps.acquireRuntimeBuildSlot(manifest)
 				defer release()
-				if err := s.installLocally(installID, manifest, body.ProjectID, body.Config); err != nil {
+				if err := s.installLocally(installID, manifest, body.ProjectID, body.Config); err != nil && !errors.Is(err, errInstallInFlight) {
 					log.Printf("[APPS-LOCAL] install %d failed: %v", installID, err)
 				}
 			}()
@@ -2537,6 +2537,26 @@ func (s *Server) handleUpgradeApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// One operation per install. Everything below saves the new version on
+	// the install before the build starts; a build that then found the
+	// install taken used to quit and leave that state behind, so the
+	// install showed "Queued" with nothing queued. Refuse before saving
+	// anything. A finished upgrade still holds the install for a few
+	// seconds while it refreshes the agents that use the app, so "running"
+	// in the app list does not mean it is free yet.
+	// Not during a handoff: there the upgrade is saved and the next start
+	// builds it.
+	if s.localApps != nil && !s.runtimeManaged(installID) {
+		if busy, handoff := s.localApps.installBusy(installID); busy && !handoff {
+			w.Header().Set("Retry-After", "5")
+			writeJSONStatus(w, http.StatusConflict, map[string]any{
+				"error":       "this app already has an install or upgrade in progress; send the upgrade again when it has finished",
+				"in_progress": true,
+			})
+			return
+		}
+	}
+
 	// Source apps: re-fetch the upstream apteva.yaml so the install
 	// gets the version the user actually wants, not the snapshot in
 	// apps.manifest_json (which may itself be stale if the cache hasn't
@@ -2653,13 +2673,17 @@ func (s *Server) handleUpgradeApp(w http.ResponseWriter, r *http.Request) {
 	// concurrent upgrade-all clicks queue cleanly instead of OOM-ing
 	// the host with N parallel `go build` processes.
 	s.store.dbExecContext(r.Context(), `UPDATE app_installs SET status_message=? WHERE id=?`, runtimeQueuedMessage(live), installID)
+	components := release.components
 	go func() {
-		release := s.localApps.acquireRuntimeBuildSlot(live)
-		defer release()
-		if err := s.installFromSource(installID, live, projectID, cfg); err != nil {
+		err := s.buildSourceUpgrade(installID, live, projectID, cfg, components)
+		if err != nil {
+			if errors.Is(err, errUpgradeNothingToDo) {
+				return
+			}
 			if errors.Is(err, errInstallInFlight) {
-				// Another request is building this install; what follows
-				// belongs to that build, not to this manifest.
+				// The install never came free. Do not leave it showing an
+				// upgrade that nothing is building.
+				s.abandonStagedUpgrade(installID, live, permissionsJSON)
 				return
 			}
 			// installFromSource already wrote status='error' + error_message.

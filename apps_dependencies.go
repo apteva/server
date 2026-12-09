@@ -507,7 +507,11 @@ func (s *Server) installAppFromManifest(userID int64, manifest *sdk.Manifest, pr
 		}
 		return installID, err
 	default:
-		return installID, s.installLocally(installID, manifest, installProjectID, nil)
+		err := s.installLocally(installID, manifest, installProjectID, nil)
+		if errors.Is(err, errInstallInFlight) {
+			err = nil // someone else is installing this dependency
+		}
+		return installID, err
 	}
 }
 

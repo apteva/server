@@ -152,5 +152,8 @@ func (s *Server) installInterfaceConversations(installID int64, manifest *sdk.Ma
 		}
 		return nil
 	}
-	return s.installLocally(installID, manifest, "", config)
+	if err := s.installLocally(installID, manifest, "", config); err != nil && !errors.Is(err, errInstallInFlight) {
+		return err
+	}
+	return nil
 }
