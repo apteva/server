@@ -91,6 +91,8 @@ func (s *Server) tryHandlePublicClientAppMCP(w http.ResponseWriter, r *http.Requ
 	r.Header.Del("Authorization")
 	r.Header.Del("X-API-Key")
 	r.Header.Set("X-Apteva-App-Install-ID", strconv.FormatInt(entry.InstallID, 10))
+	// A public client key never speaks for an agent.
+	r.Header.Del(callerAgentHeader)
 
 	s.store.MarkAPIKeyUsed(key.ID, requestClientIP(r))
 	s.handleAppProxy(w, r)

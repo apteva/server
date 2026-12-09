@@ -52,6 +52,9 @@ func (s *Server) registerAppRuntimeRoutes(apiMux *http.ServeMux) {
 				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 				return
 			}
+			if !s.requireSignedCallerAgent(w, r) {
+				return
+			}
 			s.handleAppProxy(w, r)
 		})(w, r)
 	})
