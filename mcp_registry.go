@@ -82,6 +82,22 @@ type MCPServerRecord struct {
 	// UpstreamID is an optional external identifier for source=remote rows.
 	UpstreamID string    `json:"upstream_id,omitempty"`
 	CreatedAt  time.Time `json:"created_at"`
+	// toolLoading is the stored JSON of ToolLoading.
+	toolLoading string
+}
+
+// ToolLoading is when Core loads each tool of an app's connection, for the
+// tools whose app manifest says so: raw tool name to "always" or "deferred".
+// It is nil for every other row.
+func (r MCPServerRecord) ToolLoading() map[string]string {
+	if r.toolLoading == "" {
+		return nil
+	}
+	var out map[string]string
+	if json.Unmarshal([]byte(r.toolLoading), &out) != nil || len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // MCPServerInput carries the full field set for creating any MCP server row.
@@ -156,7 +172,7 @@ func (s *Store) ListMCPServers(userID int64, projectID ...string) ([]MCPServerRe
 	const cols = `id, name, command, args, description, status, tool_count, pid,
 		COALESCE(source,'custom'), COALESCE(transport,'stdio'), COALESCE(url,''), COALESCE(provider_id,0),
 		COALESCE(connection_id,0), COALESCE(project_id,''),
-		COALESCE(allowed_tools,''), COALESCE(upstream_id,''), created_at`
+		COALESCE(allowed_tools,''), COALESCE(upstream_id,''), COALESCE(tool_loading,''), created_at`
 	var rows *sql.Rows
 	var err error
 	if len(projectID) > 0 && projectID[0] != "" {
@@ -176,7 +192,7 @@ func (s *Store) ListMCPServers(userID int64, projectID ...string) ([]MCPServerRe
 		rows.Scan(&r.ID, &r.Name, &r.Command, &r.Args, &r.Description, &r.Status, &r.ToolCount, &r.Pid,
 			&r.Source, &r.Transport, &r.URL, &r.ProviderID,
 			&r.ConnectionID, &r.ProjectID,
-			&allowedJSON, &r.UpstreamID, &createdAt)
+			&allowedJSON, &r.UpstreamID, &r.toolLoading, &createdAt)
 		r.UserID = userID
 		r.CreatedAt, _ = parseTime(createdAt)
 		if allowedJSON != "" {
@@ -210,13 +226,13 @@ func (s *Store) GetMCPServer(userID, serverID int64) (*MCPServerRecord, string, 
 		`SELECT id, name, command, args, encrypted_env, description, status, tool_count, pid,
 			COALESCE(source,'custom'), COALESCE(transport,'stdio'), COALESCE(url,''), COALESCE(provider_id,0),
 			COALESCE(connection_id,0), COALESCE(project_id,''),
-			COALESCE(allowed_tools,''), COALESCE(upstream_id,''), created_at
+			COALESCE(allowed_tools,''), COALESCE(upstream_id,''), COALESCE(tool_loading,''), created_at
 		 FROM mcp_servers WHERE id = ? AND user_id = ?`,
 		serverID, userID,
 	).Scan(&r.ID, &r.Name, &r.Command, &r.Args, &encryptedEnv, &r.Description, &r.Status, &r.ToolCount, &r.Pid,
 		&r.Source, &r.Transport, &r.URL, &r.ProviderID,
 		&r.ConnectionID, &r.ProjectID,
-		&allowedJSON, &r.UpstreamID, &createdAt)
+		&allowedJSON, &r.UpstreamID, &r.toolLoading, &createdAt)
 	if err != nil {
 		return nil, "", err
 	}
@@ -242,13 +258,13 @@ func (s *Store) GetMCPServerByIDUnscoped(serverID int64) (*MCPServerRecord, erro
 			COALESCE(description,''), COALESCE(status,'stopped'), COALESCE(tool_count,0), COALESCE(pid,0),
 			COALESCE(source,'custom'), COALESCE(transport,'stdio'), COALESCE(url,''), COALESCE(provider_id,0),
 			COALESCE(connection_id,0), COALESCE(project_id,''),
-			COALESCE(allowed_tools,''), COALESCE(upstream_id,''), COALESCE(created_at,CURRENT_TIMESTAMP)
+			COALESCE(allowed_tools,''), COALESCE(upstream_id,''), COALESCE(tool_loading,''), COALESCE(created_at,CURRENT_TIMESTAMP)
 		 FROM mcp_servers WHERE id = ?`,
 		serverID,
 	).Scan(&r.ID, &r.UserID, &r.Name, &r.Command, &r.Args, &encryptedEnv, &r.Description, &r.Status, &r.ToolCount, &r.Pid,
 		&r.Source, &r.Transport, &r.URL, &r.ProviderID,
 		&r.ConnectionID, &r.ProjectID,
-		&allowedJSON, &r.UpstreamID, &createdAt)
+		&allowedJSON, &r.UpstreamID, &r.toolLoading, &createdAt)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
@@ -320,13 +336,13 @@ func (s *Store) findMCPServerByConnection(connectionID int64, order string) (*MC
 			COALESCE(status,'stopped'), COALESCE(tool_count,0), COALESCE(pid,0),
 			COALESCE(source,'custom'), COALESCE(transport,'stdio'), COALESCE(url,''), COALESCE(provider_id,0),
 			COALESCE(connection_id,0), COALESCE(project_id,''),
-			COALESCE(allowed_tools,''), COALESCE(upstream_id,''), COALESCE(created_at,CURRENT_TIMESTAMP)
+			COALESCE(allowed_tools,''), COALESCE(upstream_id,''), COALESCE(tool_loading,''), COALESCE(created_at,CURRENT_TIMESTAMP)
 		 FROM mcp_servers WHERE connection_id = ? ORDER BY id `+order+` LIMIT 1`,
 		connectionID,
 	).Scan(&r.ID, &r.UserID, &r.Name, &r.Command, &r.Args, &r.Description, &r.Status, &r.ToolCount, &r.Pid,
 		&r.Source, &r.Transport, &r.URL, &r.ProviderID,
 		&r.ConnectionID, &r.ProjectID,
-		&allowedJSON, &r.UpstreamID, &createdAt)
+		&allowedJSON, &r.UpstreamID, &r.toolLoading, &createdAt)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, nil
@@ -349,14 +365,14 @@ func (s *Store) FindMCPServerByProviderProject(userID, providerID int64, project
 		`SELECT id, name, command, args, description, status, tool_count, pid,
 			COALESCE(source,'custom'), COALESCE(transport,'stdio'), COALESCE(url,''), COALESCE(provider_id,0),
 			COALESCE(connection_id,0), COALESCE(project_id,''),
-			COALESCE(allowed_tools,''), COALESCE(upstream_id,''), created_at
+			COALESCE(allowed_tools,''), COALESCE(upstream_id,''), COALESCE(tool_loading,''), created_at
 		 FROM mcp_servers WHERE user_id = ? AND provider_id = ? AND project_id = ? AND source = 'remote'
 		 LIMIT 1`,
 		userID, providerID, projectID,
 	).Scan(&r.ID, &r.Name, &r.Command, &r.Args, &r.Description, &r.Status, &r.ToolCount, &r.Pid,
 		&r.Source, &r.Transport, &r.URL, &r.ProviderID,
 		&r.ConnectionID, &r.ProjectID,
-		&allowedJSON, &r.UpstreamID, &createdAt)
+		&allowedJSON, &r.UpstreamID, &r.toolLoading, &createdAt)
 	if err != nil {
 		return nil, err
 	}
@@ -971,6 +987,9 @@ func (s *Server) handleListMCPServers(w http.ResponseWriter, r *http.Request) {
 				"name":      srv.Name,
 				"transport": "http",
 				"url":       mcpURL,
+			}
+			if loading := mcpToolLoadingConfig(srv); loading != nil {
+				cfg["tool_loading"] = loading
 			}
 			es.ProxyConfig = &cfg
 		} else if srv.Source == "local" && srv.ConnectionID > 0 {
