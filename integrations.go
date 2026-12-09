@@ -903,6 +903,18 @@ type AppCatalog struct {
 	// Rebuilt on every LoadFromDir/Register call. Empty when no app in
 	// the catalog declares `credential_group`.
 	groups map[string]*catalogGroup
+
+	// Set only by LoadFromFSOnDemand (the catalog built into the binary):
+	// entries in index are parsed from source when Get asks for them and
+	// kept in cache. apps then holds only the entries kept whole. A slug is
+	// in apps or in index, never both.
+	source fs.FS
+	index  map[string]*catalogIndexEntry
+	cache  *catalogDefinitionCache
+
+	// A deferred catalog loads on first use; see newDeferredCatalog.
+	deferred     func() *AppCatalog
+	deferredOnce sync.Once
 }
 
 type catalogGroup struct {
@@ -946,7 +958,7 @@ func loadCatalog(c *AppCatalog, dir string) (source string, err error) {
 			return dir, nil
 		}
 	}
-	if _, err := c.LoadFromFS(integrationsCatalogEmbeddedFS); err != nil {
+	if _, err := c.LoadFromFSOnDemand(integrationsCatalogEmbeddedFS); err != nil {
 		return "", err
 	}
 	return "embedded (binary)", nil
@@ -974,13 +986,41 @@ func loadCatalogForSubprocess() *AppCatalog {
 	return c
 }
 
+// loadCatalogEntryForSubprocess returns one definition for a helper process
+// that serves a single integration. When the catalog is the built-in copy and
+// the entry sits in the file named after its slug (true of every entry
+// today), only that file is read. Anything else falls back to the full
+// catalog lookup, so the answer is always the one Get would give.
+func loadCatalogEntryForSubprocess(slug string) *AppTemplate {
+	if strings.TrimSpace(os.Getenv("APPS_DIR")) == "" && slug != "" && !strings.ContainsAny(slug, `/\`) {
+		dataDir := os.Getenv("DATA_DIR")
+		if dataDir == "" {
+			dataDir = "data"
+		}
+		dev := filepath.Join(dataDir, "..", "..", "integrations", "src", "apps")
+		if info, err := os.Stat(dev); err != nil || !info.IsDir() {
+			if data, err := fs.ReadFile(integrationsCatalogEmbeddedFS, slug+".json"); err == nil {
+				var app AppTemplate
+				if json.Unmarshal(data, &app) == nil && app.Slug == slug {
+					return &app
+				}
+			}
+		}
+	}
+	return loadCatalogForSubprocess().Get(slug)
+}
+
 // replaceWith swaps in the entries of a catalog loaded elsewhere.
 func (c *AppCatalog) replaceWith(next *AppCatalog) {
+	// Entries, groups, index, source and cache move together: a definition
+	// cached from the old source must never answer for the new one.
 	next.mu.RLock()
 	apps, groups := next.apps, next.groups
+	source, index, cache := next.source, next.index, next.cache
 	next.mu.RUnlock()
 	c.mu.Lock()
 	c.apps, c.groups = apps, groups
+	c.source, c.index, c.cache = source, index, cache
 	c.mu.Unlock()
 }
 
@@ -997,6 +1037,7 @@ func (c *AppCatalog) LoadFromDir(dir string) error {
 	// previously-loaded dir don't survive a swap.
 	c.apps = make(map[string]*AppTemplate)
 	c.groups = make(map[string]*catalogGroup)
+	c.source, c.index, c.cache = nil, nil, nil
 
 	for _, f := range files {
 		// Skip index.ts etc
@@ -1060,6 +1101,7 @@ func (c *AppCatalog) LoadFromFS(fsys fs.FS) (int, error) {
 
 	c.apps = make(map[string]*AppTemplate)
 	c.groups = make(map[string]*catalogGroup)
+	c.source, c.index, c.cache = nil, nil, nil
 
 	count := 0
 	for _, e := range entries {
@@ -1100,8 +1142,14 @@ func (c *AppCatalog) LoadFromFS(fsys fs.FS) (int, error) {
 }
 
 func (c *AppCatalog) Register(app *AppTemplate) {
+	c.ensure()
 	c.mu.Lock()
 	c.apps[app.Slug] = app
+	// A registered entry replaces an indexed one of the same slug.
+	if _, indexed := c.index[app.Slug]; indexed {
+		delete(c.index, app.Slug)
+		c.cache.drop(app.Slug)
+	}
 	if app.CredentialGroup != nil && app.CredentialGroup.ID != "" {
 		gid := app.CredentialGroup.ID
 		g, ok := c.groups[gid]
@@ -1120,6 +1168,7 @@ func (c *AppCatalog) Register(app *AppTemplate) {
 // GetGroup returns the metadata + member list for a credential group,
 // or nil if no app in the catalog participates in it.
 func (c *AppCatalog) GetGroup(id string) *catalogGroup {
+	c.ensure()
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.groups[id]
@@ -1128,6 +1177,7 @@ func (c *AppCatalog) GetGroup(id string) *catalogGroup {
 // ListGroups returns a stable-sorted summary of every credential group
 // represented in the catalog.
 func (c *AppCatalog) ListGroups() []GroupSummary {
+	c.ensure()
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	out := make([]GroupSummary, 0, len(c.groups))
@@ -1141,6 +1191,17 @@ func (c *AppCatalog) ListGroups() []GroupSummary {
 		for _, slug := range g.Members {
 			app := c.apps[slug]
 			if app == nil {
+				// Not parsed: the index has what a member row needs.
+				if entry := c.index[slug]; entry != nil {
+					s.Members = append(s.Members, GroupMemberSummary{
+						Slug:      entry.Summary.Slug,
+						Name:      entry.Summary.Name,
+						ToolCount: entry.Summary.ToolCount,
+						Logo:      entry.Summary.Logo,
+					})
+					s.HasAccountScope = s.HasAccountScope || entry.HasAccountScope
+					s.HasProjectScope = s.HasProjectScope || entry.HasProjectScope
+				}
 				continue
 			}
 			s.Members = append(s.Members, GroupMemberSummary{
@@ -1179,39 +1240,34 @@ func (c *AppCatalog) appInGroup(slug string) bool {
 	return false
 }
 
+// Get returns the definition for slug, or nil. Treat the result as read-only:
+// the same pointer is shared by every caller.
 func (c *AppCatalog) Get(slug string) *AppTemplate {
+	c.ensure()
 	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return c.apps[slug]
+	app := c.apps[slug]
+	entry := c.index[slug]
+	source, cache := c.source, c.cache
+	c.mu.RUnlock()
+	if app != nil || entry == nil {
+		return app
+	}
+	return cache.load(source, slug, entry)
 }
 
 func (c *AppCatalog) List() []AppSummary {
+	c.ensure()
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
 	var summaries []AppSummary
 	for _, app := range c.apps {
-		s := AppSummary{
-			Slug:        app.Slug,
-			Name:        app.Name,
-			Description: app.Description,
-			Logo:        app.Logo,
-			Categories:  app.Categories,
-			AuthTypes:   app.Auth.Types,
-			ToolCount:   len(app.Tools),
-			Kind:        app.Kind,
-		}
-		// Webhook capability comes from the app's webhooks config
-		if app.Webhooks != nil && len(app.Webhooks.Events) > 0 {
-			s.HasWebhooks = true
-			s.WebhookEvents = app.Webhooks.Events
-		}
-		summaries = append(summaries, s)
+		summaries = append(summaries, summarizeApp(app))
 	}
-
-	sort.Slice(summaries, func(i, j int) bool {
-		return summaries[i].Name < summaries[j].Name
-	})
+	for _, entry := range c.index {
+		summaries = append(summaries, entry.Summary)
+	}
+	sortSummaries(summaries)
 	return summaries
 }
 
@@ -1269,9 +1325,10 @@ func (c *AppCatalog) Search(query string) []AppSummary {
 }
 
 func (c *AppCatalog) Count() int {
+	c.ensure()
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return len(c.apps)
+	return len(c.apps) + len(c.index)
 }
 
 // --- HTTP Handlers ---

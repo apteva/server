@@ -773,9 +773,8 @@ func (s *Server) runtimeCatalogForRole(role string) []RuntimeCatalogEntry {
 	}
 	role = strings.TrimSpace(strings.ToLower(role))
 	var out []RuntimeCatalogEntry
-	for _, summary := range s.catalog.List() {
-		app := s.catalog.Get(summary.Slug)
-		if app == nil || !runtimeSupported(app.Runtime) {
+	for _, app := range s.catalog.RuntimeApps() {
+		if !runtimeSupported(app.Runtime) {
 			continue
 		}
 		if role != "" && !strings.EqualFold(app.Runtime.Role, role) {

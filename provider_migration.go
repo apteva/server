@@ -48,11 +48,7 @@ func (s *Server) migrateProvidersToConnections() providerMigrationResult {
 	// Build providerKey -> catalog app once. Only entries declaring a
 	// runtime block can receive a provider's credentials.
 	appByProviderKey := map[string]*AppTemplate{}
-	for _, summary := range s.catalog.List() {
-		app := s.catalog.Get(summary.Slug)
-		if app == nil || app.Runtime == nil {
-			continue
-		}
+	for _, app := range s.catalog.RuntimeApps() {
 		appByProviderKey[app.Runtime.ProviderKey] = app
 	}
 	if len(appByProviderKey) == 0 {

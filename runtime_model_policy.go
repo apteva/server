@@ -215,9 +215,8 @@ func (s *Server) modelPolicyForProvider(providerKey string) *RuntimeModelPolicy 
 	if s.catalog == nil {
 		return nil
 	}
-	for _, summary := range s.catalog.List() {
-		app := s.catalog.Get(summary.Slug)
-		if app != nil && app.Runtime != nil && app.Runtime.ProviderKey == providerKey && app.Runtime.ModelPolicy != nil {
+	for _, app := range s.catalog.RuntimeApps() {
+		if app.Runtime.ProviderKey == providerKey && app.Runtime.ModelPolicy != nil {
 			return app.Runtime.ModelPolicy
 		}
 	}

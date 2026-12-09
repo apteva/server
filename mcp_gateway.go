@@ -41,8 +41,10 @@ func runMCPGateway(dbPath string, userID int64, secret []byte) error {
 	defer store.Close()
 	instanceSecret := loadOrMintInstanceSecret(store)
 
-	// Load app catalog
-	catalog := loadCatalogForSubprocess()
+	// The catalog loads on the first tool that reads it. tools/list and the
+	// agent, app and page tools never do, and this process serves one
+	// request.
+	catalog := newDeferredCatalog(loadCatalogForSubprocess)
 
 	// Project scoping — instance's project_id is passed via env
 	projectID := os.Getenv("PROJECT_ID")

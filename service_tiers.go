@@ -28,9 +28,8 @@ func (s *Server) serviceTiersForProvider(provider string) []string {
 	if s.catalog == nil {
 		return nil
 	}
-	for _, item := range s.catalog.List() {
-		app := s.catalog.Get(item.Slug)
-		if app != nil && app.Runtime != nil && app.Runtime.ProviderKey == provider {
+	for _, app := range s.catalog.RuntimeApps() {
+		if app.Runtime.ProviderKey == provider {
 			return app.Runtime.ServiceTiers
 		}
 	}
