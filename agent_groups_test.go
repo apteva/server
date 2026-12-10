@@ -655,3 +655,21 @@ func TestAppsSeeAgentLabelsOriginAndPause(t *testing.T) {
 		t.Fatalf("listed=%+v", listed)
 	}
 }
+
+// An app budgeting by tokens needs the cached share: tokens_in includes
+// context sent again, which is most of a long conversation.
+func TestTelemetryMetadataCarriesCachedTokens(t *testing.T) {
+	s := &Server{}
+	ev := TelemetryEvent{ID: "e1", AgentID: 7, Type: "llm.done", Data: json.RawMessage(`{"tokens_in":20000,"tokens_cached":19000,"tokens_out":150,"message":"secret text","model":"m"}`)}
+	out := s.projectTelemetryEvent(ev, telemetryAgent{}, "metadata")
+	var data map[string]any
+	if err := json.Unmarshal(out.Data, &data); err != nil {
+		t.Fatal(err)
+	}
+	if data["tokens_cached"] != float64(19000) || data["tokens_in"] != float64(20000) || data["tokens_out"] != float64(150) {
+		t.Fatalf("token fields = %v", data)
+	}
+	if _, leaked := data["message"]; leaked {
+		t.Fatalf("content leaked into metadata: %v", data)
+	}
+}
