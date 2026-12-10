@@ -102,6 +102,22 @@ func gatewayMonitorScope(store *Store, userID int64, args map[string]any, defaul
 		}
 		agents = match
 	}
+	if rawLabel, _ := args["label"].(string); strings.TrimSpace(rawLabel) != "" {
+		selector, err := parseAgentLabelSelector(rawLabel)
+		if err != nil {
+			return nil, err
+		}
+		if err := store.populateAgentMeta(agents); err != nil {
+			return nil, err
+		}
+		match := []Agent{}
+		for _, a := range agents {
+			if selector.matches(a.Labels) {
+				match = append(match, a)
+			}
+		}
+		agents = match
+	}
 	rng, err := gatewayMonitorRange(args, now, defaultPeriod)
 	if err != nil {
 		return nil, err

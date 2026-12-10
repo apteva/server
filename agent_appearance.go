@@ -99,7 +99,8 @@ func (s *Store) populateAgentAppearances(agents []Agent) error {
 		}
 		rows.Close()
 	}
-	return nil
+	// Every reader that shows appearance also shows origin and labels.
+	return s.populateAgentMeta(agents)
 }
 
 func (s *Store) populateAgentAppearance(agent *Agent) error {
@@ -108,5 +109,6 @@ func (s *Store) populateAgentAppearance(agent *Agent) error {
 		return err
 	}
 	agent.Icon, agent.IconColor = rows[0].Icon, rows[0].IconColor
+	agent.Origin, agent.Labels, agent.Paused = rows[0].Origin, rows[0].Labels, rows[0].Paused
 	return nil
 }

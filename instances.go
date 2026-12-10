@@ -1888,6 +1888,8 @@ func (s *Server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		TemplateID      string `json:"template_id,omitempty"`
 		TemplateVersion *int   `json:"template_version,omitempty"`
 		FollowTemplate  *bool  `json:"follow_template,omitempty"`
+		// Labels — free-form key/value tags the server gives no meaning.
+		Labels map[string]string `json:"labels,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, "invalid JSON", http.StatusBadRequest)
@@ -1897,6 +1899,7 @@ func (s *Server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "proactivity must be an integer from 0 to 100", http.StatusBadRequest)
 		return
 	}
+	modeGiven := body.Mode != ""
 	if body.Name == "" {
 		http.Error(w, "name required", http.StatusBadRequest)
 		return
@@ -2005,17 +2008,61 @@ func (s *Server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	labels, err := validAgentLabels(body.Labels)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	// The agent this request creates an agent for, when the server's own
+	// gateway process says so. It becomes the new agent's origin and is held
+	// to the limits on agents creating agents.
+	origin := AgentOrigin{Via: agentOriginUser}
+	var creator *Agent
+	if id := s.internalCallerAgent(r); id > 0 {
+		if creator, err = s.store.GetAgentByIDContext(r.Context(), id); err != nil {
+			http.Error(w, "creating agent not found", http.StatusForbidden)
+			return
+		}
+		origin = AgentOrigin{Via: agentOriginAgent, AgentID: creator.ID}
+		if creator.Kind == "platform_helper" {
+			origin.Via = agentOriginHelper
+		}
+		if err := s.agentSpawnCheck(creator); err != nil {
+			http.Error(w, err.Error(), http.StatusForbidden)
+			return
+		}
+		if err := s.agentGrantCheck(creator, nil, body.Mode); err != nil {
+			if modeGiven {
+				http.Error(w, err.Error(), http.StatusForbidden)
+				return
+			}
+			// No mode was asked for: the new agent takes its creator's
+			// instead of a default looser than the creator may give.
+			body.Mode = creator.Mode
+		}
+	}
+
 	// Omitted means "use the project's creation defaults". A present array,
 	// including [], is an exact operator selection and therefore an opt-out.
 	selectedAppInstallIDs := []int64{}
 	if body.BoundAppInstallIDs == nil {
-		var err error
-		selectedAppInstallIDs, err = s.defaultAppInstallIDsForProject(body.ProjectID)
+		defaults, err := s.defaultAppInstallIDsForProject(body.ProjectID)
 		if err != nil {
 			http.Error(w, "resolve default apps", http.StatusInternalServerError)
 			return
 		}
+		// Defaults are not a request: an agent that may only give what it
+		// has passes on the defaults it has and drops the rest.
+		for _, id := range defaults {
+			if s.agentGrantCheck(creator, []int64{id}, "") == nil {
+				selectedAppInstallIDs = append(selectedAppInstallIDs, id)
+			}
+		}
 	} else {
+		if err := s.agentGrantCheck(creator, *body.BoundAppInstallIDs, ""); err != nil {
+			http.Error(w, err.Error(), http.StatusForbidden)
+			return
+		}
 		selectedAppInstallIDs = append(selectedAppInstallIDs, (*body.BoundAppInstallIDs)...)
 	}
 	if err := s.validateAllowedAppInstalls(userID, selectedAppInstallIDs); err != nil {
@@ -2083,6 +2130,11 @@ func (s *Server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	inst.Icon, inst.IconColor = body.Icon, body.IconColor
+	if err := s.store.recordAgentOrigin(inst.ID, origin, labels); err != nil {
+		_ = s.store.DeleteAgent(userID, inst.ID)
+		http.Error(w, "failed to save agent origin", http.StatusInternalServerError)
+		return
+	}
 	// The link's base is what the template version sets, so instructions
 	// edited before creation already count as local changes.
 	if templateSelection != nil {
@@ -2424,14 +2476,27 @@ func (s *Server) handleInstance(w http.ResponseWriter, r *http.Request) {
 			Name      *string `json:"name"`
 			Icon      *string `json:"icon"`
 			IconColor *string `json:"icon_color"`
+			// Labels replaces the agent's labels; {} clears them.
+			Labels *map[string]string `json:"labels"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			http.Error(w, "invalid JSON", http.StatusBadRequest)
 			return
 		}
-		if body.Name == nil && body.Icon == nil && body.IconColor == nil {
+		if body.Name == nil && body.Icon == nil && body.IconColor == nil && body.Labels == nil {
 			http.Error(w, "no identity fields provided", http.StatusBadRequest)
 			return
+		}
+		if body.Labels != nil {
+			labels, err := validAgentLabels(*body.Labels)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if err := s.store.setAgentLabels(inst.ID, labels); err != nil {
+				http.Error(w, "failed to update labels", http.StatusInternalServerError)
+				return
+			}
 		}
 		if body.Name != nil {
 			name := strings.TrimSpace(*body.Name)
@@ -2955,6 +3020,19 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		if !ok || !validAgentMode(mode) {
 			http.Error(w, "mode must be autonomous, cautious, or learn", http.StatusBadRequest)
 			return
+		}
+		// An agent that was created by an agent cannot loosen any agent's
+		// mode past its own.
+		if id := s.internalCallerAgent(r); id > 0 {
+			caller, err := s.store.GetAgentByIDContext(r.Context(), id)
+			if err != nil {
+				http.Error(w, "calling agent not found", http.StatusForbidden)
+				return
+			}
+			if err := s.agentGrantCheck(caller, nil, mode); err != nil {
+				http.Error(w, err.Error(), http.StatusForbidden)
+				return
+			}
 		}
 	}
 	if value, exists := rawBody["directive"]; exists {

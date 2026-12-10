@@ -263,6 +263,7 @@ func compactGatewayAgent(value any, includeDirective bool, args map[string]any) 
 	for _, key := range []string{
 		"id", "name", "status", "project_id", "kind", "mode", "proactivity", "created_at",
 		"core_version", "target_core_version", "core_update_available", "created", "idempotent_replay", "warning",
+		"labels", "origin", "paused",
 	} {
 		if value, ok := row[key]; ok {
 			out[key] = value

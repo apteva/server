@@ -59,6 +59,21 @@ func (s *Server) handleAgentMCPServers(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "action must be add, remove, or set", http.StatusBadRequest)
 		return
 	}
+	// An agent that was created by an agent cannot attach apps it does not
+	// have itself, to any agent.
+	if body.Action != "remove" && len(body.AppInstallIDs) > 0 {
+		if id := s.internalCallerAgent(r); id > 0 {
+			caller, err := s.store.GetAgentByIDContext(r.Context(), id)
+			if err != nil {
+				http.Error(w, "calling agent not found", http.StatusForbidden)
+				return
+			}
+			if err := s.agentGrantCheck(caller, body.AppInstallIDs, ""); err != nil {
+				http.Error(w, err.Error(), http.StatusForbidden)
+				return
+			}
+		}
+	}
 	encoded, _ := json.Marshal(map[string]any{
 		"_mcp_action":      body.Action,
 		"_mcp_server_ids":  body.MCPServerIDs,
