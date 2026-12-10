@@ -12,9 +12,8 @@ func (s *Server) realtimeCatalogForProvider(providerKey string) *RuntimeRealtime
 	if s.catalog == nil {
 		return nil
 	}
-	for _, summary := range s.catalog.List() {
-		app := s.catalog.Get(summary.Slug)
-		if app != nil && app.Runtime != nil && app.Runtime.ProviderKey == providerKey && app.Runtime.Realtime != nil {
+	for _, app := range s.catalog.RuntimeApps() {
+		if app.Runtime.ProviderKey == providerKey && app.Runtime.Realtime != nil {
 			return app.Runtime.Realtime
 		}
 	}

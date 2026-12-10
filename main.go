@@ -560,7 +560,7 @@ func main() {
 		// Embedded snapshot — the canonical source for prod releases.
 		// LoadFromFS returns (count, error). Empty embed dir is fine
 		// (count=0 falls through), missing dir is an error we ignore.
-		if n, _ := catalog.LoadFromFS(integrationsCatalogEmbeddedFS); n > 0 {
+		if n, _ := catalog.LoadFromFSOnDemand(integrationsCatalogEmbeddedFS); n > 0 {
 			source = "embedded (binary)"
 		}
 	}

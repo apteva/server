@@ -34,10 +34,10 @@ func runMCPProxy(dbPath string, connectionID int64, secret []byte) error {
 	var credentials map[string]string
 	json.Unmarshal([]byte(plain), &credentials)
 
-	// Load app catalog
-	catalog := loadCatalogForSubprocess()
-
-	app := catalog.Get(appSlug)
+	// This process serves one integration: load that definition only.
+	app := loadCatalogEntryForSubprocess(appSlug)
+	// The full catalog is read only if a relayed call needs another entry.
+	catalog := newDeferredCatalog(loadCatalogForSubprocess)
 	if app == nil {
 		return fmt.Errorf("app %q not found in catalog", appSlug)
 	}
