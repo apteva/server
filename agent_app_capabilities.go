@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-const gatewayAppAttachmentGuidance = "Installing an app does not attach its tools to agents. Agents directly using its tools need that capability attached to themselves, including coordination and domain apps. Use agents_update with top-level bound_app_install_ids and mcp_action=add; verify capabilities in the receipt or agents_get. Some apps ensure attachments at dispatch. Helper's operator app_tool_search/app_tool_call broker requires no permanent attachment."
+const gatewayAppAttachmentGuidance = "Installing an app does not attach its tools to agents; attached_agents lists the agents that already have it. Agents directly using its tools need that capability attached to themselves, including coordination and domain apps. Use agents_update with top-level bound_app_install_ids and mcp_action=add; verify capabilities in the receipt or agents_get. Some apps ensure attachments at dispatch. Helper's operator app_tool_search/app_tool_call broker requires no permanent attachment."
 
 // Attachment selectors are API operations, not runtime settings. Reject them
 // rather than persisting a setting that cannot attach any tools.

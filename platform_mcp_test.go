@@ -128,10 +128,39 @@ func TestManagementGatewayConfigUsesSharedHTTPTransport(t *testing.T) {
 			t.Fatalf("Helper app tool %q is not kept loaded", name)
 		}
 	}
-	for _, other := range []*Agent{{ID: 2, UserID: 7, Kind: "user"}, nil} {
-		loading := managementGatewayConfig(other, "/server", "5280")["tool_loading"].(map[string]any)
-		if loading["default"] != "deferred" || loading["tools"] != nil {
-			t.Fatalf("non-Helper tool_loading=%#v", loading)
+	// With no agent (registry listings) nothing is kept loaded.
+	if loading := managementGatewayConfig(nil, "/server", "5280")["tool_loading"].(map[string]any); loading["default"] != "deferred" || loading["tools"] != nil {
+		t.Fatalf("agentless tool_loading=%#v", loading)
+	}
+}
+
+func TestManagementGatewayKeepsListToolsLoadedForAgents(t *testing.T) {
+	loaded := func(agent *Agent) map[string]any {
+		loading := managementGatewayConfig(agent, "/server", "5280")["tool_loading"].(map[string]any)
+		if loading["default"] != "deferred" {
+			t.Fatalf("default=%v, want deferred", loading["default"])
+		}
+		tools, _ := loading["tools"].(map[string]any)
+		return tools
+	}
+	// An ordinary agent keeps exactly the two read-only lists loaded.
+	all := loaded(&Agent{ID: 2, UserID: 7, Kind: "user", Config: `{"include_apteva_server":true}`})
+	if len(all) != 2 || all["apps_list"] != "always" || all["agents_list"] != "always" {
+		t.Fatalf("unrestricted agent tools=%#v", all)
+	}
+	// A limit is respected: only a tool the agent may call is loaded.
+	one := loaded(&Agent{ID: 3, UserID: 7, Kind: "user", Config: `{"include_apteva_server":true,"platform_mcp_tools":["agents_list","agents_get"]}`})
+	if len(one) != 1 || one["agents_list"] != "always" {
+		t.Fatalf("agent limited to agent tools: tools=%#v", one)
+	}
+	none := loaded(&Agent{ID: 4, UserID: 7, Kind: "user", Config: `{"include_apteva_server":true,"platform_mcp_tools":["pages_list"]}`})
+	if none != nil {
+		t.Fatalf("agent limited to other tools: tools=%#v", none)
+	}
+	// Both names are real tools an agent can be given.
+	for _, name := range managementGatewayLoadedTools {
+		if !projectConversationGatewayTools[name] {
+			t.Fatalf("%q is not an Apteva Server tool", name)
 		}
 	}
 }

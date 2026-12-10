@@ -319,6 +319,10 @@ func channelsMCPConfig(url string) map[string]any {
 	return entry
 }
 
+// managementGatewayLoadedTools are the Apteva Server tools an ordinary agent
+// keeps loaded instead of deferred. Keep this to the two read-only lists.
+var managementGatewayLoadedTools = []string{"apps_list", "agents_list"}
+
 func managementGatewayConfig(inst *Agent, serverBin, serverPort string) map[string]any {
 	loading := map[string]any{"default": "deferred"}
 	if inst != nil && inst.Kind == "platform_helper" {
@@ -326,6 +330,21 @@ func managementGatewayConfig(inst *Agent, serverBin, serverPort string) map[stri
 		// always follows a search. Deferred, each needed its own search_tools
 		// round before the first app call; kept loaded, none is needed.
 		loading["tools"] = map[string]any{"app_tool_search": "always", "app_tool_call": "always"}
+	} else if inst != nil {
+		// "Is app X installed" and "which agent does Y" are the questions an
+		// agent with these tools is asked first. Deferred, the agent must
+		// already know to search for a list tool, and a search for the app's
+		// own subject finds nothing. An agent limited to other tools keeps
+		// its limit: nothing it may not call is loaded.
+		pinned := map[string]any{}
+		for _, name := range managementGatewayLoadedTools {
+			if platformToolAllowed(inst, name) {
+				pinned[name] = "always"
+			}
+		}
+		if len(pinned) > 0 {
+			loading["tools"] = pinned
+		}
 	}
 	return map[string]any{
 		"name":         platformMCPName,

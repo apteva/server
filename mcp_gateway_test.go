@@ -59,6 +59,9 @@ func newGatewayAgentAPITestServer(s *Server) *httptest.Server {
 			s.handleInstance(w, r)
 		}
 	}))
+	// apps_list and apps_get name the agents each app is attached to, so they
+	// read the app list and the agent list from one API.
+	apiMux.HandleFunc("/apps", s.authMiddleware(s.handleListApps))
 	// The provider and model routes agents_models reads, as main.go routes them.
 	apiMux.HandleFunc("/settings/new-agent-provider", s.authMiddleware(s.handleNewAgentProviderSettings))
 	apiMux.HandleFunc("/connections/runtime", s.authMiddleware(s.handleListRuntimeConnections))
@@ -89,6 +92,8 @@ func newGatewayAppAPITestServer(s *Server) *httptest.Server {
 		}
 		http.Error(w, "GET only", http.StatusMethodNotAllowed)
 	}))
+	// apps_list and apps_get also read the agents each app is attached to.
+	apiMux.HandleFunc("/agents", s.authMiddleware(s.handleListInstances))
 	apiMux.HandleFunc("/apps/marketplace", s.authMiddleware(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			s.handleMarketplace(w, r)
@@ -272,14 +277,14 @@ provides:
 
 	if _, err := handleGatewayAppTool("apps_install", map[string]any{
 		"manifest_yaml": manifest,
-	}, "", client); err == nil {
+	}, "", client, s.store); err == nil {
 		t.Fatalf("expected apps_install without project/global to fail")
 	}
 
 	installed, err := handleGatewayAppTool("apps_install", map[string]any{
 		"manifest_yaml": manifest,
 		"project_id":    "proj-a",
-	}, "", client)
+	}, "", client, s.store)
 	if err != nil {
 		t.Fatalf("apps_install returned error: %v", err)
 	}
@@ -292,7 +297,7 @@ provides:
 		t.Fatalf("expected install_id, got %#v", installObj["install_id"])
 	}
 
-	listed, err := handleGatewayAppTool("apps_list", map[string]any{}, "proj-a", client)
+	listed, err := handleGatewayAppTool("apps_list", map[string]any{}, "proj-a", client, s.store)
 	if err != nil {
 		t.Fatalf("apps_list returned error: %v", err)
 	}
@@ -321,7 +326,7 @@ provides:
 	if !found {
 		t.Fatalf("apps_list did not include project install: %#v", listed)
 	}
-	detail, err := handleGatewayAppTool("apps_get", map[string]any{"install_id": installID}, "proj-a", client)
+	detail, err := handleGatewayAppTool("apps_get", map[string]any{"install_id": installID}, "proj-a", client, s.store)
 	if err != nil {
 		t.Fatalf("apps_get returned error: %v", err)
 	}
@@ -338,7 +343,7 @@ provides:
 	if _, err := handleGatewayAppTool("apps_uninstall", map[string]any{
 		"install_id": strconv.FormatInt(installID, 10),
 		"project_id": "proj-b",
-	}, "", client); err == nil {
+	}, "", client, s.store); err == nil {
 		t.Fatal("expected cross-project apps_uninstall to fail")
 	}
 	var stillInstalled int
@@ -352,7 +357,7 @@ provides:
 	uninstalled, err := handleGatewayAppTool("apps_uninstall", map[string]any{
 		"install_id": strconv.FormatInt(installID, 10),
 		"project_id": "proj-a",
-	}, "", client)
+	}, "", client, s.store)
 	if err != nil {
 		t.Fatalf("apps_uninstall returned error: %v", err)
 	}
@@ -411,7 +416,7 @@ func TestGatewayAppsMarketplaceAndUpgrade(t *testing.T) {
 	marketplace, err := handleGatewayAppTool("apps_marketplace", map[string]any{
 		"project_id":   "proj-a",
 		"registry_url": registry.URL,
-	}, "", client)
+	}, "", client, s.store)
 	if err != nil {
 		t.Fatalf("apps_marketplace returned error: %v", err)
 	}
@@ -433,7 +438,7 @@ func TestGatewayAppsMarketplaceAndUpgrade(t *testing.T) {
 
 	upgraded, err := handleGatewayAppTool("apps_upgrade", map[string]any{
 		"install_id": strconv.FormatInt(installID, 10),
-	}, "", client)
+	}, "", client, s.store)
 	if err != nil {
 		t.Fatalf("apps_upgrade returned error: %v", err)
 	}
@@ -919,7 +924,7 @@ func TestGatewayAppDiscoveryExplainsAttachmentAndPreservesDescription(t *testing
 	ts := newGatewayAppAPITestServer(s)
 	defer ts.Close()
 	client := gatewayAPIClient{baseURL: ts.URL + "/api", userID: 1, instanceSecret: s.instanceSecret}
-	list, err := handleGatewayAppTool("apps_list", map[string]any{}, "", client)
+	list, err := handleGatewayAppTool("apps_list", map[string]any{}, "", client, s.store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -927,7 +932,7 @@ func TestGatewayAppDiscoveryExplainsAttachmentAndPreservesDescription(t *testing
 	if !strings.Contains(page["agent_usage"].(string), "bound_app_install_ids") {
 		t.Fatalf("list missing attachment guidance: %#v", list)
 	}
-	detail, err := handleGatewayAppTool("apps_get", map[string]any{"install_id": install}, "", client)
+	detail, err := handleGatewayAppTool("apps_get", map[string]any{"install_id": install}, "", client, s.store)
 	if err != nil {
 		t.Fatal(err)
 	}
