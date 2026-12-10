@@ -26,7 +26,7 @@ var projectConversationGatewayTools = map[string]bool{
 	"pages_list": true, "page_get": true, "widgets_list": true, "widget_add": true, "widget_configure": true, "widget_move": true, "widget_remove": true, "page_create": true, "page_update": true,
 	"setup_presets_list": true, "setup_preview": true, "setup_apply": true,
 	"agents_list": true, "agents_get": true, "agents_create": true, "agents_models": true,
-	"agents_update": true, "agents_start": true, "agents_stop": true,
+	"agents_update": true, "agents_start": true, "agents_stop": true, "agents_pause": true, "agents_resume": true,
 	"agents_send_event": true, "agents_delete": true, "agent_list_activity": true,
 	"agents_health": true, "agents_threads": true, "agents_usage": true, "agents_tool_usage": true, "agents_errors": true,
 	"apps_list": true, "apps_get": true, "apps_marketplace": true, "apps_install": true,
@@ -171,7 +171,7 @@ func (s *Server) handlePlatformMCP(w http.ResponseWriter, r *http.Request) {
 		// Applying a preset may install several source-built dependencies.
 		timeout = 10 * time.Minute
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	ctx, cancel := context.WithTimeout(withGatewayCallerAgent(r.Context(), agent.ID), timeout)
 	defer cancel()
 	installWait := s.inspectPlatformInstallWait(agent, threadID, projectID, body)
 	response, err := execute(ctx, agent.UserID, projectID, body)
@@ -258,7 +258,21 @@ func (s *Server) scopeProjectGatewayRequest(body []byte, projectID string) ([]by
 	}
 
 	switch name {
-	case "agents_get", "agents_update", "agents_start", "agents_stop", "agents_send_event", "agents_delete":
+	case "agents_start", "agents_stop", "agents_pause", "agents_resume":
+		// A label selector reads agents from project_id, which is the
+		// trusted project set above; only an id needs its own check.
+		if label, _ := args["label"].(string); strings.TrimSpace(label) != "" && args["id"] == nil {
+			break
+		}
+		id, parseErr := parseIntArg(args["id"])
+		if parseErr != nil || id <= 0 {
+			return body, fmt.Errorf("id must be a positive integer")
+		}
+		target, getErr := s.store.GetAgentByID(id)
+		if getErr != nil || target == nil || target.ProjectID != projectID {
+			return body, fmt.Errorf("target agent is not in the trusted project")
+		}
+	case "agents_get", "agents_update", "agents_send_event", "agents_delete":
 		id, parseErr := parseIntArg(args["id"])
 		if parseErr != nil || id <= 0 {
 			return body, fmt.Errorf("id must be a positive integer")
@@ -333,6 +347,9 @@ func (s *Server) executePlatformGatewaySubprocess(ctx context.Context, userID in
 		"APPS_DIR="+s.appsDir,
 		"PORT="+s.port,
 		"PROJECT_ID="+projectID,
+		// The agent this request acts for. The gateway passes it back on its
+		// own API calls so a created agent records who created it.
+		"APTEVA_CALLER_AGENT_ID="+strconv.FormatInt(gatewayCallerAgent(ctx), 10),
 		"INSTANCE_SECRET="+s.instanceSecret,
 		"AGENT_SECRET="+s.instanceSecret,
 		"APTEVA_INTERNAL_SERVER_URL=http://127.0.0.1:"+s.port,

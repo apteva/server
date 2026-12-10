@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -133,7 +134,7 @@ func TestCallbackAgentForInstallEnforcesOwnerAndProject(t *testing.T) {
 	if err := json.Unmarshal(listRec.Body.Bytes(), &listed); err != nil {
 		t.Fatal(err)
 	}
-	if len(listed) != 1 || listed[0] != metadata {
+	if len(listed) != 1 || !reflect.DeepEqual(listed[0], metadata) {
 		t.Fatalf("runtime list=%+v metadata=%+v", listed, metadata)
 	}
 	if _, err := s.callbackAgentForInstall(req, installID, inProject.ID); err == nil {

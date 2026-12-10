@@ -337,7 +337,9 @@ func (s *Server) projectTelemetryEvent(ev TelemetryEvent, a telemetryAgent, proj
 	decoder := json.NewDecoder(bytes.NewReader(ev.Data))
 	decoder.UseNumber()
 	_ = decoder.Decode(&raw)
-	for _, key := range []string{"duration_ms", "tokens_in", "tokens_out", "cost_usd"} {
+	// tokens_cached lets an app tell new work from context sent again:
+	// tokens_in includes it, and on long conversations it is most of it.
+	for _, key := range []string{"duration_ms", "tokens_in", "tokens_out", "tokens_cached", "cost_usd"} {
 		if n, ok := raw[key].(json.Number); ok {
 			if _, err := n.Float64(); err == nil {
 				safe[key] = n

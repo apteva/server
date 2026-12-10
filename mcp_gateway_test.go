@@ -49,6 +49,8 @@ func newGatewayAgentAPITestServer(s *Server) *httptest.Server {
 			s.handleAgentMCPServers(w, r)
 		case strings.HasSuffix(path, "/server-tools"):
 			s.handleAgentServerTools(w, r, agentID)
+		case strings.HasSuffix(path, "/pause"), strings.HasSuffix(path, "/resume"):
+			s.handleAgentPause(w, r, agentID, strings.HasSuffix(path, "/resume"))
 		case strings.HasSuffix(path, "/start"):
 			s.handleStartInstance(w, r)
 		case strings.HasSuffix(path, "/stop"):

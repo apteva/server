@@ -712,6 +712,7 @@ func main() {
 	if !quarantined {
 		go s.platformStatus.Run()
 		go s.startTelemetryRetention()
+		go s.startAgentPauseKeeper()
 		go s.startDelegatedAPIKeyRetention()
 		go s.startWorkspaceLifecycle()
 	}
@@ -1524,6 +1525,13 @@ func main() {
 		// /instances/:id/memory-settings — the agent's memory level.
 		if strings.HasSuffix(path, "/memory-settings") {
 			s.handleAgentMemorySettings(w, r)
+			return
+		}
+
+		// /instances/:id/pause and /resume — a lasting state the server
+		// stores and keeps applied; see agent_pause.go.
+		if path == agentIDPart+"/pause" || path == agentIDPart+"/resume" {
+			s.handleAgentPause(w, r, agentID, path == agentIDPart+"/resume")
 			return
 		}
 
