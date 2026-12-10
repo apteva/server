@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	sdk "github.com/apteva/app-sdk"
 )
 
 type agentGroupFixture struct {
@@ -582,5 +584,74 @@ func TestPlatformToolPolicyTreatsPauseToolsAsTheirOwnGrant(t *testing.T) {
 	}
 	if !projectConversationGatewayTools["agents_pause"] || !projectConversationGatewayTools["agents_resume"] {
 		t.Fatal("pause tools are missing from the project tool set")
+	}
+}
+
+func TestAppsSeeAgentLabelsOriginAndPause(t *testing.T) {
+	s := newTestServer(t)
+	ensureTestAdmin(t, s)
+	lead, err := s.store.CreateAgent(1, "Lead", "d", "autonomous", "{}", "proj-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := s.store.CreateAgent(1, "Worker", "d", "autonomous", "{}", "proj-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.recordAgentOrigin(worker.ID, AgentOrigin{Via: agentOriginAgent, AgentID: lead.ID}, map[string]string{"mission": "12"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.setAgentPaused(worker.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	manifest := sdk.Manifest{Schema: sdk.SchemaCurrent, Name: "groups-test"}
+	manifest.Requires.Permissions = []sdk.Permission{sdk.PermInstancesRead}
+	installID := seedInstallWithBindings(t, s, "groups-test", manifest, nil)
+	type record struct {
+		ID     int64             `json:"id"`
+		Name   string            `json:"name"`
+		Labels map[string]string `json:"labels"`
+		Origin *AgentOrigin      `json:"origin"`
+		Paused bool              `json:"paused"`
+	}
+	get := func(path string, out any) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("X-Apteva-App-Install-ID", itoa(installID))
+		req.Header.Set("X-User-ID", "1")
+		rec := httptest.NewRecorder()
+		s.handleAppCallback(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body.String())
+		}
+		if strings.Count(rec.Body.String(), `"labels"`) > 1 && out != nil {
+			if _, single := out.(*record); single {
+				t.Fatalf("%s: labels encoded twice: %s", path, rec.Body.String())
+			}
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var listed []record
+	get("/apps/callback/agents?project_id=proj-1", &listed)
+	var one record
+	get("/apps/callback/agents/"+itoa(worker.ID), &one)
+	found := false
+	for _, row := range append(listed, one) {
+		switch row.ID {
+		case worker.ID:
+			found = true
+			if row.Name != "Worker" || row.Labels["mission"] != "12" || row.Origin == nil || row.Origin.AgentID != lead.ID || !row.Paused {
+				t.Fatalf("worker record: %+v origin=%+v", row, row.Origin)
+			}
+		case lead.ID:
+			if len(row.Labels) != 0 || row.Origin != nil || row.Paused {
+				t.Fatalf("lead record carries another agent's facts: %+v", row)
+			}
+		}
+	}
+	if !found || len(listed) != 2 {
+		t.Fatalf("listed=%+v", listed)
 	}
 }

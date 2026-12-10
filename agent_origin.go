@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	sdk "github.com/apteva/app-sdk"
 )
 
 // Origin and labels are generic facts about an agent that any app managing
@@ -337,4 +339,20 @@ func withGatewayCallerAgent(ctx context.Context, agentID int64) context.Context 
 func gatewayCallerAgent(ctx context.Context) int64 {
 	id, _ := ctx.Value(gatewayCallerAgentKey{}).(int64)
 	return id
+}
+
+// callbackAgent is the agent record apps receive: the SDK's record plus the
+// agent's labels, origin and pause. The outer fields win over same-named ones
+// in an SDK that already carries them.
+type callbackAgent struct {
+	sdk.PlatformInstance
+	Labels map[string]string `json:"labels,omitempty"`
+	Origin *AgentOrigin      `json:"origin,omitempty"`
+	Paused bool              `json:"paused,omitempty"`
+}
+
+// callbackAgentRecord expects agent to have been through
+// populateAgentAppearance, which also fills labels, origin and pause.
+func callbackAgentRecord(agent *Agent, base sdk.PlatformInstance) callbackAgent {
+	return callbackAgent{PlatformInstance: base, Labels: agent.Labels, Origin: agent.Origin, Paused: agent.Paused}
 }

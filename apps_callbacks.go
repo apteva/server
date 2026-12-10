@@ -717,12 +717,12 @@ func (s *Server) handleCallbackInstances(w http.ResponseWriter, r *http.Request,
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		writeJSON(w, sdk.PlatformInstance{
+		writeJSON(w, callbackAgentRecord(agent, sdk.PlatformInstance{
 			ID: agent.ID, Name: agent.Name, Status: agent.Status,
 			Icon: agent.Icon, IconColor: agent.IconColor,
 			Mode: agent.Mode, ProjectID: agent.ProjectID, DefaultThreadID: "main",
 			AttachedToCaller: s.runtimeContainsInstallAndAgent(installID, agent.ID),
-		})
+		}))
 		return
 	}
 	if len(parts) == 2 && parts[1] == "event" && r.Method == http.MethodPost {
@@ -2294,14 +2294,15 @@ func (s *Server) handleCallbackAgentList(w http.ResponseWriter, r *http.Request)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	out := make([]sdk.PlatformInstance, 0, len(agents))
-	for _, agent := range agents {
-		out = append(out, sdk.PlatformInstance{
+	out := make([]callbackAgent, 0, len(agents))
+	for i := range agents {
+		agent := &agents[i]
+		out = append(out, callbackAgentRecord(agent, sdk.PlatformInstance{
 			ID: agent.ID, Name: agent.Name, Status: agent.Status,
 			Icon: agent.Icon, IconColor: agent.IconColor,
 			Mode: agent.Mode, ProjectID: agent.ProjectID, DefaultThreadID: "main",
 			AttachedToCaller: bound[agent.ID],
-		})
+		}))
 	}
 	writeJSON(w, out)
 }
