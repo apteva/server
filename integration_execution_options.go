@@ -31,20 +31,33 @@ func integrationExecutionInput(input map[string]any, tool *AppToolDef, fallback 
 		return input, timeout, false, nil
 	}
 	options, ok := raw.(map[string]any)
-	if !ok || len(options) != 1 {
-		return nil, 0, false, fmt.Errorf("_apteva must contain only timeout_ms")
+	if !ok || len(options) == 0 {
+		return nil, 0, false, fmt.Errorf("_apteva must contain timeout_ms or private_usage")
 	}
-	millis, ok := integrationTimeoutNumber(options["timeout_ms"])
-	if !ok || millis <= 0 || millis > int64(maximum/time.Millisecond) {
-		return nil, 0, false, fmt.Errorf("_apteva.timeout_ms must be an integer between 1 and %d", maximum/time.Millisecond)
+	for key, value := range options {
+		switch key {
+		case "private_usage":
+			if _, ok := value.(bool); !ok {
+				return nil, 0, false, fmt.Errorf("_apteva.private_usage must be a boolean")
+			}
+		case "timeout_ms":
+			millis, ok := integrationTimeoutNumber(value)
+			if !ok || millis <= 0 || millis > int64(maximum/time.Millisecond) {
+				return nil, 0, false, fmt.Errorf("_apteva.timeout_ms must be an integer between 1 and %d", maximum/time.Millisecond)
+			}
+			timeout = time.Duration(millis) * time.Millisecond
+		default:
+			return nil, 0, false, fmt.Errorf("_apteva supports only timeout_ms and private_usage")
+		}
 	}
+	_, overridden := options["timeout_ms"]
 	clean := make(map[string]any, len(input)-1)
 	for key, value := range input {
 		if key != "_apteva" {
 			clean[key] = value
 		}
 	}
-	return clean, time.Duration(millis) * time.Millisecond, true, nil
+	return clean, timeout, overridden, nil
 }
 
 func integrationTimeoutNumber(value any) (int64, bool) {
@@ -92,11 +105,17 @@ func integrationMCPInputSchema(tool *AppToolDef) map[string]any {
 	properties["_apteva"] = map[string]any{
 		"type":        "object",
 		"description": "Optional Apteva execution settings; never sent to the provider.",
-		"properties": map[string]any{"timeout_ms": map[string]any{
-			"type": "integer", "minimum": 1, "maximum": maximum,
-			"description": "Maximum time for this connector call in milliseconds.",
-		}},
-		"required":             []string{"timeout_ms"},
+		"properties": map[string]any{
+			"timeout_ms": map[string]any{
+				"type": "integer", "minimum": 1, "maximum": maximum,
+				"description": "Maximum time for this connector call in milliseconds.",
+			},
+			"private_usage": map[string]any{
+				"type":        "boolean",
+				"description": "Record an error code instead of provider error text in Server usage and logs for this call. The caller still receives the full response.",
+			},
+		},
+		"minProperties":        1,
 		"additionalProperties": false,
 	}
 	schema["properties"] = properties

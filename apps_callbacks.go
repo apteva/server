@@ -945,6 +945,7 @@ func (s *Server) handleCallbackIntegrations(w http.ResponseWriter, r *http.Reque
 	}
 	delegatedProject, executionInput := sanitizeIntegrationCallbackInput(body.Input)
 
+	usageCtx := integrationUsageContext(r.Context(), executionInput)
 	// 2. Permission check.
 	if !installHasPermission(s, installID, sdk.PermConnectionsExecute) {
 		log.Printf("[INTEGRATIONS-EXEC] DENY install=%d conn=%d reason=missing-permission", installID, connID)
@@ -1069,10 +1070,10 @@ func (s *Server) handleCallbackIntegrations(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		finishActivity := s.integrationActivity(r, conn, installID, tool.Name, "")
-		result, err := s.executeDelegatedProviderToolContext(r.Context(), installID, connID, conn, grant, tool.Name, executionInput)
+		result, err := s.executeDelegatedProviderToolContext(usageCtx, installID, connID, conn, grant, tool.Name, executionInput)
 		finishActivity(err == nil && (result == nil || result.Success))
 		if err != nil {
-			log.Printf("[INTEGRATIONS-EXEC] ERROR install=%d conn=%d slug=%s tool=%s error=%s", installID, connID, conn.AppSlug, tool.Name, truncate(err.Error(), 500))
+			log.Printf("[INTEGRATIONS-EXEC] ERROR install=%d conn=%d slug=%s tool=%s error=%s", installID, connID, conn.AppSlug, tool.Name, truncate(integrationLogError(usageCtx, err).Error(), 500))
 			writeJSON(w, map[string]any{"success": false, "data": err.Error()})
 			return
 		}
@@ -1090,8 +1091,8 @@ func (s *Server) handleCallbackIntegrations(w http.ResponseWriter, r *http.Reque
 			writeAdmissionError(w, err)
 			return
 		}
-		log.Printf("[INTEGRATIONS-EXEC] ERROR install=%d conn=%d slug=%s tool=%s error=%s", installID, connID, conn.AppSlug, tool.Name, truncate(err.Error(), 500))
-		s.recordIntegrationUsage(integrationUsageFromResult(conn, installID, s.callerAppName(installID), tool.Name, executionInput, nil, err))
+		log.Printf("[INTEGRATIONS-EXEC] ERROR install=%d conn=%d slug=%s tool=%s error=%s", installID, connID, conn.AppSlug, tool.Name, truncate(integrationLogError(usageCtx, err).Error(), 500))
+		s.recordIntegrationUsage(integrationUsageFromResult(usageCtx, conn, installID, s.callerAppName(installID), tool.Name, executionInput, nil, err))
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -1118,35 +1119,26 @@ func (s *Server) handleCallbackIntegrations(w http.ResponseWriter, r *http.Reque
 	var result *ExecuteResult
 	if err == nil {
 		finishActivity := s.integrationActivity(r, conn, installID, tool.Name, environmentID)
-		result, err = s.executeConnectionToolWithRefreshContext(r.Context(), persistTargetID, ctx.App, tool, ctx.Credentials, ctx.Input, environmentID)
+		result, err = s.executeConnectionToolWithRefreshContext(usageCtx, persistTargetID, ctx.App, tool, ctx.Credentials, ctx.Input, environmentID)
 		finishActivity(err == nil && result != nil && result.Success)
 	}
 	if err == nil && result != nil && result.Success && fileCallerContext.agentID != 0 {
 		result.Data, err = s.storeToolBlobValue(r.Context(), result.Data, fileCallerContext)
 	}
-	if err != nil {
-		if isAdmissionFailure(err) {
-			writeAdmissionError(w, err)
-			return
-		}
-		log.Printf("[INTEGRATIONS-EXEC] ERROR install=%d conn=%d slug=%s tool=%s error=%s", installID, connID, conn.AppSlug, tool.Name, truncate(err.Error(), 500))
-		if ev, ok := delegatedUsageFromHeaders(r, connID, conn, tool.Name, executionInput, "error", err.Error()); ok {
-			s.recordDelegatedProviderUsage(ev)
-		} else {
-			s.recordIntegrationUsage(integrationUsageFromResult(conn, installID, s.callerAppName(installID), tool.Name, executionInput, nil, err))
-		}
-		writeJSON(w, map[string]any{"success": false, "data": err.Error()})
+	if err != nil && isAdmissionFailure(err) {
+		writeAdmissionError(w, err)
 		return
 	}
-	if ev, ok := delegatedUsageFromHeaders(r, connID, conn, tool.Name, executionInput, "success", ""); ok {
-		ev.Quantity, ev.Unit, _ = integrationUsageMetric(conn, tool.Name, executionInput, result)
-		if result != nil && (!result.Success || result.Status >= 400) {
-			ev.Status = "error"
-			ev.Error = truncate(fmt.Sprintf("%v", result.Data), 500)
-		}
+	usage := integrationUsageFromResult(usageCtx, conn, installID, s.callerAppName(installID), tool.Name, executionInput, result, err)
+	if ev, ok := delegatedUsageFromHeaders(r, usage); ok {
 		s.recordDelegatedProviderUsage(ev)
 	} else {
-		s.recordIntegrationUsage(integrationUsageFromResult(conn, installID, s.callerAppName(installID), tool.Name, executionInput, result, nil))
+		s.recordIntegrationUsage(usage)
+	}
+	if err != nil {
+		log.Printf("[INTEGRATIONS-EXEC] ERROR install=%d conn=%d slug=%s tool=%s error=%s", installID, connID, conn.AppSlug, tool.Name, truncate(usage.Error, 500))
+		writeJSON(w, map[string]any{"success": false, "data": err.Error()})
+		return
 	}
 	// Match handleExecuteTool's response shape. The SDK caller can
 	// json.Unmarshal the data field into whatever type they expect.

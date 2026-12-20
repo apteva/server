@@ -91,6 +91,7 @@ func (s *Server) handleCallbackPublicIntegration(w http.ResponseWriter, r *http.
 		body.Input = map[string]any{}
 	}
 	_, input := sanitizeIntegrationCallbackInput(body.Input)
+	usageCtx := integrationUsageContext(r.Context(), input)
 	if containsFileReference(input) {
 		writeFileProblem(w, fileProblem(400, "unsupported_file_argument", "public integration calls do not take file arguments"))
 		return
@@ -109,13 +110,13 @@ func (s *Server) handleCallbackPublicIntegration(w http.ResponseWriter, r *http.
 	credentials := map[string]string{}
 	if environmentID == "" {
 		if err := s.prepareIntegrationExternalFetch(app, tool, credentials, input); err != nil {
-			s.recordIntegrationUsage(integrationUsageFromResult(conn, installID, callerApp, tool.Name, input, nil, err))
+			s.recordIntegrationUsage(integrationUsageFromResult(usageCtx, conn, installID, callerApp, tool.Name, input, nil, err))
 			writeJSON(w, map[string]any{"success": false, "data": err.Error()})
 			return
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+	ctx, cancel := context.WithTimeout(usageCtx, 10*time.Minute)
 	defer cancel()
 	permit, err := s.automaticRuntime().get().Acquire(ctx, admission.Request{Key: "integration:public:" + app.Slug, Operation: tool.Name, Caller: "integration"})
 	if err != nil {
@@ -126,13 +127,13 @@ func (s *Server) handleCallbackPublicIntegration(w http.ResponseWriter, r *http.
 	result, err := executeIntegrationToolWithRefreshContext(ctx, app, tool, credentials, input, environmentID, nil)
 	permit.Finish(admission.Result{Duration: time.Since(started), Failed: err != nil || result == nil || !result.Success,
 		Canceled: ctx.Err() != nil, Overloaded: result != nil && (result.Status == 429 || result.Status == 503)})
-	s.recordIntegrationUsage(integrationUsageFromResult(conn, installID, callerApp, tool.Name, input, result, err))
+	s.recordIntegrationUsage(integrationUsageFromResult(usageCtx, conn, installID, callerApp, tool.Name, input, result, err))
 	if err != nil {
 		if isAdmissionFailure(err) {
 			writeAdmissionError(w, err)
 			return
 		}
-		log.Printf("[INTEGRATIONS-PUBLIC] ERROR install=%d slug=%s tool=%s error=%s", installID, slug, tool.Name, truncate(err.Error(), 500))
+		log.Printf("[INTEGRATIONS-PUBLIC] ERROR install=%d slug=%s tool=%s error=%s", installID, slug, tool.Name, truncate(integrationLogError(usageCtx, err).Error(), 500))
 		writeJSON(w, map[string]any{"success": false, "data": err.Error()})
 		return
 	}

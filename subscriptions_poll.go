@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -203,36 +204,25 @@ func (d *PollingSubscriptionDispatcher) run(sub *Subscription) error {
 		return d.recordFailure(sub, now, fmt.Errorf("decode credentials: %w", err), interval)
 	}
 	input := cloneAnyMap(cfg.Input)
+	usageCtx := integrationUsageContext(context.Background(), input)
 	ctx, err := d.server.resolveConnectionContext(sub.UserID, app, credentials, input)
 	if err != nil {
-		d.server.recordIntegrationUsage(integrationUsageFromResult(conn, 0, "subscription-poller", tool.Name, input, nil, err))
-		return d.recordFailure(sub, now, fmt.Errorf("resolve connection: %w", err), interval)
+		d.server.recordIntegrationUsage(integrationUsageFromResult(usageCtx, conn, 0, "subscription-poller", tool.Name, input, nil, err))
+		return d.recordFailure(sub, now, fmt.Errorf("resolve connection: %w", integrationLogError(usageCtx, err)), interval)
 	}
 	persistTargetID := conn.ID
 	if ctx.MasterConnID != 0 {
 		persistTargetID = ctx.MasterConnID
 	}
-	persist := func(updated map[string]string) error {
-		blob, err := json.Marshal(updated)
-		if err != nil {
-			return err
-		}
-		enc, err := Encrypt(d.server.secret, string(blob))
-		if err != nil {
-			return err
-		}
-		return d.server.store.UpdateConnectionCredentials(persistTargetID, enc)
-	}
 	err = d.server.prepareIntegrationExternalFetch(ctx.App, tool, ctx.Credentials, ctx.Input)
 	var result *ExecuteResult
 	if err == nil {
-		result, err = d.server.executeConnectionToolWithRefresh(persistTargetID, ctx.App, tool, ctx.Credentials, ctx.Input, "", persist)
+		result, err = d.server.executeConnectionToolWithRefreshContext(usageCtx, persistTargetID, ctx.App, tool, ctx.Credentials, ctx.Input, "")
 	}
+	d.server.recordIntegrationUsage(integrationUsageFromResult(usageCtx, conn, 0, "subscription-poller", tool.Name, input, result, err))
 	if err != nil {
-		d.server.recordIntegrationUsage(integrationUsageFromResult(conn, 0, "subscription-poller", tool.Name, input, nil, err))
-		return d.recordFailure(sub, now, fmt.Errorf("execute %s: %w", cfg.Tool, err), interval)
+		return d.recordFailure(sub, now, fmt.Errorf("execute %s: %w", cfg.Tool, integrationLogError(usageCtx, err)), interval)
 	}
-	d.server.recordIntegrationUsage(integrationUsageFromResult(conn, 0, "subscription-poller", tool.Name, input, result, nil))
 	if result == nil || !result.Success {
 		status := 0
 		if result != nil {
