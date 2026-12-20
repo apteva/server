@@ -616,6 +616,7 @@ func (s *Server) handleManagedPublicGrantExecute(w http.ResponseWriter, r *http.
 	if body.Input == nil {
 		body.Input = map[string]any{}
 	}
+	usageCtx := integrationUsageContext(r.Context(), body.Input)
 	var allowed []string
 	var constraints sdk.ManagedGrantConstraints
 	_ = json.Unmarshal([]byte(toolsRaw), &allowed)
@@ -626,13 +627,13 @@ func (s *Server) handleManagedPublicGrantExecute(w http.ResponseWriter, r *http.
 		return
 	}
 	if err := validateManagedGrantConstraints(constraints, body.Input); err != nil {
-		s.auditManagedTenant(tenantID, "grant:"+grantID, "grant.execute", body.Tool, "denied", err.Error())
+		s.auditManagedTenant(tenantID, "grant:"+grantID, "grant.execute", body.Tool, "denied", integrationLogError(usageCtx, err).Error())
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	result, err := s.executeManagedGrantConnection(connID, appSlug, body.Tool, body.Input)
+	result, err := s.executeManagedGrantConnection(usageCtx, connID, appSlug, body.Tool, body.Input)
 	if err != nil {
-		s.auditManagedTenant(tenantID, "grant:"+grantID, "grant.execute", body.Tool, "error", truncate(err.Error(), 500))
+		s.auditManagedTenant(tenantID, "grant:"+grantID, "grant.execute", body.Tool, "error", truncate(integrationLogError(usageCtx, err).Error(), 500))
 		writeJSONStatus(w, http.StatusBadGateway, map[string]any{"success": false, "data": err.Error()})
 		return
 	}
@@ -640,7 +641,7 @@ func (s *Server) handleManagedPublicGrantExecute(w http.ResponseWriter, r *http.
 	writeJSON(w, result)
 }
 
-func (s *Server) executeManagedGrantConnection(connID int64, appSlug, toolName string, input map[string]any) (*ExecuteResult, error) {
+func (s *Server) executeManagedGrantConnection(usageCtx context.Context, connID int64, appSlug, toolName string, input map[string]any) (*ExecuteResult, error) {
 	var userID int64
 	if err := s.store.dbQueryRow(`SELECT user_id FROM connections WHERE id=?`, connID).Scan(&userID); err != nil {
 		return nil, errors.New("parent connection not found")
@@ -680,22 +681,11 @@ func (s *Server) executeManagedGrantConnection(connID int64, appSlug, toolName s
 	if ctx.MasterConnID != 0 {
 		persistID = ctx.MasterConnID
 	}
-	persist := func(updated map[string]string) error {
-		raw, err := json.Marshal(updated)
-		if err != nil {
-			return err
-		}
-		enc, err := Encrypt(s.secret, string(raw))
-		if err != nil {
-			return err
-		}
-		return s.store.UpdateConnectionCredentials(persistID, enc)
-	}
 	if err := s.prepareIntegrationExternalFetch(ctx.App, tool, ctx.Credentials, ctx.Input); err != nil {
 		return nil, err
 	}
-	result, err := s.executeConnectionToolWithRefresh(persistID, ctx.App, tool, ctx.Credentials, ctx.Input, "", persist)
-	s.recordIntegrationUsage(integrationUsageFromResult(conn, 0, "managed-tenant", tool.Name, input, result, err))
+	result, err := s.executeConnectionToolWithRefreshContext(usageCtx, persistID, ctx.App, tool, ctx.Credentials, ctx.Input, "")
+	s.recordIntegrationUsage(integrationUsageFromResult(usageCtx, conn, 0, "managed-tenant", tool.Name, input, result, err))
 	return result, err
 }
 

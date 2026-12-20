@@ -280,29 +280,19 @@ func (s *Server) handleMCPPost(w http.ResponseWriter, r *http.Request, app *AppT
 		if tool == nil {
 			rpcErr = &jsonRPCError{Code: -32602, Message: fmt.Sprintf("unknown tool %q", params.Name)}
 		} else {
+			usageCtx := integrationUsageContext(r.Context(), params.Arguments)
 			// Resolve master/child indirection + project binding
 			// before dispatching. Passes user_id so master lookups are
 			// tenant-scoped.
 			ctx, err := s.resolveConnectionContext(connUserID, app, credentials, params.Arguments)
 			if err != nil {
-				s.recordIntegrationUsage(integrationUsageFromResult(conn, 0, "mcp-http", tool.Name, params.Arguments, nil, err))
+				s.recordIntegrationUsage(integrationUsageFromResult(usageCtx, conn, 0, "mcp-http", tool.Name, params.Arguments, nil, err))
 				rpcErr = &jsonRPCError{Code: -32603, Message: fmt.Sprintf("resolve context: %v", err)}
 				break
 			}
 			persistTargetID := connectionID
 			if ctx.MasterConnID != 0 {
 				persistTargetID = ctx.MasterConnID
-			}
-			persist := func(updated map[string]string) error {
-				blob, err := json.Marshal(updated)
-				if err != nil {
-					return err
-				}
-				enc, err := Encrypt(s.secret, string(blob))
-				if err != nil {
-					return err
-				}
-				return s.store.UpdateConnectionCredentials(persistTargetID, enc)
 			}
 			// Environment routing: an in-environment agent tags its connection MCP URL
 			// with ?environment_id or legacy ?environment_id; sidecars send
@@ -345,7 +335,7 @@ func (s *Server) handleMCPPost(w http.ResponseWriter, r *http.Request, app *AppT
 			var execResult *ExecuteResult
 			if err == nil {
 				finishActivity := s.integrationActivity(r, conn, 0, tool.Name, environmentID)
-				execResult, err = s.executeConnectionToolWithRefresh(persistTargetID, ctx.App, tool, ctx.Credentials, ctx.Input, environmentID, persist)
+				execResult, err = s.executeConnectionToolWithRefreshContext(usageCtx, persistTargetID, ctx.App, tool, ctx.Credentials, ctx.Input, environmentID)
 				finishActivity(err == nil && execResult != nil && execResult.Success)
 			}
 			if err == nil && execResult != nil && execResult.Success {
@@ -353,14 +343,13 @@ func (s *Server) handleMCPPost(w http.ResponseWriter, r *http.Request, app *AppT
 					execResult.Data, err = s.storeToolBlobValue(r.Context(), execResult.Data, caller)
 				}
 			}
+			s.recordIntegrationUsage(integrationUsageFromResult(usageCtx, conn, 0, "mcp-http", tool.Name, params.Arguments, execResult, err))
 			if err != nil {
-				s.recordIntegrationUsage(integrationUsageFromResult(conn, 0, "mcp-http", tool.Name, params.Arguments, nil, err))
 				result = map[string]any{
 					"content": []map[string]any{{"type": "text", "text": fmt.Sprintf("error: %v", err)}},
 					"isError": true,
 				}
 			} else {
-				s.recordIntegrationUsage(integrationUsageFromResult(conn, 0, "mcp-http", tool.Name, params.Arguments, execResult, nil))
 				text, _ := json.Marshal(execResult.Data)
 				result = map[string]any{
 					"content": []map[string]any{{"type": "text", "text": string(text)}},

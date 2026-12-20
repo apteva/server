@@ -1331,6 +1331,7 @@ func executeIntegrationToolWithRefreshContext(
 	onRefresh onCredsRefresh,
 	coordinators ...credentialRefresh,
 ) (*ExecuteResult, error) {
+	requestCtx = integrationUsageContext(requestCtx, input)
 	credentials = applyCredentialFieldDefaults(app, credentials)
 	coordinate := func(fn func(map[string]string) error) error {
 		if len(coordinators) > 0 {
@@ -1355,14 +1356,14 @@ func executeIntegrationToolWithRefreshContext(
 		}
 		if changed && onRefresh != nil {
 			if err := onRefresh(credentials); err != nil {
-				fmt.Fprintf(os.Stderr, "[token-exchange] persist failed for %s: %v\n", app.Slug, err)
+				fmt.Fprintf(os.Stderr, "[token-exchange] persist failed for %s: %v\n", app.Slug, integrationLogError(requestCtx, err))
 			}
 		}
 	}
 	if app != nil && app.Slug == integrationOpenAICodexSlug && connectionOpenAICodexNeedsRefresh(credentials, 10*time.Minute) {
 		if err := coordinate(func(c map[string]string) error { return refreshIntegrationOpenAICodexCredentialsContext(requestCtx, c) }); err == nil && onRefresh != nil {
 			if perr := onRefresh(credentials); perr != nil {
-				fmt.Fprintf(os.Stderr, "[codex-refresh] persist failed for %s: %v\n", app.Slug, perr)
+				fmt.Fprintf(os.Stderr, "[codex-refresh] persist failed for %s: %v\n", app.Slug, integrationLogError(requestCtx, perr))
 			}
 		}
 	}
@@ -1382,10 +1383,10 @@ func executeIntegrationToolWithRefreshContext(
 		if err := coordinate(func(c map[string]string) error { return refreshOAuthAccessToken(app, c, requestCtx) }); err != nil {
 			// Non-fatal: the token may still have life left inside the
 			// skew, and the on-401 path below is the backstop.
-			fmt.Fprintf(os.Stderr, "[oauth-refresh] %s proactive refresh: %v\n", app.Slug, err)
+			fmt.Fprintf(os.Stderr, "[oauth-refresh] %s proactive refresh: %v\n", app.Slug, integrationLogError(requestCtx, err))
 		} else if onRefresh != nil {
 			if perr := onRefresh(credentials); perr != nil {
-				fmt.Fprintf(os.Stderr, "[oauth-refresh] persist failed for %s: %v\n", app.Slug, perr)
+				fmt.Fprintf(os.Stderr, "[oauth-refresh] persist failed for %s: %v\n", app.Slug, integrationLogError(requestCtx, perr))
 			}
 		}
 	}
@@ -1395,12 +1396,12 @@ func executeIntegrationToolWithRefreshContext(
 	}
 	if app != nil && app.Slug == integrationOpenAICodexSlug && (result.Status == 401 || result.Status == 403) {
 		if err := coordinate(func(c map[string]string) error { return refreshIntegrationOpenAICodexCredentialsContext(requestCtx, c) }); err != nil {
-			fmt.Fprintf(os.Stderr, "[codex-refresh] %s: %v\n", app.Slug, err)
+			fmt.Fprintf(os.Stderr, "[codex-refresh] %s: %v\n", app.Slug, integrationLogError(requestCtx, err))
 			return result, nil
 		}
 		if onRefresh != nil {
 			if err := onRefresh(credentials); err != nil {
-				fmt.Fprintf(os.Stderr, "[codex-refresh] persist failed for %s: %v\n", app.Slug, err)
+				fmt.Fprintf(os.Stderr, "[codex-refresh] persist failed for %s: %v\n", app.Slug, integrationLogError(requestCtx, err))
 			}
 		}
 		return executeIntegrationTool(app, tool, credentials, input, environmentID, requestCtx)
@@ -1411,12 +1412,12 @@ func executeIntegrationToolWithRefreshContext(
 	if app != nil && app.Auth.TokenExchange != nil {
 		changed, exchangeErr := exchange(true)
 		if exchangeErr != nil {
-			fmt.Fprintf(os.Stderr, "[token-exchange] %s: %v\n", app.Slug, exchangeErr)
+			fmt.Fprintf(os.Stderr, "[token-exchange] %s: %v\n", app.Slug, integrationLogError(requestCtx, exchangeErr))
 			return result, nil
 		}
 		if changed && onRefresh != nil {
 			if err := onRefresh(credentials); err != nil {
-				fmt.Fprintf(os.Stderr, "[token-exchange] persist failed for %s: %v\n", app.Slug, err)
+				fmt.Fprintf(os.Stderr, "[token-exchange] persist failed for %s: %v\n", app.Slug, integrationLogError(requestCtx, err))
 			}
 		}
 		return executeIntegrationTool(app, tool, credentials, input, environmentID, requestCtx)
@@ -1436,14 +1437,14 @@ func executeIntegrationToolWithRefreshContext(
 		// the connection needs manual re-auth. Log so the operator can
 		// see why refresh isn't working (likely revoked refresh token,
 		// missing client_id/secret, or upstream provider error).
-		fmt.Fprintf(os.Stderr, "[oauth-refresh] %s: %v\n", app.Slug, err)
+		fmt.Fprintf(os.Stderr, "[oauth-refresh] %s: %v\n", app.Slug, integrationLogError(requestCtx, err))
 		return result, nil
 	}
 	// Persist the refreshed tokens before retrying so a crash mid-retry
 	// doesn't lose them.
 	if onRefresh != nil {
 		if err := onRefresh(credentials); err != nil {
-			fmt.Fprintf(os.Stderr, "[oauth-refresh] persist failed for %s: %v\n", app.Slug, err)
+			fmt.Fprintf(os.Stderr, "[oauth-refresh] persist failed for %s: %v\n", app.Slug, integrationLogError(requestCtx, err))
 			// Don't bail — the refreshed token still works in this
 			// process, we just lose it on restart. Better than a hard
 			// failure on what was a successful refresh.
@@ -3812,6 +3813,7 @@ func (s *Server) handleExecuteTool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	usageCtx := integrationUsageContext(r.Context(), body.Input)
 	// Find the tool. Accept the bare name, the canonical MCP-prefixed form
 	// (for this specific connection), or the legacy app-slug-prefixed form
 	// so scenarios created before unique MCP names keep working.
@@ -3845,7 +3847,7 @@ func (s *Server) handleExecuteTool(w http.ResponseWriter, r *http.Request) {
 			writeAdmissionError(w, err)
 			return
 		}
-		s.recordIntegrationUsage(integrationUsageFromResult(conn, 0, "dashboard", tool.Name, body.Input, nil, err))
+		s.recordIntegrationUsage(integrationUsageFromResult(usageCtx, conn, 0, "dashboard", tool.Name, body.Input, nil, err))
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -3867,19 +3869,18 @@ func (s *Server) handleExecuteTool(w http.ResponseWriter, r *http.Request) {
 	var result *ExecuteResult
 	if err == nil {
 		finishActivity := s.integrationActivity(r, conn, 0, tool.Name, environmentID)
-		result, err = s.executeConnectionToolWithRefreshContext(r.Context(), persistTargetID, ctx.App, tool, ctx.Credentials, ctx.Input, environmentID)
+		result, err = s.executeConnectionToolWithRefreshContext(usageCtx, persistTargetID, ctx.App, tool, ctx.Credentials, ctx.Input, environmentID)
 		finishActivity(err == nil && result != nil && result.Success)
 	}
+	if err != nil && isAdmissionFailure(err) {
+		writeAdmissionError(w, err)
+		return
+	}
+	s.recordIntegrationUsage(integrationUsageFromResult(usageCtx, conn, 0, "dashboard", tool.Name, body.Input, result, err))
 	if err != nil {
-		if isAdmissionFailure(err) {
-			writeAdmissionError(w, err)
-			return
-		}
-		s.recordIntegrationUsage(integrationUsageFromResult(conn, 0, "dashboard", tool.Name, body.Input, nil, err))
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	s.recordIntegrationUsage(integrationUsageFromResult(conn, 0, "dashboard", tool.Name, body.Input, result, nil))
 
 	writeJSON(w, result)
 }

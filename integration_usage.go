@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
+	"net"
 	"strings"
 )
 
@@ -98,16 +101,7 @@ func (s *Server) projectForConnection(connID int64) string {
 	return projectID
 }
 
-func integrationUsageFromResult(conn *Connection, installID int64, callerApp, tool string, input map[string]any, result *ExecuteResult, err error) integrationUsageEvent {
-	status := "success"
-	errText := ""
-	if err != nil {
-		status = "error"
-		errText = err.Error()
-	} else if result != nil && (!result.Success || result.Status >= 400) {
-		status = "error"
-		errText = truncate(fmt.Sprintf("%v", result.Data), 500)
-	}
+func integrationUsageFromResult(ctx context.Context, conn *Connection, installID int64, callerApp, tool string, input map[string]any, result *ExecuteResult, err error) integrationUsageEvent {
 	qty, unit, metadata := integrationUsageMetric(conn, tool, input, result)
 	ev := integrationUsageEvent{
 		CallerInstallID: installID,
@@ -115,8 +109,7 @@ func integrationUsageFromResult(conn *Connection, installID int64, callerApp, to
 		Tool:            tool,
 		Quantity:        qty,
 		Unit:            unit,
-		Status:          status,
-		Error:           errText,
+		Status:          "success",
 		Direction:       "local",
 		Metadata:        metadata,
 	}
@@ -125,6 +118,24 @@ func integrationUsageFromResult(conn *Connection, installID int64, callerApp, to
 		ev.ConnectionID = conn.ID
 		ev.ParentConnectionID = conn.ID
 		ev.AppSlug = conn.AppSlug
+	}
+	if err != nil || result != nil && (!result.Success || result.Status >= 400) {
+		ev.Status = "error"
+		if isPrivateUsage(ctx) {
+			ev.Error = privateUsageError(result, err)
+			if result != nil && result.Status > 0 {
+				if ev.Metadata == nil {
+					ev.Metadata = make(map[string]any)
+				}
+				ev.Metadata["http_status"] = result.Status
+			}
+		} else if err != nil {
+			ev.Error = err.Error()
+		} else if raw, ok := result.Data.(json.RawMessage); ok {
+			ev.Error = truncate(string(raw), 500)
+		} else {
+			ev.Error = truncate(fmt.Sprint(result.Data), 500)
+		}
 	}
 	return ev
 }
@@ -146,13 +157,6 @@ func integrationUsageMetric(conn *Connection, tool string, input map[string]any,
 		}
 	}
 	return 1, "request", nil
-}
-
-func usageUnit(appSlug, tool string) string {
-	if strings.EqualFold(appSlug, "aws-ses") && (strings.EqualFold(tool, "send_email") || strings.EqualFold(tool, "send_bulk_email")) {
-		return "recipient"
-	}
-	return "request"
 }
 
 func deepgramDurationSeconds(result *ExecuteResult) int {
@@ -216,4 +220,80 @@ func numericSeconds(v any) int {
 	default:
 		return 0
 	}
+}
+
+// A caller can mark one connection call as private. The call runs the same
+// way and the caller still gets the provider's full answer; the server then
+// keeps an error code in its usage record and log instead of the provider's
+// error text, which can quote the request.
+type privateUsageKey struct{}
+
+func withPrivateUsage(ctx context.Context) context.Context {
+	return context.WithValue(ctx, privateUsageKey{}, true)
+}
+
+func isPrivateUsage(ctx context.Context) bool {
+	private, _ := ctx.Value(privateUsageKey{}).(bool)
+	return private
+}
+
+// Read the reserved option before resolving credentials or preparing files.
+// These steps can fail before the executor validates and strips _apteva.
+func integrationUsageContext(ctx context.Context, input map[string]any) context.Context {
+	options, _ := input["_apteva"].(map[string]any)
+	if private, _ := options["private_usage"].(bool); private && !isPrivateUsage(ctx) {
+		return withPrivateUsage(ctx)
+	}
+	return ctx
+}
+
+// For diagnostics only. Never return the replacement to the caller.
+func integrationLogError(ctx context.Context, err error) error {
+	if err != nil && isPrivateUsage(ctx) {
+		return errors.New(usageErrorCode(0, err))
+	}
+	return err
+}
+
+// usageErrorCode names a failed call from its HTTP status and error type
+// only. It never reads the error message.
+func usageErrorCode(httpStatus int, err error) string {
+	if err != nil {
+		var netErr net.Error
+		switch {
+		case errors.Is(err, context.Canceled):
+			return "cancelled"
+		case errors.Is(err, context.DeadlineExceeded):
+			return "timeout"
+		case errors.As(err, &netErr):
+			if netErr.Timeout() {
+				return "timeout"
+			}
+			return "unavailable"
+		}
+	}
+	switch {
+	case httpStatus == 401 || httpStatus == 403:
+		return "auth_failed"
+	case httpStatus == 429:
+		return "rate_limited"
+	case httpStatus == 408 || httpStatus == 504:
+		return "timeout"
+	case httpStatus == 502 || httpStatus == 503:
+		return "unavailable"
+	case httpStatus >= 400 && httpStatus < 500:
+		return "invalid_request"
+	case httpStatus >= 500:
+		return "provider_error"
+	}
+	return "unknown"
+}
+
+// privateUsageError is the error a private call's usage record and log keep.
+func privateUsageError(result *ExecuteResult, err error) string {
+	status := 0
+	if result != nil {
+		status = result.Status
+	}
+	return usageErrorCode(status, err)
 }

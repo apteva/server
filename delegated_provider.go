@@ -39,23 +39,6 @@ type delegatedProviderConstraints struct {
 	DeniedFields  []string            `json:"denied_fields,omitempty"`
 }
 
-type delegatedUsageEvent struct {
-	ProjectID          string
-	CallerAppName      string
-	GrantID            string
-	ConnectionID       int64
-	ParentConnectionID int64
-	ChildInstallID     int64
-	AppSlug            string
-	Tool               string
-	Resource           string
-	Quantity           int
-	Unit               string
-	Status             string
-	Error              string
-	Direction          string
-}
-
 func parseDelegatedProviderCredentials(plain string) (*delegatedProviderCredentials, bool, error) {
 	var raw map[string]string
 	if err := json.Unmarshal([]byte(plain), &raw); err != nil {
@@ -109,20 +92,22 @@ func (s *Server) executeDelegatedProviderToolContext(ctx context.Context, instal
 	if grant == nil {
 		return nil, errors.New("delegated provider grant required")
 	}
+	// The controller receives the same reserved execution options. Construct
+	// the usage event once so both local tables get the same safe error.
+	ctx = integrationUsageContext(ctx, input)
+	record := func(result *ExecuteResult, err error, denied bool) {
+		ev := integrationUsageFromResult(ctx, conn, installID, "", toolName, input, result, err)
+		ev.GrantID, ev.GrantResource = grant.GrantID, grant.Resource
+		ev.ConnectionID, ev.ParentConnectionID = connID, grant.ParentConnectionID
+		ev.ChildInstallID, ev.ChildConnectionID = installID, connID
+		ev.Direction = "child"
+		if denied {
+			ev.Status = "denied"
+		}
+		s.recordDelegatedProviderUsage(ev)
+	}
 	if err := grant.validate(conn.AppSlug, toolName, input); err != nil {
-		s.recordDelegatedProviderUsage(delegatedUsageEvent{
-			GrantID:            grant.GrantID,
-			ConnectionID:       connID,
-			ParentConnectionID: grant.ParentConnectionID,
-			ChildInstallID:     installID,
-			AppSlug:            conn.AppSlug,
-			Tool:               toolName,
-			Resource:           grant.Resource,
-			Quantity:           usageQuantity(toolName, input),
-			Status:             "denied",
-			Error:              err.Error(),
-			Direction:          "child",
-		})
+		record(nil, err, true)
 		return nil, err
 	}
 
@@ -135,6 +120,17 @@ func (s *Server) executeDelegatedProviderToolContext(ctx context.Context, instal
 	defer func() {
 		permit.Finish(admission.Result{Duration: time.Since(started), CPUSeconds: 0, Canceled: ctx.Err() != nil, Failed: outErr != nil || out == nil || !out.Success, Overloaded: overloaded || out != nil && (out.Status == 429 || out.Status == 503)})
 	}()
+	// A server-side privacy decision also applies across the HTTP hop. Don't
+	// mutate the caller's options or let a false option override the context.
+	if isPrivateUsage(ctx) {
+		options, _ := input["_apteva"].(map[string]any)
+		if options["private_usage"] != true {
+			input = cloneAnyMap(input)
+			options = cloneAnyMap(options)
+			options["private_usage"] = true
+			input["_apteva"] = options
+		}
+	}
 	payload, _ := json.Marshal(map[string]any{"tool": toolName, "input": input})
 	url := delegatedProviderExecuteURL(grant)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
@@ -160,11 +156,7 @@ func (s *Server) executeDelegatedProviderToolContext(ctx context.Context, instal
 	client := &http.Client{Timeout: 60 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		s.recordDelegatedProviderUsage(delegatedUsageEvent{
-			GrantID: grant.GrantID, ConnectionID: connID, ParentConnectionID: grant.ParentConnectionID,
-			ChildInstallID: installID, AppSlug: conn.AppSlug, Tool: toolName, Resource: grant.Resource,
-			Quantity: usageQuantity(toolName, input), Status: "error", Error: err.Error(), Direction: "child",
-		})
+		record(nil, err, false)
 		return nil, err
 	}
 	defer resp.Body.Close()
@@ -175,11 +167,7 @@ func (s *Server) executeDelegatedProviderToolContext(ctx context.Context, instal
 	}
 	if resp.StatusCode >= 300 {
 		err := fmt.Errorf("delegated provider controller returned %d: %s", resp.StatusCode, truncate(string(raw), 500))
-		s.recordDelegatedProviderUsage(delegatedUsageEvent{
-			GrantID: grant.GrantID, ConnectionID: connID, ParentConnectionID: grant.ParentConnectionID,
-			ChildInstallID: installID, AppSlug: conn.AppSlug, Tool: toolName, Resource: grant.Resource,
-			Quantity: usageQuantity(toolName, input), Status: "error", Error: err.Error(), Direction: "child",
-		})
+		record(&ExecuteResult{Status: resp.StatusCode}, err, false)
 		return nil, err
 	}
 
@@ -192,19 +180,9 @@ func (s *Server) executeDelegatedProviderToolContext(ctx context.Context, instal
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return nil, fmt.Errorf("decode delegated provider response: %w", err)
 	}
-	status := "success"
-	errText := ""
-	if !result.Success || result.Status >= 400 {
-		status = "error"
-		errText = truncate(string(result.Data), 500)
-	}
-	qty, unit, _ := integrationUsageMetric(conn, toolName, input, &ExecuteResult{Success: result.Success, Status: result.Status, Data: result.Data, Headers: result.Headers})
-	s.recordDelegatedProviderUsage(delegatedUsageEvent{
-		GrantID: grant.GrantID, ConnectionID: connID, ParentConnectionID: grant.ParentConnectionID,
-		ChildInstallID: installID, AppSlug: conn.AppSlug, Tool: toolName, Resource: grant.Resource,
-		Quantity: qty, Unit: unit, Status: status, Error: errText, Direction: "child",
-	})
-	return &ExecuteResult{Success: result.Success, Status: result.Status, Data: result.Data, Headers: result.Headers}, nil
+	out = &ExecuteResult{Success: result.Success, Status: result.Status, Data: result.Data, Headers: result.Headers}
+	record(out, nil, false)
+	return out, nil
 }
 
 func delegatedProviderExecuteURL(grant *delegatedProviderCredentials) string {
@@ -441,26 +419,15 @@ func lenAnyList(v any) int {
 	}
 }
 
-func (s *Server) recordDelegatedProviderUsage(ev delegatedUsageEvent) {
+func (s *Server) recordDelegatedProviderUsage(ev integrationUsageEvent) {
 	if s == nil || s.store == nil || s.store.db == nil {
 		return
 	}
-	if ev.Quantity <= 0 {
-		ev.Quantity = 1
-	}
-	if ev.Unit == "" {
-		ev.Unit = usageUnit(ev.AppSlug, ev.Tool)
-	}
-	if ev.Resource == "" {
-		ev.Resource = "provider.connection"
+	if ev.GrantResource == "" {
+		ev.GrantResource = "provider.connection"
 	}
 	if ev.ProjectID == "" {
-		switch ev.Direction {
-		case "controller":
-			ev.ProjectID = s.projectForConnection(ev.ParentConnectionID)
-		default:
-			ev.ProjectID = s.projectForConnection(ev.ConnectionID)
-		}
+		ev.ProjectID = s.projectForConnection(ev.ConnectionID)
 	}
 	if ev.CallerAppName == "" && ev.ChildInstallID > 0 {
 		ev.CallerAppName = s.callerAppName(ev.ChildInstallID)
@@ -469,55 +436,30 @@ func (s *Server) recordDelegatedProviderUsage(ev delegatedUsageEvent) {
 		INSERT INTO delegated_provider_usage
 			(grant_id, connection_id, parent_connection_id, child_install_id, app_slug, tool, resource, quantity, status, error, direction)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, ev.GrantID, ev.ConnectionID, ev.ParentConnectionID, ev.ChildInstallID, ev.AppSlug, ev.Tool, ev.Resource, ev.Quantity, ev.Status, truncate(ev.Error, 1000), ev.Direction)
-	connID := ev.ConnectionID
-	childConnID := ev.ConnectionID
-	if ev.Direction == "controller" && ev.ParentConnectionID > 0 {
-		connID = ev.ParentConnectionID
-	}
-	s.recordIntegrationUsage(integrationUsageEvent{
-		ProjectID:          ev.ProjectID,
-		CallerInstallID:    ev.ChildInstallID,
-		CallerAppName:      ev.CallerAppName,
-		ConnectionID:       connID,
-		ParentConnectionID: ev.ParentConnectionID,
-		AppSlug:            ev.AppSlug,
-		Tool:               ev.Tool,
-		GrantID:            ev.GrantID,
-		GrantResource:      ev.Resource,
-		ChildInstallID:     ev.ChildInstallID,
-		ChildConnectionID:  childConnID,
-		Direction:          ev.Direction,
-		Quantity:           ev.Quantity,
-		Unit:               ev.Unit,
-		Status:             ev.Status,
-		Error:              ev.Error,
-	})
+	`, ev.GrantID, ev.ChildConnectionID, ev.ParentConnectionID, ev.ChildInstallID, ev.AppSlug, ev.Tool, ev.GrantResource, ev.Quantity, ev.Status, truncate(ev.Error, 1000), ev.Direction)
+	s.recordIntegrationUsage(ev)
 }
 
-func delegatedUsageFromHeaders(r *http.Request, connID int64, conn *Connection, tool string, input map[string]any, status, errText string) (delegatedUsageEvent, bool) {
-	grantID := strings.TrimSpace(r.Header.Get("X-Apteva-Delegated-Grant-ID"))
+func delegatedUsageFromHeaders(r *http.Request, ev integrationUsageEvent) (integrationUsageEvent, bool) {
+	h := r.Header
+	grantID := strings.TrimSpace(h.Get("X-Apteva-Delegated-Grant-ID"))
 	if grantID == "" {
-		return delegatedUsageEvent{}, false
+		return ev, false
 	}
-	parentID, _ := strconv.ParseInt(r.Header.Get("X-Apteva-Delegated-Parent-Connection-ID"), 10, 64)
-	childInstallID, _ := strconv.ParseInt(r.Header.Get("X-Apteva-Delegated-Child-Install-ID"), 10, 64)
-	childConnID, _ := strconv.ParseInt(r.Header.Get("X-Apteva-Delegated-Connection-ID"), 10, 64)
-	if parentID == 0 {
-		parentID = connID
+	parentID, _ := strconv.ParseInt(h.Get("X-Apteva-Delegated-Parent-Connection-ID"), 10, 64)
+	if parentID > 0 {
+		ev.ConnectionID, ev.ParentConnectionID = parentID, parentID
 	}
-	appSlug := r.Header.Get("X-Apteva-Delegated-App-Slug")
-	if appSlug == "" && conn != nil {
-		appSlug = conn.AppSlug
+	ev.ChildInstallID, _ = strconv.ParseInt(h.Get("X-Apteva-Delegated-Child-Install-ID"), 10, 64)
+	ev.ChildConnectionID, _ = strconv.ParseInt(h.Get("X-Apteva-Delegated-Connection-ID"), 10, 64)
+	ev.CallerInstallID = ev.ChildInstallID
+	ev.ProjectID = h.Get("X-Apteva-Delegated-Project-ID")
+	ev.CallerAppName = h.Get("X-Apteva-Delegated-Caller-App")
+	if slug := h.Get("X-Apteva-Delegated-App-Slug"); slug != "" {
+		ev.AppSlug = slug
 	}
-	resource := r.Header.Get("X-Apteva-Delegated-Resource")
-	if resource == "" {
-		resource = "provider.connection"
-	}
-	return delegatedUsageEvent{
-		ProjectID: r.Header.Get("X-Apteva-Delegated-Project-ID"), CallerAppName: r.Header.Get("X-Apteva-Delegated-Caller-App"),
-		GrantID: grantID, ConnectionID: childConnID, ParentConnectionID: parentID, ChildInstallID: childInstallID,
-		AppSlug: appSlug, Tool: tool, Resource: resource, Quantity: usageQuantity(tool, input), Status: status,
-		Error: errText, Direction: "controller",
-	}, true
+	ev.GrantID = grantID
+	ev.GrantResource = h.Get("X-Apteva-Delegated-Resource")
+	ev.Direction = "controller"
+	return ev, true
 }

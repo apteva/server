@@ -277,25 +277,15 @@ func (s *Server) executeImportIntegrationTool(r *http.Request, connID int64, too
 	}
 	var credentials map[string]string
 	_ = json.Unmarshal([]byte(plain), &credentials)
+	usageCtx := integrationUsageContext(r.Context(), input)
 	resolved, err := s.resolveConnectionContext(userID, app, credentials, input)
 	if err != nil {
-		s.recordIntegrationUsage(integrationUsageFromResult(conn, 0, "imports", tool.Name, input, nil, err))
+		s.recordIntegrationUsage(integrationUsageFromResult(usageCtx, conn, 0, "imports", tool.Name, input, nil, err))
 		return nil, err
 	}
 	persistTargetID := connID
 	if resolved.MasterConnID != 0 {
 		persistTargetID = resolved.MasterConnID
-	}
-	persist := func(updated map[string]string) error {
-		blob, err := json.Marshal(updated)
-		if err != nil {
-			return err
-		}
-		enc, err := Encrypt(s.secret, string(blob))
-		if err != nil {
-			return err
-		}
-		return s.store.UpdateConnectionCredentials(persistTargetID, enc)
 	}
 	environmentID := r.Header.Get("X-Apteva-Environment-Id")
 	if environmentID == "" {
@@ -306,13 +296,12 @@ func (s *Server) executeImportIntegrationTool(r *http.Request, connID int64, too
 	}
 	var result *ExecuteResult
 	if err == nil {
-		result, err = s.executeConnectionToolWithRefresh(persistTargetID, resolved.App, tool, resolved.Credentials, resolved.Input, environmentID, persist)
+		result, err = s.executeConnectionToolWithRefreshContext(usageCtx, persistTargetID, resolved.App, tool, resolved.Credentials, resolved.Input, environmentID)
 	}
+	s.recordIntegrationUsage(integrationUsageFromResult(usageCtx, conn, 0, "imports", tool.Name, input, result, err))
 	if err != nil {
-		s.recordIntegrationUsage(integrationUsageFromResult(conn, 0, "imports", tool.Name, input, nil, err))
 		return nil, err
 	}
-	s.recordIntegrationUsage(integrationUsageFromResult(conn, 0, "imports", tool.Name, input, result, nil))
 	if result == nil || !result.Success {
 		return nil, fmt.Errorf("%s failed: %v", toolName, result)
 	}

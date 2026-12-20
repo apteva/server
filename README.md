@@ -123,6 +123,23 @@ curl -X POST localhost:5280/connections \
 curl localhost:5280/connections -H "Authorization: Bearer sk-..."
 ```
 
+#### Private integration errors
+
+Set `_apteva.private_usage` to `true` in the tool input when a provider might
+echo sensitive data in an error. For example, a connection execute request
+can include both privacy and timeout settings.
+
+```json
+{"tool":"send","input":{"message":"Hello","_apteva":{"private_usage":true,"timeout_ms":30000}}}
+```
+
+Use the same input map for app SDK calls or MCP tool arguments. Server strips
+`_apteva` before sending the request to the provider. On failure it records
+an error code such as `rate_limited` in usage records and integration logs.
+Usage records keep the HTTP status when available and retain billing metrics.
+The caller still receives the full response and controls any further logging.
+Omitting the flag or setting it to `false` keeps the default behavior.
+
 ### Providers
 
 ```bash
