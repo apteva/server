@@ -12,7 +12,7 @@ const (
 
 // deployedVersion marks revisions a person applied, approved or restored.
 // Every other revision is a snapshot the server took of a manual change.
-const deployedVersion = `(reason='Applied system definition' OR reason LIKE 'Approved proposal %' OR reason LIKE 'Automatically applied proposal %' OR reason LIKE 'Restored revision %')`
+const deployedVersion = `(reason IN ('Applied system definition','` + packageReason + `') OR reason LIKE 'Approved proposal %' OR reason LIKE 'Automatically applied proposal %' OR reason LIKE 'Restored revision %')`
 
 // cleanSystemHistory bounds agent messages, test reports and automatic
 // versions. It never removes anything still open or still referenced.

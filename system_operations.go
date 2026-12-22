@@ -147,7 +147,9 @@ func systemHTTPRoute(method, op string) (systemRoute, bool) {
 	switch method + " " + suffix {
 	case "GET ", "GET /versions", "POST /validate", "POST /diff":
 		return systemRoute{definitionOps, false}, true
-	case "POST /apply":
+	case "GET /package":
+		return systemRoute{definitionOps, false}, true
+	case "POST /apply", "POST /package/preview", "POST /package/apply":
 		return systemRoute{definitionOps, true}, true
 	case "GET /runtime", "GET /interactions", "POST /interactions":
 		return systemRoute{interactionOps, false}, true

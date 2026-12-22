@@ -1,17 +1,24 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
+
+	spec "github.com/apteva/app-sdk/agentsystem"
 )
 
 const projectSetupPresetKind = "project_setup"
+
+// presetMaxBytes leaves room for a captured project package.
+const presetMaxBytes = 2*spec.MaxBytes + 300<<10
 
 // ProjectSetupPresetDefinition is schema v2 of the project setup preset.
 // Dashboard keeps the compact component list used by bundled schema-v1 files;
@@ -28,6 +35,9 @@ type ProjectSetupPresetDefinition struct {
 	Agents          []ProjectPresetAgent      `json:"agents"`
 	Dashboard       []string                  `json:"dashboard,omitempty"`
 	DashboardLayout []dashboardWidgetInstance `json:"dashboard_layout,omitempty"`
+	// Package adds tests, routes and each app's own setup to a captured
+	// project. The fields above still describe it to older clients.
+	Package *spec.Package `json:"package,omitempty"`
 }
 
 // Preset is the generic public envelope. New consumers add a kind and their
@@ -192,7 +202,7 @@ func projectPresetFromEnvelope(preset Preset) ProjectPreset {
 		SchemaVersion: preset.SchemaVersion, OwnerID: preset.OwnerID, OwnerProjectID: preset.OwnerProjectID, Revision: preset.Revision,
 		Recommended: preset.Definition.Recommended, InterfaceLevel: preset.Definition.InterfaceLevel, Category: preset.Definition.Category, Name: preset.Name, Description: preset.Description,
 		Match: preset.Definition.Match, Highlights: preset.Definition.Highlights, Agents: preset.Definition.Agents,
-		Setup: preset.Definition.Setup, Dashboard: preset.Definition.Dashboard, DashboardLayout: preset.Definition.DashboardLayout, Layouts: preset.Definition.Layouts, Connections: preset.Definition.Connections,
+		Setup: preset.Definition.Setup, Dashboard: preset.Definition.Dashboard, DashboardLayout: preset.Definition.DashboardLayout, Layouts: preset.Definition.Layouts, Connections: preset.Definition.Connections, Package: preset.Definition.Package,
 	}
 }
 
@@ -216,6 +226,16 @@ func validatePresetEnvelope(preset Preset) error {
 	project := projectPresetFromEnvelope(preset)
 	if project.ID == "" {
 		project.ID = "pending"
+	}
+	if p := project.Package; p != nil {
+		if _, err := spec.ParsePackage([]byte(systemJSON(p))); err != nil {
+			return fmt.Errorf("package: %w", err)
+		}
+		for key := range p.System.Agents {
+			if !slices.ContainsFunc(project.Agents, func(a ProjectPresetAgent) bool { return a.Key == key }) {
+				return fmt.Errorf("package agent %q is missing from the preset", key)
+			}
+		}
 	}
 	if err := validateProjectPreset(project); err != nil {
 		return err
@@ -417,7 +437,7 @@ func (s *Server) handleProjectTemplates(w http.ResponseWriter, r *http.Request, 
 			writeJSON(w, map[string]any{"templates": catalog})
 		case http.MethodPost:
 			var body presetWriteRequest
-			r.Body = http.MaxBytesReader(w, r.Body, 300<<10)
+			r.Body = http.MaxBytesReader(w, r.Body, presetMaxBytes)
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				http.Error(w, "invalid template", http.StatusBadRequest)
 				return
@@ -505,7 +525,7 @@ func (s *Server) handlePresets(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var body presetWriteRequest
-		r.Body = http.MaxBytesReader(w, r.Body, 300<<10)
+		r.Body = http.MaxBytesReader(w, r.Body, presetMaxBytes)
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Definition == nil {
 			http.Error(w, "invalid preset", http.StatusBadRequest)
 			return
@@ -589,7 +609,7 @@ func (s *Server) handlePresetByID(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var body presetPatchRequest
-		r.Body = http.MaxBytesReader(w, r.Body, 300<<10)
+		r.Body = http.MaxBytesReader(w, r.Body, presetMaxBytes)
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			http.Error(w, "invalid JSON", http.StatusBadRequest)
 			return
@@ -709,7 +729,19 @@ func (s *Server) captureProjectPreset(userID int64, body presetCaptureRequest) (
 	defer rows.Close()
 	var agents []ProjectPresetAgent
 	agentKeys := map[int64]string{}
-	keys := map[string]int{}
+	// The package and the preset must call each agent by the same key.
+	exported, err := s.exportPackage(context.Background(), body.ProjectID, userID, false)
+	if err != nil {
+		return Preset{}, fmt.Errorf("package project: %w", err)
+	}
+	st, err := s.store.systemCheckpoint(body.ProjectID, userID, "Before package export")
+	if err != nil {
+		return Preset{}, err
+	}
+	systemKeys := map[int64]string{}
+	for key, agent := range st.Rows {
+		systemKeys[agent.ID] = key
+	}
 	type databaseRecord struct {
 		id        int64
 		agent     ProjectPresetAgent
@@ -730,12 +762,7 @@ func (s *Server) captureProjectPreset(userID int64, body presetCaptureRequest) (
 		agent := record.agent
 		configRaw := record.configRaw
 
-		base := presetSlug(agent.Name)
-		keys[base]++
-		agent.Key = base
-		if keys[base] > 1 {
-			agent.Key += "-" + i64s(int64(keys[base]))
-		}
+		agent.Key = systemKeys[id]
 		agentKeys[id] = agent.Key
 		_ = s.store.dbQueryRow("SELECT icon FROM agent_appearances WHERE agent_id=?", id).Scan(&agent.Icon)
 		var config map[string]any
@@ -782,8 +809,29 @@ func (s *Server) captureProjectPreset(userID int64, body presetCaptureRequest) (
 	if err := rows.Err(); err != nil {
 		return Preset{}, err
 	}
+	layouts, connections := s.capturePresetLayouts(userID, body.ProjectID, agentKeys, func(key, app string) bool {
+		return slices.ContainsFunc(agents, func(a ProjectPresetAgent) bool { return a.Key == key && containsString(a.Apps, app) })
+	})
+	// Preserve the legacy Home representation for older clients, sanitized too.
+	var layout []dashboardWidgetInstance
+	for _, widget := range layouts.Home {
+		layout = append(layout, widget.dashboardWidgetInstance)
+	}
+	preset := Preset{Kind: projectSetupPresetKind, Scope: scope, Source: "user", SchemaVersion: 2,
+		Name: name, Description: strings.TrimSpace(body.Description), OwnerProjectID: body.OwnerProjectID,
+		Definition: ProjectSetupPresetDefinition{InterfaceLevel: s.store.GetUserInterfaceLevel(userID), Category: category, Highlights: body.Highlights, Agents: agents, DashboardLayout: layout, Layouts: layouts, Connections: connections, Package: &exported.Package}}
+	preset.ID = s.store.availablePresetID(userID, scope, preset.OwnerProjectID, name)
+	if err := validatePresetEnvelope(preset); err != nil {
+		return Preset{}, err
+	}
+	return preset, nil
+}
+
+// capturePresetLayouts copies the project's Home and agent overviews without
+// any database ID. An overview keeps only widgets of apps its agent uses.
+func (s *Server) capturePresetLayouts(userID int64, projectID string, agentKeys map[int64]string, uses func(key, app string) bool) (*ProjectPresetLayouts, []ProjectPresetConnection) {
 	document, _ := s.store.GetUserUILayoutWithRevision(userID)
-	layout := resolvedDashboardHomeLayout(document, body.ProjectID)
+	layout := resolvedDashboardHomeLayout(document, projectID)
 	layouts := &ProjectPresetLayouts{Home: portablePresetWidgets(layout, agentKeys), AgentOverview: map[string][]ProjectPresetWidget{}}
 	connections := []ProjectPresetConnection{}
 	seenSetup := map[string]bool{}
@@ -801,9 +849,9 @@ func (s *Server) captureProjectPreset(userID int64, body presetCaptureRequest) (
 	collectSetup(layout)
 	level := s.store.GetUserInterfaceLevel(userID)
 	for id, key := range agentKeys {
-		widgets := resolvedWidgetLayout(document, body.ProjectID, fmt.Sprintf("agent.%d.%s.overview", id, level))
+		widgets := resolvedWidgetLayout(document, projectID, fmt.Sprintf("agent.%d.%s.overview", id, level))
 		if len(widgets) == 0 {
-			widgets = resolvedWidgetLayout(document, body.ProjectID, "dashboard.agent_detail")
+			widgets = resolvedWidgetLayout(document, projectID, "dashboard.agent_detail")
 		}
 		if len(widgets) > 0 {
 			portable := portablePresetWidgets(widgets, agentKeys)
@@ -813,28 +861,13 @@ func (s *Server) captureProjectPreset(userID int64, body presetCaptureRequest) (
 				if widget.AgentKey != "" && widget.AgentKey != key {
 					continue
 				}
-				for _, agent := range agents {
-					if agent.Key == key && (app == "native" || containsString(agent.Apps, app)) {
-						filtered = append(filtered, widget)
-						break
-					}
+				if app == "native" || uses(key, app) {
+					filtered = append(filtered, widget)
 				}
 			}
 			layouts.AgentOverview[key] = filtered
 			collectSetup(widgets)
 		}
 	}
-	// Preserve the legacy Home representation for older clients, sanitized too.
-	layout = nil
-	for _, widget := range layouts.Home {
-		layout = append(layout, widget.dashboardWidgetInstance)
-	}
-	preset := Preset{Kind: projectSetupPresetKind, Scope: scope, Source: "user", SchemaVersion: 2,
-		Name: name, Description: strings.TrimSpace(body.Description), OwnerProjectID: body.OwnerProjectID,
-		Definition: ProjectSetupPresetDefinition{InterfaceLevel: s.store.GetUserInterfaceLevel(userID), Category: category, Highlights: body.Highlights, Agents: agents, DashboardLayout: layout, Layouts: layouts, Connections: connections}}
-	preset.ID = s.store.availablePresetID(userID, scope, preset.OwnerProjectID, name)
-	if err := validatePresetEnvelope(preset); err != nil {
-		return Preset{}, err
-	}
-	return preset, nil
+	return layouts, connections
 }

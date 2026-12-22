@@ -63,6 +63,10 @@ func (s *Server) handleProjectSystem(w http.ResponseWriter, r *http.Request, pid
 		s.handleSystemRuntime(w, r, pid, uid, op)
 		return
 	}
+	if strings.HasPrefix(op, "system/package") {
+		s.handlePackage(w, r, pid, uid, op)
+		return
+	}
 	if op == "system/apply" {
 		agentAdmissionMu.Lock()
 		defer agentAdmissionMu.Unlock()
