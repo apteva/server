@@ -233,8 +233,16 @@ func TestServerToolListFollowsChangedSet(t *testing.T) {
 	if _, err := s.setAgentServerTools(agent.ID, nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := list(); len(got) != len(projectConversationGatewayTools) {
-		t.Fatalf("unlimited list has %d tools", len(got))
+	// Removing a management tool limit must not reopen the legacy event
+	// bypass. Project agents communicate through the native runtime.
+	var want []string
+	for _, name := range serverToolNames() {
+		if name != "agents_send_event" {
+			want = append(want, name)
+		}
+	}
+	if got := list(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("unlimited list = %v, want %v", got, want)
 	}
 }
 

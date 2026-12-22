@@ -17,6 +17,7 @@ import (
 	"time"
 
 	sdk "github.com/apteva/app-sdk"
+	spec "github.com/apteva/app-sdk/agentsystem"
 )
 
 //go:embed project-presets/*.json
@@ -72,6 +73,7 @@ type ProjectPreset struct {
 	Agents          []ProjectPresetAgent      `json:"agents"`
 	Dashboard       []string                  `json:"dashboard,omitempty"`
 	DashboardLayout []dashboardWidgetInstance `json:"dashboard_layout,omitempty"`
+	Package         *spec.Package             `json:"package,omitempty"`
 }
 
 type projectPresetFile struct {
@@ -931,7 +933,18 @@ func (s *Server) handleProjectPresetApply(w http.ResponseWriter, r *http.Request
 	agentIDs := map[string]int64{}
 	created := []Agent{}
 	existing := []Agent{}
+	imported, notices, err := s.applyPresetPackage(r, projectID, preview)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+		return
+	}
+	warnings = append(warnings, notices...)
 	for _, agent := range preview.Agents {
+		if done := imported[agent.Key]; done.ID != 0 {
+			created = append(created, done)
+			agentIDs[agent.Key] = done.ID
+			continue
+		}
 		var priorID int64
 		lookupErr := s.store.dbQueryRowContext(r.Context(), `SELECT k.agent_id FROM agent_creation_keys k JOIN agents a ON a.id=k.agent_id WHERE k.project_id=? AND k.scope_user_id=0 AND k.idempotency_key=? AND a.project_id=?`, projectID, "preset:"+body.PresetID+":"+agent.Key, projectID).Scan(&priorID)
 		if lookupErr == nil {

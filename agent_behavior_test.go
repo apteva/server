@@ -23,6 +23,13 @@ func TestAgentBehaviorComposition(t *testing.T) {
 		if strings.Count(directive, behaviorStart) != 1 || strings.Count(directive, behaviorEnd) != 1 {
 			t.Fatal("duplicate section", directive)
 		}
+		// Permission rules belong on the tools. Autonomous needs none of it.
+		if want := map[bool]int{true: 0, false: 1}[mode == "autonomous"]; strings.Count(directive, noApprovalNeeded) != want || strings.Contains(directive, "system_propose") {
+			t.Fatalf("wrong pre-approval rule in %s mode", mode)
+		}
+		if mode == "learn" && !strings.Contains(directive, "including read-only actions") {
+			t.Fatal("Learn mode must still ask for unfamiliar reads outside the exception")
+		}
 		if !strings.HasPrefix(directive, base) {
 			t.Fatal("unrelated instructions changed")
 		}
@@ -186,6 +193,31 @@ func TestAgentBehaviorStoppedUpdatesAndValidation(t *testing.T) {
 	a, _ = s.store.GetAgentByID(a.ID)
 	if a.Directive != "" || !strings.Contains(readBehaviorDisk(t, s, a.ID)["directive"].(string), behaviorStart) {
 		t.Fatal("explicit empty directive not handled")
+	}
+}
+
+func TestAgentBehaviorRunningLearnDraftUpgrade(t *testing.T) {
+	s := newTestServer(t)
+	a := behaviorAgent(t, s, "learn")
+	c := attachBehaviorTestCore(t, s, a)
+	c.cfg["directive"] = "Purchasing manager.\n\n" + behaviorStart + "\nPrevious approval guidance.\n" + behaviorEnd
+	if _, err := s.store.db.Exec(`UPDATE agent_behavior_state SET version=6,main_revision=revision,applied_revision=revision WHERE agent_id=?`, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := s.store.agentBehaviorState(a.ID); err != nil || !state.Pending {
+		t.Fatal(state, err)
+	}
+	if err := s.reconcileAgentBehavior(t.Context(), a, s.agents.processes[a.ID].port); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := s.store.agentBehaviorState(a.ID); err != nil || state.Pending || state.Version != behaviorVersion {
+		t.Fatal(state, err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	d := c.cfg["directive"].(string)
+	if a.Mode != "learn" || a.Directive != "Purchasing manager." || c.puts != 1 || !strings.Contains(d, noApprovalNeeded) || strings.Contains(d, "Previous approval guidance") {
+		t.Fatal("upgrade failed to preserve the running role or replace the managed rules", d)
 	}
 }
 
@@ -403,7 +435,7 @@ func TestAgentBehaviorRealCore(t *testing.T) {
 	if _, exists := cfg["mode"]; exists {
 		t.Fatal("core still owns mode", cfg)
 	}
-	if !strings.Contains(cfg["directive"].(string), "instructions (learn)") {
+	if !strings.Contains(cfg["directive"].(string), "instructions (learn)") || !strings.Contains(cfg["directive"].(string), noApprovalNeeded) {
 		t.Fatal(cfg)
 	}
 	w := behaviorRequest(t, s, a.ID, map[string]any{"mode": "cautious"})

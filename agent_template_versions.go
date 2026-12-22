@@ -332,12 +332,16 @@ func (s *Store) agentTemplateLink(agentID int64) (*agentTemplateLink, error) {
 // with baseDirective and baseMode as the values that version set.
 // presetValues are kept for agents a workspace preset rendered.
 func (s *Store) linkAgentToTemplate(agentID int64, templateID string, version int, follow bool, baseDirective, baseMode string, presetValues map[string]string) error {
+	return linkAgentToTemplate(s.dbExec, agentID, templateID, version, follow, baseDirective, baseMode, presetValues)
+}
+
+func linkAgentToTemplate(exec agentExec, agentID int64, templateID string, version int, follow bool, baseDirective, baseMode string, presetValues map[string]string) error {
 	values := ""
 	if len(presetValues) > 0 {
 		encoded, _ := json.Marshal(presetValues)
 		values = string(encoded)
 	}
-	_, err := s.dbExec(`INSERT INTO agent_template_links
+	_, err := exec(`INSERT INTO agent_template_links
 			(agent_id, template_id, version, checked_version, follow_latest, base_directive_etag, base_mode, preset_values_json)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(agent_id) DO UPDATE SET template_id=excluded.template_id, version=excluded.version,
@@ -528,13 +532,18 @@ func (s *Server) applyAgentTemplateVersion(ctx context.Context, agentID int64, v
 		return "", err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`UPDATE agents SET directive=?, mode=?, config=? WHERE id=?`, nextDirective, nextMode, withoutCoreMode(string(configJSON)), agentID); err != nil {
+	next := *inst
+	next.rememberOriginal()
+	next.Directive, next.Mode, next.Config = nextDirective, nextMode, string(configJSON)
+	if err := writeAgent(tx.Exec, &next); err != nil {
 		return "", err
 	}
-	// The server's edit must win over Core's copy even when the stored row
-	// already held these values (Core's learning changed only its own copy).
-	if _, err := tx.Exec(`UPDATE agent_behavior_state SET revision=revision+1, last_error='' WHERE agent_id=?`, agentID); err != nil {
-		return "", err
+	// The trigger already incremented changed rows. A local Core edit can
+	// require reconciliation even when the stored behavior stayed identical.
+	if inst.Directive == next.Directive && inst.Mode == next.Mode {
+		if _, err := tx.Exec(`UPDATE agent_behavior_state SET revision=revision+1, last_error='' WHERE agent_id=?`, agentID); err != nil {
+			return "", err
+		}
 	}
 	history := func(field string, before, after any) error {
 		beforeJSON, _ := json.Marshal(before)
@@ -561,6 +570,7 @@ func (s *Server) applyAgentTemplateVersion(ctx context.Context, agentID int64, v
 	if err := tx.Commit(); err != nil {
 		return "", err
 	}
+	s.store.recordSystemChange(inst.ProjectID, opts.Actor, "Applied template version")
 	log.Printf("[TEMPLATE] agent=%d template=%s version=%d applied", agentID, link.TemplateID, version)
 	updated, err := s.store.GetAgentByID(agentID)
 	if err != nil {

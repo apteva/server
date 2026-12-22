@@ -109,7 +109,7 @@ func startupCallback(req *http.Request) bool {
 		return false
 	}
 	p := req.URL.Path
-	return strings.HasPrefix(p, "/api/apps/callback/") || strings.HasPrefix(p, "/apps/callback/") || p == "/api/telemetry" || p == "/api/telemetry/live" || p == "/api/apps/apteva-server/mcp"
+	return strings.HasPrefix(p, "/api/apps/callback/") || strings.HasPrefix(p, "/apps/callback/") || p == "/api/telemetry" || p == "/api/telemetry/live" || p == "/api/apps/apteva-server/mcp" || p == "/api/apps/apteva-system/mcp"
 }
 func reconnectable(req *http.Request) bool {
 	// These GET subscriptions carry persisted chat state, not an in-flight tool

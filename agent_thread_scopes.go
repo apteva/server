@@ -37,9 +37,8 @@ func (s *Store) BindAgentThreadScope(agentID int64, threadID, projectID string, 
 		if existing != projectID {
 			return false, fmt.Errorf("thread %q is already scoped to another project", threadID)
 		}
-		if _, err := tx.Exec(`UPDATE agent_thread_scopes SET source_install_id=?, updated_at=CURRENT_TIMESTAMP WHERE agent_id=? AND thread_id=?`, sourceInstallID, agentID, threadID); err != nil {
-			return false, err
-		}
+		// Re-ensuring a thread must never transfer the original install's
+		// routing authority to another app in the same project.
 		return false, tx.Commit()
 	case err != sql.ErrNoRows:
 		return false, err

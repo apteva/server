@@ -286,54 +286,21 @@ func (s *Server) handleReplaceGrantsByInstance(w http.ResponseWriter, r *http.Re
 }
 
 func (s *Server) replaceGrantsForInstance(installID, instanceID int64, defaultEffect string, rules []grantRow, creator string) (*grantsResponse, error) {
-	manifest, err := s.loadInstallManifest(installID)
-	if err != nil {
+	if err := s.validateAgentGrants(installID, rules); err != nil {
 		return nil, err
-	}
-	for _, rule := range rules {
-		if err := validateGrantBody(manifest, rule.Effect, rule.Permission); err != nil {
-			return nil, err
-		}
 	}
 	tx, err := s.store.dbBegin()
 	if err != nil {
 		return nil, fmt.Errorf("tx: %w", err)
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`DELETE FROM app_grants WHERE install_id = ? AND agent_id = ?`, installID, instanceID); err != nil {
-		return nil, fmt.Errorf("delete: %w", err)
-	}
-	for _, rule := range rules {
-		resource := rule.Resource
-		if resource == "" {
-			resource = "*"
-		}
-		if _, err := tx.Exec(
-			`INSERT OR IGNORE INTO app_grants(install_id, agent_id, effect, permission, resource, created_by)
-			 VALUES (?, ?, ?, ?, ?, ?)`,
-			installID, instanceID, rule.Effect, rule.Permission, resource, creator,
-		); err != nil {
-			return nil, fmt.Errorf("insert: %w", err)
-		}
-	}
-	if defaultEffect != "" {
-		if defaultEffect != "allow" && defaultEffect != "deny" {
-			return nil, errors.New("default_effect must be allow|deny")
-		}
-		if _, err := tx.Exec(
-			`INSERT INTO app_grant_defaults (install_id, agent_id, default_effect, updated_at)
-			 VALUES (?, ?, ?, CURRENT_TIMESTAMP)
-			 ON CONFLICT(install_id, agent_id) DO UPDATE SET
-			   default_effect=excluded.default_effect,
-			   updated_at=CURRENT_TIMESTAMP`,
-			installID, instanceID, defaultEffect,
-		); err != nil {
-			return nil, fmt.Errorf("update default_effect: %w", err)
-		}
+	if err := writeAgentGrants(tx, installID, instanceID, defaultEffect, rules, creator); err != nil {
+		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit: %w", err)
 	}
+	s.store.recordAgentSystemChange(instanceID, "Updated app permissions")
 	resp, err := s.fetchGrantsForInstance(installID, instanceID)
 	if err != nil {
 		return nil, err
@@ -613,4 +580,51 @@ func getUserName(r *http.Request) string {
 		return strconv.FormatInt(id, 10)
 	}
 	return ""
+}
+
+func (s *Server) validateAgentGrants(installID int64, rules []grantRow) error {
+	manifest, err := s.loadInstallManifest(installID)
+	if err != nil {
+		return err
+	}
+	for _, rule := range rules {
+		if err := validateGrantBody(manifest, rule.Effect, rule.Permission); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+func writeAgentGrants(tx *sql.Tx, installID, instanceID int64, defaultEffect string, rules []grantRow, creator string) error {
+	if _, err := tx.Exec(`DELETE FROM app_grants WHERE install_id = ? AND agent_id = ?`, installID, instanceID); err != nil {
+		return fmt.Errorf("delete: %w", err)
+	}
+	for _, rule := range rules {
+		resource := rule.Resource
+		if resource == "" {
+			resource = "*"
+		}
+		if _, err := tx.Exec(
+			`INSERT OR IGNORE INTO app_grants(install_id, agent_id, effect, permission, resource, created_by)
+			 VALUES (?, ?, ?, ?, ?, ?)`,
+			installID, instanceID, rule.Effect, rule.Permission, resource, creator,
+		); err != nil {
+			return fmt.Errorf("insert: %w", err)
+		}
+	}
+	if defaultEffect != "" {
+		if defaultEffect != "allow" && defaultEffect != "deny" {
+			return errors.New("default_effect must be allow|deny")
+		}
+		if _, err := tx.Exec(
+			`INSERT INTO app_grant_defaults (install_id, agent_id, default_effect, updated_at)
+			 VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+			 ON CONFLICT(install_id, agent_id) DO UPDATE SET
+			   default_effect=excluded.default_effect,
+			   updated_at=CURRENT_TIMESTAMP`,
+			installID, instanceID, defaultEffect,
+		); err != nil {
+			return fmt.Errorf("update default_effect: %w", err)
+		}
+	}
+	return nil
 }

@@ -49,7 +49,7 @@ func labelProjectConversationTools(list []any) {
 	for _, raw := range list {
 		tool, _ := raw.(map[string]any)
 		name, _ := tool["name"].(string)
-		if tool == nil || projectConversationGatewayTools[name] {
+		if tool == nil || projectToolAllowed(name) {
 			continue
 		}
 		description, _ := tool["description"].(string)
@@ -152,8 +152,19 @@ func (s *Server) handlePlatformMCP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if agent.Kind != "platform_helper" {
+		var rpc systemRPC
+		if json.Unmarshal(body, &rpc) == nil && rpc.Method == "tools/call" && helperOperation(rpc.Params.Name).family != 0 {
+			writePlatformGatewayToolError(w, body, deniedRoute())
+			return
+		}
+	}
+	// A staged action requires the same tool grant as an immediate action.
 	if err := s.checkPlatformToolGrant(agent, body); err != nil {
 		writePlatformGatewayToolError(w, body, err)
+		return
+	}
+	if s.interceptRuntimeMCP(w, r, agent, projectID, body) {
 		return
 	}
 
@@ -194,13 +205,31 @@ func (s *Server) handlePlatformMCP(w http.ResponseWriter, r *http.Request) {
 		if json.Unmarshal(response, &reply) == nil {
 			if result, ok := reply["result"].(map[string]any); ok {
 				list, _ := result["tools"].([]any)
+				var state *systemState
+				if projectID != "" {
+					var err error
+					state, err = s.store.routingState(projectID)
+					if err != nil {
+						http.Error(w, "project tools unavailable", http.StatusServiceUnavailable)
+						return
+					}
+				}
 				_, restricted := platformToolPolicy(agent)
-				if projectID != "" || restricted {
+				if projectID != "" || restricted || agent.Kind != "platform_helper" {
 					filtered := make([]any, 0, len(list))
+					enabled := projectID != "" || agent.ProjectID != ""
 					for _, raw := range list {
 						tool, _ := raw.(map[string]any)
 						name, _ := tool["name"].(string)
-						if (projectID == "" || projectConversationGatewayTools[name]) && platformToolAllowed(agent, name) {
+						if op := helperOperation(name); op.family != 0 {
+							if agent.Kind != "platform_helper" || op.hidden || op.family != definitionOps || projectID != "" && s.effectiveRoleOnProject(agent.UserID, projectID).Rank() < ProjectEditor.Rank() {
+								continue
+							}
+						}
+						if (name == "agents_send_event" && enabled) || (state != nil && state.hideDirectTool(name, agent.ID)) {
+							continue
+						}
+						if (projectID == "" || projectToolAllowed(name)) && platformToolAllowed(agent, name) {
 							filtered = append(filtered, raw)
 						}
 					}
@@ -211,6 +240,16 @@ func (s *Server) handlePlatformMCP(w http.ResponseWriter, r *http.Request) {
 						labelProjectConversationTools(list)
 					}
 					list = append(list, helperAppToolDefinitions()...)
+					// Core lists tools before opening a conversation. Only tools/call
+					// carries a trusted thread, so authorize there as well.
+					if projectID == "" || s.effectiveRoleOnProject(agent.UserID, projectID).Rank() >= ProjectEditor.Rank() {
+						for _, t := range systemCatalogs[helperTools].list {
+							if helperOperation(t.Name).family == definitionOps || (state != nil && state.hideDirectTool(t.Name, agent.ID)) {
+								continue
+							}
+							list = append(list, t)
+						}
+					}
 				}
 				result["tools"] = list
 				if agent.Kind != "platform_helper" {
@@ -233,7 +272,7 @@ func (s *Server) scopeProjectGatewayRequest(body []byte, projectID string) ([]by
 	}
 	params, _ := rpc["params"].(map[string]any)
 	name, _ := params["name"].(string)
-	if !projectConversationGatewayTools[name] {
+	if !projectToolAllowed(name) {
 		if alternative := projectConversationToolAlternatives[name]; alternative != "" {
 			return body, fmt.Errorf("tool %q is not available in a project conversation; use %s instead", name, alternative)
 		}

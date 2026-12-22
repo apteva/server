@@ -10,6 +10,7 @@ import (
 )
 
 var presetAgentWidgets = []dashboardWidgetDefinition{
+	{Component: "native:agent-message", Label: "Message agent", SupportedSizes: dashboardWidgetSizes, DefaultSize: "half"},
 	{Component: "native:agent-activity", Label: "Recent activity", SupportedSizes: dashboardWidgetSizes, DefaultSize: "half"},
 	{Component: "native:agent-results", Label: "Recent responses", SupportedSizes: dashboardWidgetSizes, DefaultSize: "half"},
 }

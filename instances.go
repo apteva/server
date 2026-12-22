@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1955,24 +1956,16 @@ func (s *Server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if s.store.GetPlatformRole(userID) != PlatformAdmin {
-		policy, err := s.loadAccessPolicy()
-		if err != nil {
-			http.Error(w, "access policy unavailable", http.StatusServiceUnavailable)
-			return
+	if limit, exceeded, err := s.agentCapacity(userID, body.ProjectID, 1); err != nil {
+		http.Error(w, "access policy unavailable", http.StatusServiceUnavailable)
+		return
+	} else if exceeded {
+		if body.ProjectID == "" {
+			writeJSONStatus(w, http.StatusForbidden, map[string]any{"error": "project_required", "resource": "agents"})
+		} else {
+			writeJSONStatus(w, http.StatusConflict, map[string]any{"error": "resource_limit", "resource": "agents", "limit": limit})
 		}
-		if policy.Limits.AgentsPerProject > 0 && body.ProjectID == "" {
-			writeJSONStatus(w, http.StatusForbidden, map[string]any{
-				"error": "project_required", "resource": "agents",
-			})
-			return
-		}
-		if limit := policy.Limits.AgentsPerProject; limit > 0 && s.store.CountProjectAgents(body.ProjectID, false) >= limit {
-			writeJSONStatus(w, http.StatusConflict, map[string]any{
-				"error": "resource_limit", "resource": "agents", "limit": limit,
-			})
-			return
-		}
+		return
 	}
 	body.IdempotencyKey = strings.TrimSpace(body.IdempotencyKey)
 	if len(body.IdempotencyKey) > 256 || strings.ContainsAny(body.IdempotencyKey, "\r\n\x00") {
@@ -2035,11 +2028,7 @@ func (s *Server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "mode must be autonomous, cautious, or learn", http.StatusBadRequest)
 		return
 	}
-	if s.store.GetPlatformRole(userID) != PlatformAdmin && body.Mode == "autonomous" {
-		if policy, err := s.loadAccessPolicy(); err != nil || !policy.Capabilities.AutonomousScheduling {
-			body.Mode = "cautious"
-		}
-	}
+	body.Mode = s.agentModeAllowedFor(userID, body.Mode)
 	if body.Config == "" {
 		body.Config = "{}"
 	}
@@ -2066,6 +2055,10 @@ func (s *Server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		origin = AgentOrigin{Via: agentOriginAgent, AgentID: creator.ID}
 		if creator.Kind == "platform_helper" {
 			origin.Via = agentOriginHelper
+		}
+		if err := s.requireVersionedCreation(creator, body.ProjectID); err != nil {
+			writeRouteError(w, err)
+			return
 		}
 		if err := s.agentSpawnCheck(creator); err != nil {
 			http.Error(w, err.Error(), http.StatusForbidden)
@@ -2137,37 +2130,43 @@ func (s *Server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Freeze the creation preference even when the agent is created stopped.
-	body.Config = s.applyNewAgentProviderDefault(userID, body.ProjectID, body.Config)
-	createPool := s.GetProviderPool(userID, body.ProjectID)
-	var createConfig map[string]any
-	_ = json.Unmarshal([]byte(body.Config), &createConfig)
-	if raw, ok := createConfig["reasoning"]; ok {
-		effort, err := checkReasoning(raw)
-		if err == nil {
-			selected := effectiveProviderDefault(createPool, configuredAgentDefaultProvider(body.Config))
-			err = prepareInitialReasoning(r.Context(), createPool, createConfig, selected, configuredAgentModelOverride(body.Config, selected), effort)
-			if err == nil && effort != "auto" {
-				encoded, _ := json.Marshal(createConfig)
-				body.Config = string(encoded)
-			}
-		}
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+	includeChannels := body.IncludeChannels != nil && *body.IncludeChannels
+	setup := &agentSetup{server: s, origin: origin, labels: labels, icon: body.Icon, color: body.IconColor, template: templateSelection, installs: selectedAppInstallIDs, memory: memoryBlock, unconscious: body.Unconscious}
+	if templateSelection != nil {
+		setup.templateMode = s.agentModeAllowedFor(userID, templateSelection.Body.Mode)
+	}
+	for _, policy := range body.BoundAppGrants {
+		if !slices.Contains(selectedAppInstallIDs, policy.InstallID) {
+			http.Error(w, "grants require an attached app", 400)
 			return
 		}
+		if err := s.validateAgentGrants(policy.InstallID, policy.Rules); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		setup.grants = append(setup.grants, agentGrant{policy.InstallID, policy.DefaultEffect, policy.Rules, getUserName(r)})
 	}
-	body.Config, err = s.prepareAgentBuiltins(r.Context(), body.Config, createPool)
+	if len(appMCPConfigs)+len(connectionMCPConfigs) > 0 {
+		var cfg map[string]any
+		if json.Unmarshal([]byte(body.Config), &cfg) != nil || cfg == nil {
+			http.Error(w, "invalid agent config", 400)
+			return
+		}
+		servers := mcpMaps(cfg["mcp_servers"])
+		for _, entries := range [][]map[string]any{appMCPConfigs, connectionMCPConfigs} {
+			servers = mutateMCPServers(servers, entries, "add")
+		}
+		cfg["mcp_servers"] = mcpMapsAsAny(servers)
+		body.Config = systemJSON(cfg)
+	}
+	body.Config, err = s.initialAgentConfig(r.Context(), userID, body.ProjectID, body.Config, includeChannels, memoryBlock, body.Unconscious)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, err.Error(), 400)
 		return
 	}
-
-	inst, created, err := s.store.CreateAgentIdempotent(
-		userID, body.Name, body.Directive, body.Mode, body.Config, body.ProjectID, body.IdempotencyKey, optionalProactivity(body.Proactivity),
-	)
+	inst, created, err := s.store.createAgent("user", userID, body.Name, body.Directive, body.Mode, body.Config, body.ProjectID, body.IdempotencyKey, setup, optionalProactivity(body.Proactivity))
 	if err != nil {
-		http.Error(w, "failed to create instance", http.StatusInternalServerError)
+		http.Error(w, "failed to create instance", 500)
 		return
 	}
 	if !created {
@@ -2182,195 +2181,17 @@ func (s *Server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if err := s.store.updateAgentIdentity(inst.ID, nil, &body.Icon, &body.IconColor); err != nil {
-		_ = s.store.DeleteAgent(userID, inst.ID)
-		http.Error(w, "failed to save agent appearance", http.StatusInternalServerError)
-		return
-	}
-	inst.Icon, inst.IconColor = body.Icon, body.IconColor
-	if err := s.store.recordAgentOrigin(inst.ID, origin, labels); err != nil {
-		_ = s.store.DeleteAgent(userID, inst.ID)
-		http.Error(w, "failed to save agent origin", http.StatusInternalServerError)
-		return
-	}
-	// The link's base is what the template version sets, so instructions
-	// edited before creation already count as local changes.
-	if templateSelection != nil {
-		if err := s.store.linkAgentToTemplate(inst.ID, templateSelection.Template.ID, templateSelection.Version,
-			templateSelection.Follow, templateSelection.Body.Directive, s.agentModeAllowedFor(userID, templateSelection.Body.Mode), nil); err != nil {
-			_ = s.store.DeleteAgent(userID, inst.ID)
-			http.Error(w, "link agent to template", http.StatusInternalServerError)
-			return
-		}
-	}
-
-	// Write the operator's effective app selection before startup. App
-	// attachments are part of the creation contract: fail and remove the
-	// not-yet-started agent instead of silently creating it without a default.
 	if len(selectedAppInstallIDs) > 0 {
-		tx, err := s.store.dbBeginTx(r.Context(), nil)
-		if err != nil {
-			_ = s.store.DeleteAgent(userID, inst.ID)
-			http.Error(w, "begin app attachment", http.StatusInternalServerError)
-			return
-		}
-		for _, installID := range selectedAppInstallIDs {
-			if _, err := tx.Exec(
-				`INSERT OR IGNORE INTO app_agent_bindings (install_id, agent_id, enabled) VALUES (?, ?, 1)`,
-				installID, inst.ID,
-			); err != nil {
-				_ = tx.Rollback()
-				_ = s.store.DeleteAgent(userID, inst.ID)
-				http.Error(w, "attach selected app", http.StatusInternalServerError)
-				return
-			}
-		}
-		if err := tx.Commit(); err != nil {
-			_ = s.store.DeleteAgent(userID, inst.ID)
-			http.Error(w, "commit app attachments", http.StatusInternalServerError)
-			return
-		}
-		if len(appMCPConfigs) > 0 {
-			var instCfg map[string]any
-			_ = json.Unmarshal([]byte(inst.Config), &instCfg)
-			if instCfg == nil {
-				instCfg = map[string]any{}
-			}
-			instCfg["mcp_servers"] = mcpMapsAsAny(mutateMCPServers(
-				mcpMaps(instCfg["mcp_servers"]), appMCPConfigs, "add"))
-			out, err := json.Marshal(instCfg)
-			if err != nil {
-				_ = s.store.DeleteAgent(userID, inst.ID)
-				http.Error(w, "encode app attachments", http.StatusInternalServerError)
-				return
-			}
-			inst.Config = string(out)
-		}
-		// Skills are agent-scoped companions to the attached apps. One memory
-		// assignment is shared by main and every existing or future thread.
 		if _, err := s.reconcileAgentAppSkills(inst); err != nil {
 			_ = s.store.DeleteAgent(userID, inst.ID)
-			http.Error(w, "attach app skills", http.StatusInternalServerError)
+			http.Error(w, "attach app skills", 500)
 			return
-		}
-	}
-	// Integration connection picks retain their existing best-effort behavior;
-	// unlike app defaults, they are optional per-agent setup conveniences.
-	if len(body.BoundAppGrants) > 0 {
-		allowedInstalls := map[int64]bool{}
-		for _, id := range selectedAppInstallIDs {
-			allowedInstalls[id] = true
-		}
-		for _, policy := range body.BoundAppGrants {
-			if policy.InstallID <= 0 {
-				log.Printf("[CREATE] skip app grants for invalid install_id=%d agent=%d", policy.InstallID, inst.ID)
-				continue
-			}
-			if len(allowedInstalls) > 0 && !allowedInstalls[policy.InstallID] {
-				log.Printf("[CREATE] skip app grants for unbound install_id=%d agent=%d", policy.InstallID, inst.ID)
-				continue
-			}
-			if _, err := s.replaceGrantsForInstance(
-				policy.InstallID, inst.ID, policy.DefaultEffect, policy.Rules, getUserName(r),
-			); err != nil {
-				log.Printf("[CREATE] app grants install_id=%d agent=%d: %v", policy.InstallID, inst.ID, err)
-			}
-		}
-	}
-	if len(connectionMCPConfigs) > 0 {
-		var instCfg map[string]any
-		if inst.Config != "" {
-			json.Unmarshal([]byte(inst.Config), &instCfg)
-		}
-		if instCfg == nil {
-			instCfg = map[string]any{}
-		}
-		instCfg["mcp_servers"] = mcpMapsAsAny(mutateMCPServers(
-			mcpMaps(instCfg["mcp_servers"]), connectionMCPConfigs, "add"))
-		if out, err := json.Marshal(instCfg); err == nil {
-			inst.Config = string(out)
-		}
-	}
-
-	// Persist the system-MCP opt-out flags on the instance DB row so
-	// Start() picks them up on first (and every subsequent) boot.
-	// Start() reads these from inst.Config, not from disk config.json
-	// (which core owns and rewrites on every run), so the DB row is the
-	// authoritative place for server-side flags.
-	// Replacement default (conversations app): new agents get NO
-	// auto-injected channels/agent-output MCPs — the conversations app
-	// owns the conversation surface, attaching its own MCP through the
-	// normal app-binding path. Explicit include_channels:true still
-	// opts an agent into the legacy system MCPs; existing agents keep
-	// whatever their stored flag says.
-	includeChannels := body.IncludeChannels != nil && *body.IncludeChannels
-	{
-		var instCfg map[string]any
-		if inst.Config != "" {
-			json.Unmarshal([]byte(inst.Config), &instCfg)
-		}
-		if instCfg == nil {
-			instCfg = map[string]any{}
-		}
-		instCfg["include_apteva_server"] = false
-		for _, entry := range mcpMaps(instCfg["mcp_servers"]) {
-			if entry["name"] == platformMCPName {
-				instCfg["include_apteva_server"] = true
-			}
-		}
-		instCfg["include_channels"] = includeChannels
-		if body.Unconscious != nil {
-			instCfg["unconscious"] = *body.Unconscious
-		}
-		if memoryBlock != nil {
-			setMemoryConfig(instCfg, memoryBlock)
-		}
-		if out, err := json.Marshal(instCfg); err == nil {
-			inst.Config = string(out)
 		}
 	}
 	if err := s.syncChannelsCapabilityMemoryDisk(inst.ID, includeChannels); err != nil {
 		log.Printf("[CAPABILITY-MEMORY] create sync agent=%d include_channels=%v: %v", inst.ID, includeChannels, err)
 	}
-	// Persist the fully assembled initial config before any early return from
-	// the provider/start gates below.
-	if err := s.store.UpdateAgent(inst); err != nil {
-		http.Error(w, "persist initial agent config", http.StatusInternalServerError)
-		return
-	}
-	// A stopped agent's MCP set is read from its saved config.json (detail
-	// page, later attach and detach), so the agent may stay stopped below:
-	// seed the attachments there too. Start merges the same entries by name.
-	if err := s.seedSavedAgentMCPServers(inst); err != nil {
-		log.Printf("[CREATE] seed saved MCP servers agent=%d: %v", inst.ID, err)
-		http.Error(w, "persist initial agent config", http.StatusInternalServerError)
-		return
-	}
-	// Core reads its memory level and the older learner switch from config.json
-	// at boot, and Start builds that file from disk, so both are written there
-	// before the first start.
-	if memoryBlock != nil || body.Unconscious != nil {
-		unlock := s.lockAgentConfig(inst.ID)
-		err := s.writeStoppedConfigAtomic(inst.ID, func(saved map[string]any) error {
-			if memoryBlock != nil {
-				setMemoryConfig(saved, memoryBlock)
-			} else {
-				setBackgroundMemoryConfig(saved, *body.Unconscious)
-			}
-			return nil
-		})
-		unlock()
-		if err != nil {
-			log.Printf("[CREATE] seed memory level agent=%d: %v", inst.ID, err)
-			http.Error(w, "persist initial agent config", http.StatusInternalServerError)
-			return
-		}
-	}
-
-	s.agentActivity(r, inst, "created", "", 0)
-	for _, id := range selectedAppInstallIDs {
-		s.agentActivity(r, inst, "attachment.added", "app", id)
-	}
+	s.agentChangeActivity(inst, "created", s.agentActivityActor(r), "", map[int64]bool{})
 	// Start unless explicitly disabled. P1 fix: refuse to start when
 	// the user has no LLM provider configured for this project. The
 	// agent row is still created (status=stopped) so the operator can

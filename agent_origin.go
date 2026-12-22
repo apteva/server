@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -70,6 +71,10 @@ func validAgentLabels(labels map[string]string) (map[string]string, error) {
 // recordAgentOrigin writes the creation facts. It never overwrites an origin:
 // an idempotent replay of agents_create keeps the first one.
 func (s *Store) recordAgentOrigin(agentID int64, origin AgentOrigin, labels map[string]string) error {
+	return recordAgentOrigin(s.dbExec, agentID, origin, labels)
+}
+
+func recordAgentOrigin(exec agentExec, agentID int64, origin AgentOrigin, labels map[string]string) error {
 	encoded := "{}"
 	if len(labels) > 0 {
 		raw, err := json.Marshal(labels)
@@ -78,7 +83,7 @@ func (s *Store) recordAgentOrigin(agentID int64, origin AgentOrigin, labels map[
 		}
 		encoded = string(raw)
 	}
-	_, err := s.dbExec(`INSERT INTO agent_meta(agent_id, created_via, created_by_agent_id, labels) VALUES(?,?,?,?)
+	_, err := exec(`INSERT INTO agent_meta(agent_id, created_via, created_by_agent_id, labels) VALUES(?,?,?,?)
 		ON CONFLICT(agent_id) DO NOTHING`, agentID, origin.Via, origin.AgentID, encoded)
 	return err
 }
@@ -236,7 +241,10 @@ func (s *Store) agentChildCount(agentID int64) (int, error) {
 }
 
 func (s *Store) agentAppInstallIDs(agentID int64) (map[int64]bool, error) {
-	rows, err := s.dbQuery(`SELECT install_id FROM app_agent_bindings WHERE agent_id=? AND enabled=1`, agentID)
+	return readAgentInstallIDs(s.dbQuery, agentID)
+}
+func readAgentInstallIDs(query func(string, ...any) (*sql.Rows, error), agentID int64) (map[int64]bool, error) {
+	rows, err := query(`SELECT install_id FROM app_agent_bindings WHERE agent_id=? AND enabled=1`, agentID)
 	if err != nil {
 		return nil, err
 	}

@@ -318,27 +318,6 @@ func (s *Server) connectionMCPConfigsForCreate(userID int64, inst *Agent, connec
 	return configs, nil
 }
 
-// seedSavedAgentMCPServers copies the MCP entries of a new agent's DB config
-// into its saved config.json, where a stopped agent's MCP set is read from.
-func (s *Server) seedSavedAgentMCPServers(inst *Agent) error {
-	var cfg map[string]any
-	if strings.TrimSpace(inst.Config) != "" {
-		if err := json.Unmarshal([]byte(inst.Config), &cfg); err != nil {
-			return fmt.Errorf("decode agent config: %w", err)
-		}
-	}
-	servers := mcpMaps(cfg["mcp_servers"])
-	if len(servers) == 0 {
-		return nil
-	}
-	unlock := s.lockAgentConfig(inst.ID)
-	defer unlock()
-	return s.writeStoppedConfigAtomic(inst.ID, func(saved map[string]any) error {
-		saved["mcp_servers"] = mcpMapsAsAny(mutateMCPServers(mcpMaps(saved["mcp_servers"]), servers, "add"))
-		return nil
-	})
-}
-
 func mutateMCPServers(current, selected []map[string]any, action string) []map[string]any {
 	switch action {
 	case "set":
@@ -927,6 +906,15 @@ func mcpConfigsEqual(a, b map[string]any) bool {
 // MCP-capable apps. Bindings for UI/worker-only apps are preserved because
 // those apps intentionally have no mcp_servers row.
 func (s *Server) syncAppBindingsFromMCPServers(agentID int64, projectID string, value any) error {
+	if err := s.reconcileAppBindingsFromMCPServers(agentID, projectID, value); err != nil {
+		return err
+	}
+	s.store.recordSystemChange(projectID, 0, "Changed agent capabilities")
+	return nil
+}
+
+// Startup rebuilds the index without checkpointing partially rebuilt projects.
+func (s *Server) reconcileAppBindingsFromMCPServers(agentID int64, projectID string, value any) error {
 	wanted := map[int64]bool{}
 	for _, entry := range mcpMaps(value) {
 		rawURL, _ := entry["url"].(string)
@@ -952,24 +940,15 @@ func (s *Server) syncAppBindingsFromMCPServers(agentID int64, projectID string, 
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`
-		DELETE FROM app_agent_bindings
-		WHERE agent_id=? AND install_id IN (
-			SELECT CAST(SUBSTR(upstream_id, 5) AS INTEGER)
-			FROM mcp_servers
-			WHERE source='app' AND upstream_id LIKE 'app:%'
-			  AND (COALESCE(project_id,'')='' OR project_id=?)
-		)`, agentID, projectID); err != nil {
+	var installs []int64
+	for id := range wanted {
+		installs = append(installs, id)
+	}
+	if err := writeAgentBindings(tx, agentID, projectID, installs, replaceMCPBindings); err != nil {
 		return err
 	}
-	for installID := range wanted {
-		if _, err := tx.Exec(`
-			INSERT INTO app_agent_bindings(install_id, agent_id, enabled)
-			VALUES(?, ?, 1)
-			ON CONFLICT(install_id, agent_id) DO UPDATE SET enabled=1`,
-			installID, agentID); err != nil {
-			return err
-		}
+	if err := indexSystemConnections(tx, agentID, mcpMaps(value)); err != nil {
+		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return err
@@ -1024,7 +1003,7 @@ func (s *Server) reconcileAllAgentAppBindings() {
 			log.Printf("[MCP-BIND] read agent=%d config: %v", id, err)
 			continue
 		}
-		if err := s.syncAppBindingsFromMCPServers(id, inst.ProjectID, mcpMapsAsAny(servers)); err != nil {
+		if err := s.reconcileAppBindingsFromMCPServers(id, inst.ProjectID, mcpMapsAsAny(servers)); err != nil {
 			log.Printf("[MCP-BIND] reconcile agent=%d: %v", id, err)
 		}
 	}
@@ -1073,4 +1052,44 @@ func (s *Server) appMCPConfigsForInstallIDs(userID int64, inst *Agent, installID
 		return nil, nil, err
 	}
 	return validIDs, configs, nil
+}
+
+type bindingMode int
+
+const (
+	addBindings bindingMode = iota
+	replaceMCPBindings
+	replacePublicBindings
+)
+
+// MCP reconciliation preserves UI-only bindings. A full portable replacement
+// also covers UI-only apps but never detaches private installations.
+func writeAgentBindings(tx *sql.Tx, agentID int64, projectID string, installs []int64, mode bindingMode) error {
+	switch mode {
+	case replacePublicBindings:
+		if _, err := tx.Exec("DELETE FROM app_agent_bindings WHERE agent_id=? AND install_id IN (SELECT id FROM app_installs WHERE private=0)", agentID); err != nil {
+			return err
+		}
+	case replaceMCPBindings:
+		if _, err := tx.Exec(`
+		DELETE FROM app_agent_bindings
+		WHERE agent_id=? AND install_id IN (
+			SELECT CAST(SUBSTR(upstream_id, 5) AS INTEGER)
+			FROM mcp_servers
+			WHERE source='app' AND upstream_id LIKE 'app:%'
+			  AND (COALESCE(project_id,'')='' OR project_id=?)
+		)`, agentID, projectID); err != nil {
+			return err
+		}
+	}
+	for _, installID := range installs {
+		if _, err := tx.Exec(`
+			INSERT INTO app_agent_bindings(install_id, agent_id, enabled)
+			VALUES(?, ?, 1)
+			ON CONFLICT(install_id, agent_id) DO UPDATE SET enabled=1`,
+			installID, agentID); err != nil {
+			return err
+		}
+	}
+	return nil
 }

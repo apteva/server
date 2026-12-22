@@ -792,6 +792,11 @@ func (s *Server) handleAppProxy(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	var systemCallerToken string
+	if isAppMCPCall && signedAgentID > 0 && !rerouted && activityTool != "" && effectiveProjectID != "" {
+		systemCallerToken = s.beginSystemCall(r.Context(), entry.InstallID, effectiveProjectID, signedAgentID, r.Header.Get("X-Apteva-Caller-Thread"))
+		defer s.systemCallers.Delete(systemCallerToken)
+	}
 	var asyncReq *appMCPAsyncRequest
 	if tail == "/mcp" && r.Method == http.MethodPost {
 		asyncReq = s.inspectAppMCPAsyncRequest(entry, r, effectiveProjectID)
@@ -851,6 +856,10 @@ func (s *Server) handleAppProxy(w http.ResponseWriter, r *http.Request) {
 		req.Header.Del(sdk.HeaderBoundCallerAppName)
 		req.Header.Del(sdk.HeaderTrustedPrincipal)
 		req.Header.Del(sdk.HeaderTrustedPrincipalSignature)
+		req.Header.Del(sdk.HeaderSystemCaller)
+		if systemCallerToken != "" {
+			req.Header.Set(sdk.HeaderSystemCaller, systemCallerToken)
+		}
 		// Named app MCP profiles were abandoned. Scrub the old header so
 		// sidecars built with the short-lived SDK implementation cannot split
 		// their tool surface when reached through a current server.

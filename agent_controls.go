@@ -14,6 +14,10 @@ const (
 	agentControlInitiative   = "initiative.level"
 )
 
+// noApprovalNeeded marks the native tools that Learn and Cautious agents may
+// always use. The mark lives on the tool, so no mode text has to list names.
+const noApprovalNeeded = "No approval needed"
+
 type agentControlDefinition struct {
 	Key         string
 	Visibility  string
@@ -41,6 +45,9 @@ var agentControlRegistry = []agentControlDefinition{
 				rule = "Learn: before using an unfamiliar combination of tool and scope, including read-only actions, explain what you intend to do and request approval through an available user communication channel. Wait for approval. You may reuse approval only for the same tool and approved scope when that approval is still available in your context; ask again if uncertain. This instruction does not provide a dedicated safety-profile memory store."
 			default:
 				rule = "Autonomous: proceed independently within the assigned scope and available permissions. Clarify material uncertainty and respect explicit approval requirements and user constraints."
+			}
+			if values.Mode == "learn" || values.Mode == "cautious" {
+				rule += "\nTools whose description says \"" + noApprovalNeeded + "\" are pre-approved. Use them without asking, even the first time."
 			}
 			return "Server-managed behavior instructions (" + values.Mode + "). These are instructions, not enforced approval gates.\n" + rule
 		},

@@ -166,15 +166,21 @@ func queueAppEventTargets(tx *sql.Tx, ev AppEvent, key string) error {
 		if !eventPatternMatches(t.topic, ev.Topic) {
 			continue
 		}
-		event := sdk.Event{Event: sdk.AppBusDeliveryEvent, SourceApp: ev.App, SourceInstallID: ev.InstallID, ProjectID: ev.ProjectID, Data: map[string]any{"event_id": key, "subscription_key": t.key, "revision": t.revision, "topic": ev.Topic, "occurred_at": ev.Time, "data": json.RawMessage(ev.Data)}}
-		raw, err := json.Marshal(event)
-		if err != nil {
+		if err := queueAppEventTarget(tx, ev, key, t.install, t.key, t.revision); err != nil {
 			return err
 		}
-		_, err = tx.Exec(`INSERT INTO app_event_target_outbox(install_id,project_id,subscription_key,revision,event_id,event_json,created_at) VALUES(?,?,?,?,?,?,?)`, t.install, ev.ProjectID, t.key, t.revision, key, string(raw), time.Now().Unix())
-		if err != nil {
-			return err
-		}
+	}
+	return nil
+}
+func queueAppEventTarget(tx *sql.Tx, ev AppEvent, key string, install int64, subscription string, revision int) error {
+	event := sdk.Event{Event: sdk.AppBusDeliveryEvent, SourceApp: ev.App, SourceInstallID: ev.InstallID, ProjectID: ev.ProjectID, Data: map[string]any{"event_id": key, "subscription_key": subscription, "revision": revision, "topic": ev.Topic, "occurred_at": ev.Time, "data": json.RawMessage(ev.Data)}}
+	raw, err := json.Marshal(event)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO app_event_target_outbox(install_id,project_id,subscription_key,revision,event_id,event_json,created_at) VALUES(?,?,?,?,?,?,?)`, install, ev.ProjectID, subscription, revision, key, string(raw), time.Now().Unix())
+	if err != nil {
+		return err
 	}
 	return nil
 }
@@ -220,18 +226,26 @@ func (d *AppEventDispatcher) deliverAppEventTarget(ctx context.Context, id int64
 	if err != nil {
 		return
 	}
-	var enabled, currentRevision int
-	err = db.QueryRow(`SELECT enabled,revision FROM app_event_targets WHERE install_id=? AND project_id=? AND subscription_key=?`, install, project, key).Scan(&enabled, &currentRevision)
-	if err == sql.ErrNoRows || (err == nil && (enabled == 0 || revision != currentRevision)) {
-		db.Exec(`UPDATE app_event_target_outbox SET status='canceled' WHERE id=?`, id)
-		return
-	}
+	var event sdk.Event
+	err = json.Unmarshal([]byte(raw), &event)
+	event.DeliveryID = fmt.Sprintf("app-target-%d", id)
 	if err == nil {
-		var event sdk.Event
-		err = json.Unmarshal([]byte(raw), &event)
-		event.DeliveryID = fmt.Sprintf("app-target-%d", id)
-		if err == nil && !d.server.eventSourceAllowed(install, event.SourceInstallID, project) {
-			err = errors.New("event source no longer accessible")
+		if key == sdk.SystemReplySubscription {
+			err = d.server.authorizeSystemReply(install, project, event)
+		} else {
+			var enabled, currentRevision int
+			err = db.QueryRow(`SELECT enabled,revision FROM app_event_targets WHERE install_id=? AND project_id=? AND subscription_key=?`, install, project, key).Scan(&enabled, &currentRevision)
+			if err == nil && (enabled == 0 || revision != currentRevision) {
+				err = sql.ErrNoRows
+			}
+			if err == nil && !d.server.eventSourceAllowed(install, event.SourceInstallID, project) {
+				err = errors.New("event source no longer accessible")
+			}
+		}
+		var route routeError
+		if errors.Is(err, sql.ErrNoRows) || errors.As(err, &route) && route.status == 403 {
+			db.Exec(`UPDATE app_event_target_outbox SET status='canceled' WHERE id=?`, id)
+			return
 		}
 		if err == nil {
 			err = d.server.postAppEventTarget(ctx, install, event)
