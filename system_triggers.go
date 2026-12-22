@@ -8,11 +8,12 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	spec "github.com/apteva/app-sdk/agentsystem"
 )
 
-// Triggers are the project's lasting subscriptions, described by capability
+// Event triggers are the project's lasting subscriptions, described by capability
 // instead of by install. The subscriptions table stays the only live record.
 // Waits that expire or fire once belong to a running task and are left out.
 
@@ -28,6 +29,12 @@ type triggerChange struct {
 	Row     *triggerRow
 	Next    *spec.Trigger
 	Install int64
+	// User owns a time trigger.
+	User int64
+}
+
+func (c triggerChange) schedule() bool {
+	return c.Next != nil && c.Next.Schedule != nil || c.Next == nil && c.Row.Trigger.Schedule != nil
 }
 
 // sameTrigger ignores what may change without a new subscription.
@@ -43,12 +50,25 @@ func normalTrigger(t spec.Trigger) spec.Trigger {
 	if len(t.Match) == 0 {
 		t.Match = nil
 	}
+	if t.Schedule != nil {
+		v := *t.Schedule
+		v.On = nil
+		for _, day := range spec.Weekdays {
+			if slices.Contains(t.Schedule.On, day) {
+				v.On = append(v.On, day)
+			}
+		}
+		t.Schedule, t.Events = &v, nil
+	}
 	return t
 }
 
 func (st *systemState) readTriggers(tx *sql.Tx, pid string) error {
 	prior := st.Doc.Triggers
 	st.Doc.Triggers, st.triggers = nil, map[string]triggerRow{}
+	if err := st.readSchedules(tx, pid); err != nil {
+		return err
+	}
 	aliases := map[int64]string{}
 	for k, a := range st.Rows {
 		aliases[a.ID] = k
@@ -174,6 +194,10 @@ func (s *Server) planTriggers(uid int64, pid string, st *systemState, p *systemP
 		}
 	}
 	for _, k := range keys {
+		if next[k].Schedule != nil {
+			used[k] = s.planSchedule(uid, st, p, k, next[k]) || used[k]
+			continue
+		}
 		// A renamed key is still the same trigger.
 		for _, other := range slices.Sorted(maps.Keys(st.triggers)) {
 			if row := st.triggers[other]; live[k] == nil && !used[other] && sameTrigger(row.Trigger, next[k]) {
@@ -214,7 +238,7 @@ func (s *Server) planTriggers(uid int64, pid string, st *systemState, p *systemP
 			continue
 		}
 		row := st.triggers[k]
-		if systemAgentBindingMap(st.Doc)[row.Trigger.Capability].Type != "app" {
+		if row.Trigger.Schedule == nil && systemAgentBindingMap(st.Doc)[row.Trigger.Capability].Type != "app" {
 			p.problem("triggers.%s: remove the webhook on the page of the agent, or set paused", k)
 			continue
 		}
@@ -227,6 +251,12 @@ func (p *systemPlan) applyTriggers(tx *sql.Tx, pid string, rows map[string]*Agen
 	for _, c := range p.Triggers {
 		var err error
 		switch {
+		case c.schedule():
+			var agent *Agent
+			if c.Next != nil {
+				agent = rows[c.Next.Agent]
+			}
+			err = applySchedule(tx, pid, c, agent, time.Now())
 		case c.Next == nil:
 			_, err = tx.Exec("DELETE FROM subscriptions WHERE id=?", c.Row.ID)
 		case c.Row != nil:

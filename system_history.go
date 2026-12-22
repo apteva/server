@@ -106,11 +106,22 @@ func (s *Server) handleSystemRuntime(w http.ResponseWriter, r *http.Request, pid
 		return
 	}
 	switch op {
+	case "system/news":
+		v, e := s.store.ownerNews(r.Context(), pid)
+		if e != nil {
+			writeRouteError(w, e)
+			return
+		}
+		writeJSON(w, v)
+		return
 	case "system/work":
 		s.handleSystemWork(w, r, pid, uid)
 		return
 	case "system/requests":
 		s.handleOwnerRequests(w, r, pid, uid)
+		return
+	case "system/schedules":
+		s.handleSchedules(w, r, pid, uid)
 		return
 	case "system/budgets":
 		s.handleBudgets(w, r, pid)
@@ -161,6 +172,27 @@ func (s *Server) handleSystemRuntime(w http.ResponseWriter, r *http.Request, pid
 	http.Error(w, "unsupported runtime operation", 405)
 }
 
+// ownerNews is what agents told the owner while nobody waited for
+// it: messages, and answers to scheduled messages.
+func (s *Store) ownerNews(ctx context.Context, pid string) (spec.History, error) {
+	out := spec.History{Interactions: []spec.Interaction{}}
+	rows, err := s.dbQueryContext(ctx, `SELECT `+interactionColumns+` FROM system_interactions WHERE project_id=? AND recipient_id=0
+ AND (action='send' AND json_extract(envelope,'$.to')='`+spec.Owner+`' OR action='reply' AND json_extract(envelope,'$.to')='`+spec.Scheduler+`')
+ AND json_extract(envelope,'$.simulation_id') IS NULL ORDER BY seq DESC LIMIT 20`, pid)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		x, err := scanInteraction(rows)
+		if err != nil {
+			return out, err
+		}
+		out.Interactions = append(out.Interactions, x.Interaction)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) interactionHistory(ctx context.Context, pid, trace, before string, agent int64) (spec.History, error) {
 	return s.filteredInteractionHistory(ctx, pid, trace, before, agent, 0)
 }
@@ -179,11 +211,14 @@ func (s *Store) filteredInteractionHistory(ctx context.Context, pid, trace, befo
 	}
 	// Scope the entire exchange to the authenticated operator's input, including
 	// replies and delegations whose sender is an agent. Never match by name.
+	// What the agent tells or asks the owner, and its scheduled work, belongs to
+	// the same conversation.
 	if operator > 0 {
-		query += ` AND EXISTS (SELECT 1 FROM system_interactions root
+		query += ` AND (json_extract(envelope,'$.to') IN ('` + spec.Owner + `','` + spec.Scheduler + `')
+			OR json_extract(envelope,'$.from') IN ('` + spec.Owner + `','` + spec.Scheduler + `') OR EXISTS (SELECT 1 FROM system_interactions root
 			WHERE root.project_id=system_interactions.project_id AND root.trace_id=system_interactions.trace_id
 			AND root.action='receive' AND root.recipient_id=? AND root.sender_id=0
-			AND json_extract(root.envelope,'$.from')='@operator' AND json_extract(root.envelope,'$.user_id')=?)`
+			AND json_extract(root.envelope,'$.from')='@operator' AND json_extract(root.envelope,'$.user_id')=?))`
 		args = append(args, agent, operator)
 	}
 	if before != "" {

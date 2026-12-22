@@ -55,7 +55,7 @@ func runtimeTools(helper bool) []toolDef {
 		list[i].Annotations = map[string]any{"readOnlyHint": true}
 	}
 	desc := map[string]string{
-		"send":     "Send a one-way message to a permitted agent.",
+		"send":     "Send a one-way message to a permitted agent, or to @owner. Write to @owner when a result or problem matters to the owner and nobody asked for it. Do not report routine steps, and answer a received message with system_reply instead.",
 		"request":  "Ask a permitted agent, or @owner, for an asynchronous answer. Ask @owner only for decisions, approvals or facts that nobody else can give, and ask before you report work as blocked. If a rule makes a tool wait for the owner, just call the tool: the Server holds the call and asks for you. " + noApprovalNeeded + " when your role instructions call for this handoff. Wait for a system reply event.",
 		"delegate": "Delegate work to a permitted agent. " + noApprovalNeeded + " when your role instructions call for this handoff. Actions the teammate takes keep their own approval rules. Wait for its reply before reporting completion.",
 		"reply":    "Return one answer to the original requester of a received request, delegation or input. Use its interaction ID as parent_id. " + noApprovalNeeded + " for the answer itself.",
@@ -82,6 +82,9 @@ func runtimeTools(helper bool) []toolDef {
 			required = append(required, "parent_id")
 		case "delegate":
 			args["to"], args["title"], args["due"] = str("Recipient agent key."), str("Short name of the work."), str("Deadline, RFC 3339. Only if one is needed.")
+			required = append(required, "to")
+		case "send":
+			args["to"] = str("Recipient agent key or @owner.")
 			required = append(required, "to")
 		case "request":
 			args["to"] = str("Recipient agent key or @owner.")

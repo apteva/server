@@ -66,6 +66,9 @@ func (s *Server) followHandoffs(ctx context.Context) {
 		if err := s.followWork(ctx, scope); err != nil && ctx.Err() == nil {
 			log.Printf("[AGENT-EVENTS] follow work: %v", err)
 		}
+		if err := s.followSchedules(ctx, scope, time.Now()); err != nil && ctx.Err() == nil {
+			log.Printf("[SCHEDULE] follow: %v", err)
+		}
 		if err := s.followBudgets(ctx, scope, time.Now()); err != nil && ctx.Err() == nil {
 			log.Printf("[BUDGET] follow: %v", err)
 		}

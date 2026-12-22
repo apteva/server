@@ -121,9 +121,16 @@ func (r *simulationRun) playInputs() error {
 		if err := r.ctx.Err(); err != nil {
 			return err
 		}
-		if in.After != "" {
-			delay, _ := time.ParseDuration(in.After)
-			if _, err := r.env.clock.Advance(r.env.clock.Now().Add(delay)); err != nil {
+		trigger, timed := r.timeTrigger(in)
+		if in.After != "" || timed {
+			// Without a delay, a time trigger comes at its next time.
+			at := r.env.clock.Now()
+			if delay, _ := time.ParseDuration(in.After); delay > 0 {
+				at = at.Add(delay)
+			} else {
+				at = trigger.Schedule.Next(at)
+			}
+			if _, err := r.env.clock.Advance(at); err != nil {
 				return err
 			}
 			if err := r.tick(); err != nil {
@@ -140,14 +147,26 @@ func (r *simulationRun) playInputs() error {
 			r.report.Inputs = append(r.report.Inputs, spec.InputReceipt{Number: n, Kind: in.Kind, Agent: to, Topic: in.Topic, Source: in.Source, Time: r.env.clock.Now().UTC().Format(time.RFC3339Nano)})
 			return r.awaitFixture()
 		}
-		x, err := r.deliverInput(n, in)
+		var x spec.Interaction
+		var err error
+		if timed {
+			var skipped string
+			if x, skipped, err = r.scheduleInput(n, in, trigger); err == nil {
+				r.received(n, to, in, x.ID)
+				r.report.Inputs[len(r.report.Inputs)-1].Skipped = skipped
+			}
+		} else {
+			x, err = r.deliverInput(n, in)
+		}
 		if err != nil {
 			return err
 		}
 		if i == 0 {
 			ids["input"] = x
 		}
-		latest[to] = x
+		if x.ID != "" {
+			latest[to] = x
+		}
 		if err := r.checkBudgets(); err != nil {
 			return err
 		}

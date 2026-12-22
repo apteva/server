@@ -1,0 +1,258 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	_ "time/tzdata" // Small container images have no time zone files.
+
+	spec "github.com/apteva/app-sdk/agentsystem"
+)
+
+// A time trigger sends a message at set times. It has no event source, so it
+// has its own table. next_at is the claim: a time stays due until its message
+// is recorded, and all the times missed while nobody could work count as one.
+const timeTriggerSchema = `
+CREATE TABLE IF NOT EXISTS agent_schedules(
+ id TEXT PRIMARY KEY,
+ project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+ agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+ user_id INTEGER NOT NULL,
+ name TEXT NOT NULL,
+ data TEXT NOT NULL,
+ enabled INTEGER NOT NULL DEFAULT 1,
+ next_at INTEGER NOT NULL,
+ last_at INTEGER NOT NULL DEFAULT 0,
+ skipped_at INTEGER NOT NULL DEFAULT 0,
+ UNIQUE(project_id,name));
+CREATE INDEX IF NOT EXISTS agent_schedules_due ON agent_schedules(next_at) WHERE enabled=1;
+`
+
+type agentSchedule struct {
+	id, project, name     string
+	user, agent           int64
+	next, last, skippedAt int64
+	trigger               spec.Trigger
+}
+
+func readSchedules(query func(string, ...any) (*sql.Rows, error), where string, args ...any) ([]agentSchedule, error) {
+	rows, err := query(`SELECT id,project_id,name,user_id,agent_id,data,enabled,next_at,last_at,skipped_at FROM agent_schedules WHERE `+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []agentSchedule
+	for rows.Next() {
+		var x agentSchedule
+		var data string
+		var enabled bool
+		if err := rows.Scan(&x.id, &x.project, &x.name, &x.user, &x.agent, &data, &enabled, &x.next, &x.last, &x.skippedAt); err != nil {
+			return nil, err
+		}
+		if json.Unmarshal([]byte(data), &x.trigger) != nil || x.trigger.Schedule == nil {
+			return nil, fmt.Errorf("invalid stored schedule %s", x.name)
+		}
+		x.trigger.Paused = !enabled
+		out = append(out, x)
+	}
+	return out, rows.Err()
+}
+
+func (st *systemState) readSchedules(tx *sql.Tx, pid string) error {
+	list, err := readSchedules(tx.Query, "project_id=? ORDER BY name", pid)
+	for _, x := range list {
+		if x.trigger.Agent = st.alias(x.agent); x.trigger.Agent != "" {
+			st.triggers[x.name] = triggerRow{ID: x.id, User: x.user, Trigger: x.trigger}
+		}
+	}
+	return err
+}
+
+func (s *Server) planSchedule(uid int64, st *systemState, p *systemPlan, k string, next spec.Trigger) (used bool) {
+	change := triggerChange{Key: k, Next: &next, User: uid}
+	if a := st.Rows[next.Agent]; a != nil {
+		change.User = a.UserID
+	}
+	row, ok := st.triggers[k]
+	if used = ok && row.Trigger.Schedule != nil; used {
+		if systemJSON(row.Trigger) == systemJSON(next) {
+			return true
+		}
+		change.Row = &row
+	}
+	sameTime := used && systemJSON(row.Trigger.Schedule) == systemJSON(next.Schedule)
+	if !sameTime && s.agentModeAllowedFor(change.User, "autonomous") != "autonomous" {
+		p.problem("triggers.%s: this server does not allow scheduled messages", k)
+		return used
+	}
+	p.Triggers = append(p.Triggers, change)
+	return used
+}
+
+func applySchedule(tx *sql.Tx, pid string, c triggerChange, agent *Agent, now time.Time) error {
+	if c.Next == nil {
+		_, err := tx.Exec("DELETE FROM agent_schedules WHERE id=?", c.Row.ID)
+		return err
+	}
+	if agent == nil {
+		return errSystemConflict
+	}
+	t := *c.Next
+	next := t.Schedule.Next(now).Unix()
+	t.Agent, t.Paused = "", false // The columns hold both.
+	if c.Row == nil {
+		_, err := tx.Exec("INSERT INTO agent_schedules(id,project_id,agent_id,user_id,name,data,enabled,next_at) VALUES(?,?,?,?,?,?,?,?)",
+			rand.Text(), pid, agent.ID, c.User, c.Key, systemJSON(t), !c.Next.Paused, next)
+		return err
+	}
+	// Another text or agent does not move the next time. A pause does: what came
+	// due meanwhile is not sent later.
+	keep := !c.Row.Trigger.Paused && systemJSON(c.Row.Trigger.Schedule) == systemJSON(c.Next.Schedule)
+	_, err := tx.Exec("UPDATE agent_schedules SET agent_id=?,user_id=?,data=?,enabled=?,next_at=CASE WHEN ? THEN next_at ELSE ? END WHERE id=?",
+		agent.ID, c.User, systemJSON(t), !c.Next.Paused, keep, next, c.Row.ID)
+	return err
+}
+
+// followSchedules sends what is due. An agent that is stopped or paused gets
+// one message once it works again.
+func (s *Server) followSchedules(ctx context.Context, scope handoffScope, now time.Time) error {
+	due, err := readSchedules(s.store.dbQuery, "enabled=1 AND next_at<=? ORDER BY next_at LIMIT 500", now.Unix())
+	if err != nil {
+		return err
+	}
+	for _, x := range due {
+		if err := s.followSchedule(ctx, scope, x, now); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			log.Printf("[SCHEDULE] project %s trigger %s: %v", x.project, x.name, err)
+		}
+	}
+	return nil
+}
+
+func (s *Server) followSchedule(ctx context.Context, scope handoffScope, x agentSchedule, now time.Time) error {
+	st, err := s.store.deliveryState(x.project)
+	if err != nil {
+		return err
+	}
+	x.trigger.Agent = st.alias(x.agent)
+	if !scope.canWork(s, st.Rows[x.trigger.Agent]) {
+		return nil
+	}
+	column := "last_at"
+	actor := interactionActor{user: x.user, trigger: x.name, key: "schedule-" + x.id + "-" + strconv.FormatInt(x.next, 10)}
+	if _, err = s.sendScheduled(ctx, x.project, actor, x.trigger); errors.Is(err, errWorkOpen) {
+		column = "skipped_at"
+	} else if err != nil {
+		return err
+	}
+	// A change of the trigger meanwhile has set its own next time.
+	_, err = s.store.dbExec("UPDATE agent_schedules SET next_at=?,"+column+"=? WHERE id=? AND next_at=?", x.trigger.Schedule.Next(now).Unix(), now.Unix(), x.id, x.next)
+	return err
+}
+
+var errWorkOpen = routeError{409, "the work of the time before is still open"}
+
+// sendScheduled is the same live, on demand and in a simulation.
+func (s *Server) sendScheduled(ctx context.Context, pid string, actor interactionActor, t spec.Trigger) (spec.Interaction, error) {
+	var none spec.Interaction
+	if t.Title != "" {
+		var open bool
+		if err := s.store.dbQueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM system_interactions WHERE project_id=? AND `+isWork+` AND `+answerable+`
+ AND json_extract(envelope,'$.trigger')=? AND coalesce(json_extract(envelope,'$.simulation_id'),'')=? AND source_key<>?)`, pid, actor.trigger, actor.runID(), actor.key+"-0").Scan(&open); err != nil {
+			return none, err
+		}
+		if open {
+			return none, errWorkOpen
+		}
+	}
+	rows, err := s.interact(ctx, pid, actor, spec.Input{Action: "receive", Agent: t.Agent, Title: t.Title, Message: t.Message, Key: "schedule"})
+	if err != nil {
+		return none, err
+	}
+	return rows[0], nil
+}
+
+func unixTime(at int64) string {
+	if at == 0 {
+		return ""
+	}
+	return time.Unix(at, 0).UTC().Format(time.RFC3339)
+}
+
+func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request, pid string, uid int64) {
+	st, err := s.store.deliveryState(pid)
+	var list []agentSchedule
+	if err == nil {
+		list, err = readSchedules(s.store.dbQuery, "project_id=? ORDER BY name", pid)
+	}
+	if err != nil {
+		writeRouteError(w, err)
+		return
+	}
+	if r.Method != http.MethodPost {
+		out := spec.Schedules{Schedules: []spec.ScheduleStatus{}}
+		for _, x := range list {
+			v := spec.ScheduleStatus{Trigger: x.name, Agent: st.alias(x.agent), Paused: x.trigger.Paused, LastAt: unixTime(x.last), SkippedAt: unixTime(x.skippedAt)}
+			if !v.Paused {
+				v.NextAt = unixTime(x.next)
+			}
+			out.Schedules = append(out.Schedules, v)
+		}
+		writeJSON(w, out)
+		return
+	}
+	var in spec.RunTrigger
+	if !decodeInteraction(w, r, &in) {
+		return
+	}
+	i := slices.IndexFunc(list, func(x agentSchedule) bool { return x.name == in.Trigger })
+	if i < 0 {
+		writeRouteError(w, routeError{404, "unknown time trigger"})
+		return
+	}
+	x := list[i]
+	x.trigger.Agent = st.alias(x.agent)
+	if !(handoffScope{}).canWork(s, st.Rows[x.trigger.Agent]) {
+		writeRouteError(w, routeError{409, "start " + x.trigger.Agent + " first"})
+		return
+	}
+	v, err := s.sendScheduled(r.Context(), pid, interactionActor{user: uid, trigger: x.name, key: "schedule-" + x.id + "-now-" + rand.Text()}, x.trigger)
+	if err == nil {
+		_, err = s.store.dbExec("UPDATE agent_schedules SET last_at=? WHERE id=?", time.Now().Unix(), x.id)
+	}
+	if err != nil {
+		writeRouteError(w, err)
+		return
+	}
+	writeJSON(w, v)
+}
+
+// timeTrigger is the trigger that a schedule input names, if it is one of the
+// tested definition. Other schedule inputs stand for the jobs of an app.
+func (r *simulationRun) timeTrigger(in spec.ScenarioInput) (spec.Trigger, bool) {
+	t, ok := r.st.Doc.Triggers[in.Topic]
+	return t, ok && in.Kind == "schedule" && t.Schedule != nil
+}
+
+// scheduleInput delivers a time trigger. The reason is set if it sent nothing.
+func (r *simulationRun) scheduleInput(n int, in spec.ScenarioInput, t spec.Trigger) (spec.Interaction, string, error) {
+	if t.Paused {
+		return spec.Interaction{}, "the trigger is paused", nil
+	}
+	x, err := r.s.sendScheduled(r.ctx, r.pid, interactionActor{sim: r, user: r.uid, trigger: in.Topic, key: r.id + "-schedule-" + strconv.Itoa(n)}, t)
+	if errors.Is(err, errWorkOpen) {
+		return x, strings.TrimSpace(errWorkOpen.message), nil
+	}
+	return x, "", err
+}
