@@ -236,6 +236,16 @@ func (d *AppEventDispatcher) dispatch(lane *appEventLane, ev AppEvent) {
 	}
 }
 
+func appSubscriptionMessage(ev AppEvent) string {
+	// Truncate large payloads — same 2KB cap webhook delivery uses.
+	dataStr := string(ev.Data)
+	if len(dataStr) > 2000 {
+		dataStr = dataStr[:2000] + "...[truncated]"
+	}
+	return fmt.Sprintf("[app:%s:%s] %s", ev.App, ev.Topic, dataStr)
+
+}
+
 // deliver is the actual core /event POST. Mirrors
 // handleSubscriptionWebhook's delivery section: same instance lookup,
 // same authorization, same payload shape — the only difference is
@@ -250,13 +260,7 @@ func (d *AppEventDispatcher) deliver(sub *Subscription, ev AppEvent) error {
 		return fmt.Errorf("instance %d not running", inst.ID)
 	}
 
-	// Truncate large payloads — same 2KB cap webhook delivery uses.
-	dataStr := string(ev.Data)
-	if len(dataStr) > 2000 {
-		dataStr = dataStr[:2000] + "...[truncated]"
-	}
-	eventMsg := fmt.Sprintf("[app:%s:%s] %s", ev.App, ev.Topic, dataStr)
-
+	eventMsg := appSubscriptionMessage(ev)
 	body := map[string]string{"message": eventMsg}
 	if ev.deliveryID != "" {
 		body["event_id"] = ev.deliveryID

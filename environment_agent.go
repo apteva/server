@@ -38,6 +38,8 @@ func waitForCoreListening(port int, budget time.Duration) bool {
 
 // EnvironmentAgentSpec configures spawning an agent copy into a Environment.
 type EnvironmentAgentSpec struct {
+	simulation          *simulationRun
+	scripted            bool
 	StartPausedScope    string
 	StartPausedThreadID string
 	UserID              int64
@@ -201,6 +203,20 @@ func (s *Server) SpawnAgentInEnvironment(environment *Environment, spec Environm
 		return nil, fmt.Errorf("environment already has an agent with alias %q", alias)
 	}
 
+	if spec.scripted {
+		if spec.simulation == nil {
+			return nil, fmt.Errorf("scripted identity needs a simulation")
+		}
+		_, wa, e := s.allocateEnvironmentAgent(environment, spec, alias, src.Directive)
+		if e != nil {
+			return nil, e
+		}
+		if e = environment.AttachAgent(wa); e != nil {
+			wa.Stop()
+			return nil, e
+		}
+		return wa, nil
+	}
 	// Fail before spawning when no provider can run the agent.
 	pool := spec.ProviderPool
 	if len(pool) == 0 {
@@ -225,35 +241,12 @@ func (s *Server) SpawnAgentInEnvironment(environment *Environment, spec Environm
 		return nil, err
 	}
 
-	// Transient environment-agent row cloned from the source.
-	row, err := s.store.CreateAgent(userID,
-		fmt.Sprintf("__environment_%s_%d__", environment.ID, time.Now().UnixNano()),
-		directive, src.Mode, src.Config, src.ProjectID, src.Proactivity)
+	wAgent, wa, err := s.allocateEnvironmentAgent(environment, spec, alias, directive)
 	if err != nil {
-		return nil, fmt.Errorf("create environment agent: %w", err)
+		return nil, err
 	}
-	_, _ = s.store.dbExec(`UPDATE agents SET kind = 'environment_agent' WHERE id = ?`, row.ID)
-	wAgent, err := s.store.GetAgentByID(row.ID)
-	if err != nil {
-		s.store.DeleteAgent(userID, row.ID)
-		return nil, fmt.Errorf("reload environment agent: %w", err)
-	}
-	var cleanupOnce sync.Once
-	agentID := wAgent.ID
-	teardown := func() {
-		cleanupOnce.Do(func() {
-			environment.releaseAgentReservation(agentID)
-			s.stopAgentWithConfigLock(agentID)
-			s.store.DeleteAgent(userID, agentID)
-			_ = os.RemoveAll(filepath.Join(s.agents.dataDir, fmt.Sprintf("instance_%d", agentID)))
-		})
-	}
-	wa := &EnvironmentAgent{
-		AgentID: wAgent.ID, SourceAgentID: src.ID, SourceName: src.Name,
-		Alias: alias, Provider: selectedProvider, Model: selectedModel,
-		CreatedAt: time.Now(), cleanup: teardown,
-	}
-
+	teardown := wa.cleanup
+	wa.Provider, wa.Model = selectedProvider, selectedModel
 	// Point mcp_servers at the Environment apps the source agent can actually
 	// use. Real (install-backed) apps are token-protected, so route them through
 	// the environment-app gateway which brokers the install token; legacy sandbox
@@ -328,6 +321,12 @@ func (s *Server) SpawnAgentInEnvironment(environment *Environment, spec Environm
 		"execution_control":     executionConfig,
 	}
 	sourcePolicy.copyRealtimeConfig(cfg)
+	if spec.simulation != nil {
+		if err := spec.simulation.configure(wAgent, alias, cfg); err != nil {
+			teardown()
+			return nil, err
+		}
+	}
 
 	cfgJSON, _ := json.Marshal(cfg)
 	wAgent.Directive = directive
@@ -553,4 +552,46 @@ func sortedMapKeys(values map[string]bool) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+func (s *Server) allocateEnvironmentAgent(environment *Environment, spec EnvironmentAgentSpec, alias, directive string) (*Agent, *EnvironmentAgent, error) {
+	src, userID := spec.Source, spec.UserID
+	// Transient environment-agent row cloned from the source.
+	project := src.ProjectID
+	if spec.simulation != nil {
+		project = environment.ID
+	}
+	row, err := s.store.createAgentRow("environment_agent", userID,
+		fmt.Sprintf("__environment_%s_%d__", environment.ID, time.Now().UnixNano()),
+		directive, src.Mode, src.Config, project, src.Proactivity)
+	if err != nil {
+		return nil, nil, fmt.Errorf("create environment agent: %w", err)
+	}
+
+	wAgent, err := s.store.GetAgentByID(row.ID)
+	if err != nil {
+		s.store.DeleteAgent(userID, row.ID)
+		return nil, nil, fmt.Errorf("reload environment agent: %w", err)
+	}
+	var cleanupOnce sync.Once
+	agentID := wAgent.ID
+	teardown := func() {
+		cleanupOnce.Do(func() {
+			environment.releaseAgentReservation(agentID)
+			if !spec.scripted {
+				s.stopAgentWithConfigLock(agentID)
+			}
+			s.store.DeleteAgent(userID, agentID)
+			if !spec.scripted {
+				_ = os.RemoveAll(filepath.Join(s.agents.dataDir, fmt.Sprintf("instance_%d", agentID)))
+			}
+		})
+	}
+	wa := &EnvironmentAgent{
+		AgentID: wAgent.ID, SourceAgentID: src.ID, SourceName: src.Name,
+		Alias:     alias,
+		CreatedAt: time.Now(), cleanup: teardown,
+	}
+
+	return wAgent, wa, nil
 }

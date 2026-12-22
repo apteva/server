@@ -84,8 +84,6 @@ func scanTelemetryRow(rows *sql.Rows) (int64, TelemetryEvent, error) {
 }
 
 func (s *Store) QueryTelemetryContext(ctx context.Context, agentID int64, eventType string, since time.Time, limit int, threadID ...string) ([]TelemetryEvent, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
 	if limit <= 0 || limit > 1000 {
 		limit = 100
 	}
@@ -96,6 +94,14 @@ func (s *Store) QueryTelemetryContext(ctx context.Context, agentID int64, eventT
 	if len(threadID) > 0 {
 		q.ThreadID = threadID[0]
 	}
+	return s.readAgentTelemetry(ctx, agentID, q, limit)
+}
+
+// Internal callers can select the event kinds used by a particular runtime
+// calculation. Public reads still apply their own page limits and redaction.
+func (s *Store) readAgentTelemetry(ctx context.Context, agentID int64, q sdk.TelemetryQuery, limit int) ([]TelemetryEvent, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	where, args := telemetryHistoryFilter([]int64{agentID}, q)
 	args = append(args, limit)
 	rows, err := s.db.QueryContext(ctx, `SELECT `+telemetryReadColumns+` FROM telemetry WHERE `+where+` ORDER BY time DESC,id DESC LIMIT ?`, args...)

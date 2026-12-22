@@ -227,8 +227,8 @@ func (s *Server) beginActivity(project, family string, agent, install int64, tra
 	}
 }
 
-func (s *Server) agentActivity(r *http.Request, agent *Agent, kind, operation string, target int64) {
-	n := sdk.NativeActivity{Operation: operation, TargetInstallID: target}
+func (s *Server) agentActivityActor(r *http.Request) sdk.NativeActivity {
+	var n sdk.NativeActivity
 	if r != nil {
 		n.ActorAgentID = s.internalCallerAgent(r)
 		if n.ActorAgentID == 0 {
@@ -238,11 +238,24 @@ func (s *Server) agentActivity(r *http.Request, agent *Agent, kind, operation st
 			n.ActorUserID = getUserID(r)
 		}
 	}
+
+	return n
+}
+func (s *Server) agentActivity(r *http.Request, agent *Agent, kind, operation string, target int64) {
+	n := s.agentActivityActor(r)
+	n.Operation, n.TargetInstallID = operation, target
 	s.nativeActivity(agent.ProjectID, "agent."+kind, agent.ID, 0, "", n)
 }
 
 func (s *Server) configActivity(r *http.Request, a *Agent, before map[int64]bool) {
-	s.agentActivity(r, a, "updated", "config", 0)
+	n := s.agentActivityActor(r)
+	n.Operation = "config"
+	s.agentChangeActivity(a, "updated", n, "", before)
+}
+
+// Publish only after commit. A nil baseline means that bindings didn't change.
+func (s *Server) agentChangeActivity(a *Agent, kind string, n sdk.NativeActivity, trace string, before map[int64]bool) {
+	s.nativeActivity(a.ProjectID, "agent."+kind, a.ID, 0, trace, n)
 	if before == nil {
 		return
 	}
@@ -250,14 +263,17 @@ func (s *Server) configActivity(r *http.Request, a *Agent, before map[int64]bool
 	if err != nil {
 		return
 	}
+	n.Operation = "app"
 	for id := range before {
 		if !after[id] {
-			s.agentActivity(r, a, "attachment.removed", "app", id)
+			n.TargetInstallID = id
+			s.nativeActivity(a.ProjectID, "agent.attachment.removed", a.ID, 0, trace, n)
 		}
 	}
 	for id := range after {
 		if !before[id] {
-			s.agentActivity(r, a, "attachment.added", "app", id)
+			n.TargetInstallID = id
+			s.nativeActivity(a.ProjectID, "agent.attachment.added", a.ID, 0, trace, n)
 		}
 	}
 }

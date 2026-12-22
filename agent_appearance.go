@@ -33,32 +33,16 @@ func (s *Store) updateAgentIdentity(id int64, name, icon, color *string) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := writeAgentIdentity(tx, id, name, icon, color); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
 	if name != nil {
-		if _, err := tx.Exec("UPDATE agents SET name=? WHERE id=?", *name, id); err != nil {
-			return err
-		}
+		s.recordAgentSystemChange(id, "Renamed agent")
 	}
-	if icon != nil || color != nil {
-		currentIcon, currentColor := defaultAgentIcon, defaultAgentIconColor
-		err := tx.QueryRow("SELECT icon, icon_color FROM agent_appearances WHERE agent_id=?", id).Scan(&currentIcon, &currentColor)
-		if err != nil && err != sql.ErrNoRows {
-			return err
-		}
-		if icon != nil {
-			currentIcon = *icon
-		}
-		if color != nil {
-			currentColor = *color
-		}
-		if !validAgentAppearance(currentIcon, currentColor) {
-			return fmt.Errorf("invalid agent appearance")
-		}
-		if _, err := tx.Exec(`INSERT INTO agent_appearances(agent_id, icon, icon_color) VALUES(?, ?, ?)
-			ON CONFLICT(agent_id) DO UPDATE SET icon=excluded.icon, icon_color=excluded.icon_color`, id, currentIcon, currentColor); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
+	return nil
 }
 
 func (s *Store) populateAgentAppearances(agents []Agent) error {
@@ -110,5 +94,34 @@ func (s *Store) populateAgentAppearance(agent *Agent) error {
 	}
 	agent.Icon, agent.IconColor = rows[0].Icon, rows[0].IconColor
 	agent.Origin, agent.Labels, agent.Paused = rows[0].Origin, rows[0].Labels, rows[0].Paused
+	return nil
+}
+
+func writeAgentIdentity(tx *sql.Tx, id int64, name, icon, color *string) error {
+	if name != nil {
+		if _, err := tx.Exec("UPDATE agents SET name=? WHERE id=?", *name, id); err != nil {
+			return err
+		}
+	}
+	if icon != nil || color != nil {
+		currentIcon, currentColor := defaultAgentIcon, defaultAgentIconColor
+		err := tx.QueryRow("SELECT icon, icon_color FROM agent_appearances WHERE agent_id=?", id).Scan(&currentIcon, &currentColor)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		if icon != nil {
+			currentIcon = *icon
+		}
+		if color != nil {
+			currentColor = *color
+		}
+		if !validAgentAppearance(currentIcon, currentColor) {
+			return fmt.Errorf("invalid agent appearance")
+		}
+		if _, err := tx.Exec(`INSERT INTO agent_appearances(agent_id, icon, icon_color) VALUES(?, ?, ?)
+			ON CONFLICT(agent_id) DO UPDATE SET icon=excluded.icon, icon_color=excluded.icon_color`, id, currentIcon, currentColor); err != nil {
+			return err
+		}
+	}
 	return nil
 }

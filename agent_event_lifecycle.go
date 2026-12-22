@@ -124,6 +124,17 @@ func (s *Store) prepareAgentEventExecution(agentID int64, projectID, sourceApp s
 	if err != nil {
 		return nil, false, err
 	}
+	// Both paths check ownership after acquiring SQLite's writer lock.
+	// The existing ledgers are the authority, including pre-upgrade rows.
+	if installID > 0 && inserted > 0 {
+		var native int
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM system_interactions WHERE project_id=? AND source_key=?)`, projectID, appExchangeKey(projectID, installID, sourceEventID)).Scan(&native); err != nil {
+			return nil, false, err
+		}
+		if native != 0 {
+			return nil, false, errAgentEventConflict
+		}
+	}
 	execution, err := scanAgentEventExecution(tx.QueryRow(`SELECT `+agentEventExecutionColumns+`
 		FROM agent_event_executions
 		WHERE agent_id=? AND source_install_id=? AND source_event_id=?`, agentID, installID, sourceEventID))
@@ -179,9 +190,13 @@ func (s *Server) sendTrackedAgentEvent(ctx context.Context, agent *Agent, instal
 	if err != nil {
 		return nil, fmt.Errorf("hash event payload: %w", err)
 	}
-	var sourceApp string
-	if err := s.store.dbQueryRow(`SELECT a.name FROM app_installs i JOIN apps a ON a.id=i.app_id WHERE i.id=?`, installID).Scan(&sourceApp); err != nil {
-		return nil, fmt.Errorf("resolve source app installation: %w", err)
+	// Install zero is reserved for authenticated Server-owned work. It shares
+	// the same durable inbox, execution mapping and lifecycle relay as apps.
+	sourceApp := "apteva-server"
+	if installID != 0 {
+		if err := s.store.dbQueryRow(`SELECT a.name FROM app_installs i JOIN apps a ON a.id=i.app_id WHERE i.id=?`, installID).Scan(&sourceApp); err != nil {
+			return nil, fmt.Errorf("resolve source app installation: %w", err)
+		}
 	}
 	coreEventID := agentEventCoreID(installID, sourceEventID)
 	execution, duplicate, err := s.store.prepareAgentEventExecution(
@@ -390,6 +405,13 @@ func (s *Store) persistAgentLifecycleTransition(agentID int64, transition coreEv
 			WHERE id=? AND last_sequence < ?`, transition.Type, transition.Sequence, execution.ID, transition.Sequence); err != nil {
 			return false, err
 		}
+	}
+	if execution.SourceInstallID == 0 {
+		// Native interactions have no sidecar callback destination.
+		if err := tx.Commit(); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 	payloadData := map[string]any{
 		"type": transition.Type, "source_event_id": execution.SourceEventID,
@@ -666,6 +688,10 @@ func (r *AgentEventLifecycleService) relayAgentTransitions(ctx context.Context, 
 			continue
 		}
 		if persisted {
+			if err := r.server.reconcileInteraction(ctx, agent.ID, transition); err != nil {
+				log.Printf("[SYSTEM] defer lifecycle acknowledgement: %v", err)
+				continue
+			}
 			ackIDs = append(ackIDs, transition.ID)
 		}
 	}

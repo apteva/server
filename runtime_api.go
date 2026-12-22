@@ -1562,6 +1562,7 @@ func (s *Server) updateAgentDirectiveFromApp(agent *Agent, installID, userID int
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	s.store.recordSystemChange(agent.ProjectID, userID, "Updated instructions via app")
 	updated, err := s.store.GetAgentByID(agent.ID)
 	if err != nil {
 		return nil, err

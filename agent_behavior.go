@@ -17,8 +17,10 @@ import (
 // only the operator-authored directive in the server database and compiles
 // private control guidance at the Core boundary. Version 5 stops asking main
 // to copy the rules into its workers: Core gives every worker main's section
-// and keeps it current.
-const behaviorVersion = 5
+// and keeps it current. Version 6 exempts the native reply to the original
+// requester from approval. Version 7 also exempts scoped project inspection
+// and draft-only proposals, including on reattached agents.
+const behaviorVersion = 7
 const behaviorStart = "<!-- apteva:behavior:v1:start -->"
 const behaviorEnd = "<!-- apteva:behavior:end -->"
 

@@ -245,6 +245,10 @@ func (s *Server) runtimeAgentMetrics(agent *EnvironmentAgent, since time.Time) s
 	if err != nil {
 		return metrics
 	}
+	return summarizeRuntimeMetrics(metrics, events)
+}
+
+func summarizeRuntimeMetrics(metrics sdk.RuntimeAgentMetrics, events []TelemetryEvent) sdk.RuntimeAgentMetrics {
 	for _, event := range events {
 		var data map[string]any
 		_ = json.Unmarshal(event.Data, &data)

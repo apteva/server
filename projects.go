@@ -87,6 +87,10 @@ func (s *Server) handleProject(w http.ResponseWriter, r *http.Request) {
 	// Sub-routes are dispatched before the project id is used for auth.
 	if i := strings.Index(id, "/"); i >= 0 {
 		seg := id[i+1:]
+		if seg == "system" || strings.HasPrefix(seg, "system/") {
+			s.handleProjectSystem(w, r, id[:i], seg)
+			return
+		}
 		if seg == "members" || strings.HasPrefix(seg, "members/") {
 			s.handleProjectMembers(w, r)
 			return

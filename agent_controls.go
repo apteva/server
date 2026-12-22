@@ -42,6 +42,8 @@ var agentControlRegistry = []agentControlDefinition{
 			default:
 				rule = "Autonomous: proceed independently within the assigned scope and available permissions. Clarify material uncertainty and respect explicit approval requirements and user constraints."
 			}
+			rule += "\nException to first-use and state-change rules in every mode: within your assigned project, inspect the system definition, routes, templates, policies and proposals without asking permission. When asked to propose a change, save the draft without asking permission, even in Learn mode. Use the available native tools (system_relationships or system_get, system_propose for drafts, system_proposal_get to check the result). For a draft-only request, report the proposal ID and stop. Respect project policy and user limits. This exception does not cover app data, disclosure, delegation, live agent changes, verification, model charges, approval or deployment."
+			rule += "\nFor a native system input, request or delegation addressed to you, use " + systemReplyTool + " once to answer the original requester. This reply needs no approval, even on first use. Never ask permission to send that reply. The exception only covers returning the answer. Keep all data access, disclosure, delegation and other action restrictions in force."
 			return "Server-managed behavior instructions (" + values.Mode + "). These are instructions, not enforced approval gates.\n" + rule
 		},
 	},

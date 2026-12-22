@@ -1519,6 +1519,9 @@ func (s *Store) migrate() error {
 	`); err != nil {
 		return fmt.Errorf("create agent_event_executions: %w", err)
 	}
+	if _, err := s.dbExec(`CREATE INDEX IF NOT EXISTS agent_event_exchange ON agent_event_executions(project_id,source_install_id,source_event_id)`); err != nil {
+		return err
+	}
 	// Forward-compatible with development databases created by an earlier
 	// iteration of this migration.
 	s.dbExec(`ALTER TABLE agent_event_executions ADD COLUMN source_app TEXT NOT NULL DEFAULT ''`)
@@ -1987,6 +1990,9 @@ func (s *Store) migrate() error {
 	}
 	if err := s.migrateAppMetadataGeneration(); err != nil {
 		return fmt.Errorf("app metadata cache migration: %w", err)
+	}
+	if err := s.migrateProjectSystems(); err != nil {
+		return err
 	}
 	return s.validateMigratedSchema()
 }
@@ -3006,100 +3012,69 @@ func (s *Store) DeleteAPIKey(userID, keyID int64) error {
 // --- Instances ---
 
 func (s *Store) CreateAgent(userID int64, name, directive, mode, config, projectID string, proactivity ...int) (*Agent, error) {
-	if mode == "" {
-		mode = "autonomous"
-	}
-	if !validAgentMode(mode) {
-		return nil, fmt.Errorf("invalid agent mode %q", mode)
-	}
-	level := proactivityValue(proactivity)
-	if !validProactivity(level) {
-		return nil, fmt.Errorf("proactivity must be an integer from 0 to 100")
-	}
-	directive = withoutAgentControls(directive)
-	config = withoutCoreMode(config)
-	result, err := s.dbExec(
-		"INSERT INTO agents (user_id, name, directive, mode, proactivity, config, project_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
-		userID, name, directive, mode, level, config, projectID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	id, _ := result.LastInsertId()
-	s.agentEligibilityRevision.Add(1)
-	return &Agent{ID: id, UserID: userID, Name: name, Directive: directive, Mode: mode, Proactivity: level, Config: config, Status: "stopped", ProjectID: projectID, CreatedAt: time.Now()}, nil
+	return s.createAgentRow("user", userID, name, directive, mode, config, projectID, proactivity...)
+}
+func (s *Store) createAgentRow(kind string, userID int64, name, directive, mode, config, projectID string, proactivity ...int) (*Agent, error) {
+	a, _, err := s.createAgent(kind, userID, name, directive, mode, config, projectID, "", nil, proactivity...)
+	return a, err
 }
 
-// CreateAgentIdempotent creates one agent for a stable logical creation key.
-// Project agents share the key across every project member; legacy unscoped
-// agents use the caller's user id so unrelated users cannot collide.
-func (s *Store) CreateAgentIdempotent(userID int64, name, directive, mode, config, projectID, idempotencyKey string, proactivity ...int) (*Agent, bool, error) {
-	idempotencyKey = strings.TrimSpace(idempotencyKey)
-	if idempotencyKey == "" {
-		agent, err := s.CreateAgent(userID, name, directive, mode, config, projectID, proactivity...)
-		return agent, true, err
-	}
-	if mode == "" {
-		mode = "autonomous"
-	}
-	if !validAgentMode(mode) {
-		return nil, false, fmt.Errorf("invalid agent mode %q", mode)
-	}
-	level := proactivityValue(proactivity)
-	if !validProactivity(level) {
-		return nil, false, fmt.Errorf("proactivity must be an integer from 0 to 100")
-	}
-	directive = withoutAgentControls(directive)
-	config = withoutCoreMode(config)
-	scopeUserID := userID
-	if projectID != "" {
-		scopeUserID = 0
-	}
+func (s *Store) CreateAgentIdempotent(userID int64, name, directive, mode, config, projectID, key string, proactivity ...int) (*Agent, bool, error) {
+	return s.createAgent("user", userID, name, directive, mode, config, projectID, key, nil, proactivity...)
+}
 
+// A replay returns the original agent without repeating setup, events or checkpoints.
+func (s *Store) createAgent(kind string, userID int64, name, directive, mode, config, projectID, key string, setup *agentSetup, proactivity ...int) (*Agent, bool, error) {
+	key = strings.TrimSpace(key)
+	scope := userID
+	if projectID != "" {
+		scope = 0
+	}
 	tx, err := s.dbBegin()
 	if err != nil {
 		return nil, false, err
 	}
 	defer tx.Rollback()
-
-	var existingID int64
-	err = tx.QueryRow(
-		`SELECT agent_id FROM agent_creation_keys WHERE project_id=? AND scope_user_id=? AND idempotency_key=?`,
-		projectID, scopeUserID, idempotencyKey,
-	).Scan(&existingID)
-	if err == nil {
-		if err := tx.Commit(); err != nil {
+	if key != "" {
+		var id int64
+		err = tx.QueryRow(`SELECT agent_id FROM agent_creation_keys WHERE project_id=? AND scope_user_id=? AND idempotency_key=?`, projectID, scope, key).Scan(&id)
+		if err == nil {
+			if err = tx.Commit(); err != nil {
+				return nil, false, err
+			}
+			a, e := s.GetAgentByID(id)
+			return a, false, e
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
 			return nil, false, err
 		}
-		agent, err := s.GetAgentByID(existingID)
-		return agent, false, err
 	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return nil, false, err
-	}
-
-	result, err := tx.Exec(
-		"INSERT INTO agents (user_id, name, directive, mode, proactivity, config, project_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
-		userID, name, directive, mode, level, config, projectID,
-	)
+	a := &Agent{Kind: kind, UserID: userID, Name: name, Directive: directive, Mode: mode, Config: config, ProjectID: projectID, Proactivity: proactivityValue(proactivity)}
+	undo, err := insertAgent(tx, a, setup, false)
 	if err != nil {
 		return nil, false, err
 	}
-	id, err := result.LastInsertId()
-	if err != nil {
+	if undo != nil {
+		defer func() {
+			if undo != nil {
+				undo()
+			}
+		}()
+	}
+	if key != "" {
+		if _, err = tx.Exec(`INSERT INTO agent_creation_keys(project_id,scope_user_id,idempotency_key,agent_id) VALUES(?,?,?,?)`, projectID, scope, key, a.ID); err != nil {
+			return nil, false, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
 		return nil, false, err
 	}
-	if _, err := tx.Exec(
-		`INSERT INTO agent_creation_keys (project_id,scope_user_id,idempotency_key,agent_id) VALUES (?,?,?,?)`,
-		projectID, scopeUserID, idempotencyKey, id,
-	); err != nil {
-		return nil, false, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, false, err
-	}
+	undo = nil
 	s.agentEligibilityRevision.Add(1)
-	return &Agent{ID: id, UserID: userID, Name: name, Directive: directive, Mode: mode, Proactivity: level, Config: config, Status: "stopped", ProjectID: projectID, CreatedAt: time.Now()}, true, nil
+	if kind == "user" {
+		s.recordSystemChange(projectID, userID, "Created agent")
+	}
+	return a, true, nil
 }
 
 // GetAgentName returns the name of an instance by ID (no user check).
@@ -3215,20 +3190,12 @@ func (s *Store) GetOrCreatePlatformHelper(userID int64, directive string) (*Agen
 	if err != sql.ErrNoRows {
 		return nil, err
 	}
-	// Fresh insert. The helper is autonomous (no learn/cautious
-	// pauses), no project scope, no extra config — a stateless
-	// LLM-judge sidecar.
-	res, err := s.dbExec(
-		`INSERT INTO agents (user_id, name, directive, mode, config, status, project_id, kind)
-		 VALUES (?, ?, ?, 'autonomous', '{}', 'stopped', '', 'platform_helper')`,
-		userID, "Apteva Helper", directive,
-	)
-	if err != nil {
-		return nil, err
+	// The helper has no project scope and never inherits app grants.
+	a, e := s.createAgentRow("platform_helper", userID, "Apteva Helper", directive, "autonomous", "{}", "")
+	if e != nil {
+		return nil, e
 	}
-	id, _ := res.LastInsertId()
-	s.agentEligibilityRevision.Add(1)
-	return s.GetAgentByID(id)
+	return s.GetAgentByID(a.ID)
 }
 
 // ListAgentsInProject returns every agent in a project, regardless of
@@ -3345,48 +3312,18 @@ func (s *Store) ListTelemetryAgentIDs(userID int64, projectID string) (map[int64
 func (a *Agent) rememberOriginal() { copy := *a; copy.original = nil; a.original = &copy }
 
 func (s *Store) UpdateAgent(inst *Agent) error {
-	if !validProactivity(inst.Proactivity) {
-		return fmt.Errorf("proactivity must be an integer from 0 to 100")
-	}
-	if inst.original == nil || inst.Mode != inst.original.Mode || inst.Proactivity != inst.original.Proactivity || inst.Directive != inst.original.Directive {
-		inst.Mode = agentMode(inst.Mode)
-		inst.Directive = withoutAgentControls(inst.Directive)
-	}
-	inst.Config = withoutCoreMode(inst.Config)
-	if strings.EqualFold(inst.Status, "stopped") && (inst.original == nil || inst.original.Status != inst.Status) {
-		inst.Port = 0
-		inst.Pid = 0
-		inst.CoreAPIKey = ""
-		inst.CoreStartedAt = ""
-	}
-	values := func(a *Agent) []any {
-		return []any{a.Name, a.Directive, a.Mode, a.Proactivity, a.Config, a.Port, a.Pid, a.CoreAPIKey, a.Status, a.ProjectID}
-	}
-	columns := []string{"name", "directive", "mode", "proactivity", "config", "port", "pid", "core_api_key", "status", "project_id"}
-	next := values(inst)
-	var prev []any
-	if inst.original != nil {
-		prev = values(inst.original)
-	}
-	set := []string{}
-	args := []any{}
-	for i, col := range columns {
-		if prev == nil || next[i] != prev[i] {
-			set = append(set, col+"=?")
-			args = append(args, next[i])
-		}
-	}
-	if len(set) == 0 {
-		return nil
-	}
-	if strings.EqualFold(inst.Status, "stopped") && (inst.original == nil || inst.original.Status != inst.Status) {
-		set = append(set, "core_started_at=NULL")
-	}
-	args = append(args, inst.ID)
-	_, err := s.dbExec("UPDATE agents SET "+strings.Join(set, ",")+" WHERE id=?", args...)
+	err := writeAgent(s.dbExec, inst)
 	if err == nil {
 		if inst.original == nil || inst.ProjectID != inst.original.ProjectID {
 			s.agentEligibilityRevision.Add(1)
+		}
+		if o := inst.original; o == nil || o.Name != inst.Name || o.Config != inst.Config || o.ProjectID != inst.ProjectID || o.Directive != inst.Directive || o.Mode != inst.Mode || o.Proactivity != inst.Proactivity {
+			if o != nil && o.ProjectID != inst.ProjectID {
+				s.recordSystemChange(o.ProjectID, 0, "Moved agent")
+			}
+			if !strings.HasPrefix(inst.Name, "__environment_") {
+				s.recordSystemChange(inst.ProjectID, 0, "Updated agent")
+			}
 		}
 		inst.rememberOriginal()
 	}
@@ -3708,6 +3645,7 @@ func (s *Store) DeleteAgent(userID, instanceID int64) error {
 		return err
 	}
 	s.agentEligibilityRevision.Add(1)
+	s.recordSystemChange(projectID, userID, "Deleted agent")
 	return nil
 }
 
@@ -3773,8 +3711,10 @@ func (s *Store) GetProject(userID int64, id string) (*Project, error) {
 }
 
 func (s *Store) UpdateProject(userID int64, id, name, description, color string) error {
-	_, err := s.dbExec("UPDATE projects SET name=?, description=?, color=? WHERE id=? AND user_id=?",
-		name, description, color, id, userID)
+	err := writeProject(s.dbExec, id, name, description, &color, &userID)
+	if err == nil {
+		s.recordSystemChange(id, userID, "Updated project")
+	}
 	return err
 }
 
@@ -3811,10 +3751,10 @@ func (s *Store) GetProjectAny(id string) (*Project, error) {
 }
 
 func (s *Store) UpdateProjectAny(id, name, description, color string) error {
-	_, err := s.dbExec(
-		"UPDATE projects SET name=?, description=?, color=? WHERE id=?",
-		name, description, color, id,
-	)
+	err := writeProject(s.dbExec, id, name, description, &color, nil)
+	if err == nil {
+		s.recordSystemChange(id, 0, "Updated project")
+	}
 	return err
 }
 
@@ -4146,6 +4086,9 @@ func (s *Store) SetSetting(key, value string) error {
 
 func (s *Store) RenameAgent(id int64, name string) error {
 	_, err := s.dbExec("UPDATE agents SET name=? WHERE id=?", name, id)
+	if err == nil {
+		s.recordAgentSystemChange(id, "Renamed agent")
+	}
 	return err
 }
 

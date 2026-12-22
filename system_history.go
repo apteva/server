@@ -1,0 +1,428 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+
+	sdk "github.com/apteva/app-sdk"
+	spec "github.com/apteva/app-sdk/agentsystem"
+)
+
+// Read the active policy and still-attached identities in one snapshot.
+// Message delivery must not re-export the project, reconcile credentials,
+// or take the SQLite writer lock just to read a route.
+func (s *Store) routingState(pid string) (*systemState, error) {
+	st := &systemState{Rows: map[string]*Agent{}}
+	var raw, refs string
+	err := s.dbQueryRow(`SELECT revision,definition,
+ (SELECT json_group_object(r.alias,r.agent_id) FROM system_refs r
+ JOIN agents a ON a.id=r.agent_id AND a.project_id=r.project_id
+ WHERE r.project_id=v.project_id AND a.kind='user' AND substr(a.name,1,14)<>'__environment_')
+ FROM system_revisions v WHERE project_id=? ORDER BY revision DESC LIMIT 1`, pid).Scan(&st.Revision, &raw, &refs)
+	if errors.Is(err, sql.ErrNoRows) {
+		return st, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err = json.Unmarshal([]byte(raw), &st.Doc); err != nil {
+		return nil, err
+	}
+	var agents map[string]int64
+	if err = json.Unmarshal([]byte(refs), &agents); err != nil {
+		return nil, err
+	}
+	for key := range st.Doc.Agents {
+		if id := agents[key]; id != 0 {
+			st.Rows[key] = &Agent{ID: id, ProjectID: pid, Kind: "user"}
+		} else {
+			delete(st.Doc.Agents, key)
+		}
+	}
+	pruneSystemRefs(&st.Doc)
+	return st, nil
+}
+
+// Projects created before revision tracking may have agents but no aliases.
+// Initialize them only on an explicit runtime operation. Navigation and policy
+// checks keep using the read-only routingState path.
+func (s *Store) deliveryState(pid string) (*systemState, error) {
+	st, err := s.routingState(pid)
+	if err != nil || st.Revision != 0 {
+		return st, err
+	}
+	var populated bool
+	if err = s.dbQueryRow(`SELECT EXISTS(SELECT 1 FROM agents WHERE project_id=? AND kind='user' AND substr(name,1,14)<>'__environment_')`, pid).Scan(&populated); err != nil || !populated {
+		return st, err
+	}
+	if _, err = s.systemCheckpoint(pid, 0, "Initialize agent addresses"); err != nil {
+		return nil, err
+	}
+	return s.routingState(pid)
+}
+
+func (st *systemState) runtime() spec.Runtime {
+	d := st.Doc
+	names := make(map[string]string, len(d.Agents))
+	for k, a := range d.Agents {
+		names[k] = a.Name
+		if names[k] == "" {
+			names[k] = k
+		}
+	}
+	return spec.Runtime{Enabled: d.CommunicationEnabled(), Revision: st.Revision, Agents: names, Interfaces: d.Interfaces, Groups: d.Groups, Relationships: d.Relationships()}
+}
+
+func decodeInteraction(w http.ResponseWriter, r *http.Request, v any) bool {
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10))
+	d.DisallowUnknownFields()
+	if d.Decode(v) != nil || d.Decode(&struct{}{}) != io.EOF {
+		http.Error(w, "invalid interaction input", 400)
+		return false
+	}
+	return true
+}
+
+func (s *Server) handleSystemRuntime(w http.ResponseWriter, r *http.Request, pid string, uid int64, op string) {
+	if op == "system/runtime" && r.Method == "GET" {
+		st, e := s.store.deliveryState(pid)
+		if e != nil {
+			writeRouteError(w, e)
+			return
+		}
+		writeJSON(w, struct {
+			spec.Runtime
+			AgentIDs map[string]int64 `json:"agent_ids"`
+		}{st.runtime(), st.agentIDs()})
+		return
+	}
+	if op == "system/interactions" {
+		q := r.URL.Query()
+		var agent int64
+		if q.Has("agent_id") {
+			id, err := strconv.ParseInt(q.Get("agent_id"), 10, 64)
+			if err != nil || id <= 0 || len(q["agent_id"]) != 1 {
+				writeRouteError(w, invalidRoute("invalid agent id"))
+				return
+			}
+			agent = id
+		}
+		switch r.Method {
+		case "GET":
+			var operator int64
+			if q.Has("mine") {
+				if uid <= 0 || agent == 0 || q.Get("mine") != "1" {
+					writeRouteError(w, invalidRoute("choose an agent for personal history"))
+					return
+				}
+				operator = uid
+			}
+			h, e := s.store.filteredInteractionHistory(r.Context(), pid, q.Get("trace_id"), q.Get("before"), agent, operator)
+			if e != nil {
+				writeRouteError(w, e)
+				return
+			}
+			writeJSON(w, h)
+			return
+		case "POST":
+			var in spec.Input
+			if !decodeInteraction(w, r, &in) {
+				return
+			}
+			rows, e := s.interact(r.Context(), pid, interactionActor{user: uid, expectedTarget: agent}, in)
+			if e != nil {
+				writeRouteError(w, e)
+				return
+			}
+			writeJSON(w, rows[0])
+			return
+		}
+	}
+	http.Error(w, "unsupported runtime operation", 405)
+}
+
+func (s *Store) interactionHistory(ctx context.Context, pid, trace, before string, agent int64) (spec.History, error) {
+	return s.filteredInteractionHistory(ctx, pid, trace, before, agent, 0)
+}
+
+func (s *Store) filteredInteractionHistory(ctx context.Context, pid, trace, before string, agent, operator int64) (spec.History, error) {
+	out := spec.History{Interactions: []spec.Interaction{}}
+	query := "SELECT " + interactionColumns + " FROM system_interactions WHERE project_id=? AND json_extract(envelope,'$.simulation_id') IS NULL"
+	args := []any{pid}
+	if trace != "" {
+		query += " AND trace_id=?"
+		args = append(args, trace)
+	}
+	if agent > 0 {
+		query += " AND (sender_id=? OR recipient_id=?)"
+		args = append(args, agent, agent)
+	}
+	// Scope the entire exchange to the authenticated operator's input, including
+	// replies and delegations whose sender is an agent. Never match by name.
+	if operator > 0 {
+		query += ` AND EXISTS (SELECT 1 FROM system_interactions root
+			WHERE root.project_id=system_interactions.project_id AND root.trace_id=system_interactions.trace_id
+			AND root.action='receive' AND root.recipient_id=? AND root.sender_id=0
+			AND json_extract(root.envelope,'$.from')='@operator' AND json_extract(root.envelope,'$.user_id')=?)`
+		args = append(args, agent, operator)
+	}
+	if before != "" {
+		n, e := strconv.ParseInt(before, 10, 64)
+		if e != nil || n <= 0 {
+			return out, invalidRoute("invalid cursor")
+		}
+		query += " AND seq<?"
+		args = append(args, n)
+	}
+	rs, e := s.dbQueryContext(ctx, query+" ORDER BY seq DESC LIMIT 51", args...)
+	if e != nil {
+		return out, e
+	}
+	defer rs.Close()
+	var last int64
+	for rs.Next() {
+		if len(out.Interactions) == 50 {
+			out.Next = strconv.FormatInt(last, 10)
+			break
+		}
+		x, e := scanInteraction(rs)
+		if e != nil {
+			return out, e
+		}
+		last = x.seq
+		out.Interactions = append(out.Interactions, x.Interaction)
+	}
+	if e = rs.Err(); e != nil {
+		return out, e
+	}
+	rs.Close()
+	// Expanding a trace joins only telemetry explicitly tagged with the Core
+	// execution. Never infer ownership from a thread, an agent or elapsed time.
+	if trace != "" {
+		for i := range out.Interactions {
+			x := &out.Interactions[i]
+			if x.ExecutionID == "" || x.RecipientID == 0 || (agent != 0 && x.RecipientID != agent) {
+				continue
+			}
+			x.Steps, e = s.interactionSteps(ctx, pid, *x)
+			if e != nil {
+				return out, e
+			}
+		}
+	}
+	return out, nil
+}
+func (s *Store) interactionSteps(ctx context.Context, pid string, x spec.Interaction) ([]spec.Step, error) {
+	rows, e := s.dbQueryContext(ctx, `SELECT t.time,t.type,
+ CASE WHEN t.type IN ('tool.call','tool.result') THEN substr(json_extract(t.data,'$.name'),1,160) END,
+ CASE WHEN t.type='tool.result' THEN json_extract(t.data,'$.success') END
+ FROM telemetry t JOIN agents a ON a.id=t.agent_id
+ WHERE t.agent_id=? AND a.project_id=? AND t.time>=? AND t.type IN ('tool.call','tool.result','event.claimed','event.active','event.settled','event.error')
+ AND CASE WHEN json_valid(t.data) THEN
+ (json_extract(t.data,'$.execution_id')=? OR EXISTS(SELECT 1 FROM json_each(t.data,'$.execution_ids') i WHERE i.value=?)) ELSE 0 END
+ ORDER BY t.time,t.rowid LIMIT 100`, x.RecipientID, pid, strings.Split(x.CreatedAt, ".")[0], x.ExecutionID, x.ExecutionID)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	var steps []spec.Step
+	for rows.Next() {
+		var step spec.Step
+		var name sql.NullString
+		var success sql.NullBool
+		if e = rows.Scan(&step.Time, &step.Type, &name, &success); e != nil {
+			return nil, e
+		}
+		step.Name = name.String
+		if success.Valid {
+			step.Success = &success.Bool
+		}
+		steps = append(steps, step)
+	}
+	return steps, rows.Err()
+}
+
+// An app can address an attached agent directly or via an interface and
+// retrieve only the direct replies to its own inputs. No agent impersonation.
+func (s *Server) handleCallbackSystem(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	id, e := requireInstallID(r)
+	if e != nil || !installHasPermission(s, id, sdk.PermInstancesWrite) {
+		http.Error(w, "attached app with agent write permission required", 403)
+		return
+	}
+	if r.Method != "POST" {
+		http.Error(w, "POST required", 405)
+		return
+	}
+	var b struct {
+		sdk.SystemDelivery
+		Delegate    string                  `json:"delegate"`
+		Caller      string                  `json:"caller"`
+		Lookup      string                  `json:"lookup"`
+		RevisionFor string                  `json:"revision_for"`
+		Capture     *spec.CaptureRequest    `json:"capture"`
+		Evaluation  *spec.EvaluationRequest `json:"evaluation"`
+		Proposal    *spec.ProposalInput     `json:"proposal"`
+		Project     string                  `json:"project_id"`
+		sdk.SystemTarget
+		Key     string `json:"key"`
+		Message string `json:"message"`
+		ID      string `json:"id"`
+	}
+	if !decodeInteraction(w, r, &b) {
+		return
+	}
+	deny := func() { http.Error(w, "destination or interaction unavailable", 403) }
+	// Do not checkpoint a project on behalf of an unrelated installation.
+	var allowed int
+	if b.Project == "" || s.store.dbQueryRowContext(r.Context(), `SELECT 1 FROM app_installs i
+ JOIN app_agent_bindings b ON b.install_id=i.id AND b.enabled=1
+ JOIN agents a ON a.id=b.agent_id
+ WHERE i.id=? AND i.status='running' AND (COALESCE(i.project_id,'')='' OR i.project_id=?) AND a.project_id=? LIMIT 1`, id, b.Project, b.Project).Scan(&allowed) != nil {
+		deny()
+		return
+	}
+	targets := boolToInt(b.Interface != "") + boolToInt(b.Agent != "") + boolToInt(b.Delegate != "")
+	dispatch := targets > 0
+	operations := boolToInt(dispatch) + boolToInt(b.ID != "") + boolToInt(b.Lookup != "") + boolToInt(b.RevisionFor != "") + boolToInt(b.Proposal != nil) + boolToInt(b.Evaluation != nil) + boolToInt(b.Capture != nil)
+	hasDeliveryFields := b.Key != "" || b.Message != "" || b.SystemDelivery != (sdk.SystemDelivery{})
+	invalidDelegate := (b.Caller != "") != (b.Delegate != "") || b.Delegate == "" && b.Parent != ""
+	if operations != 1 || !dispatch && hasDeliveryFields || invalidDelegate || targets > 1 {
+		deny()
+		return
+	}
+	if b.Lookup != "" {
+		v, err := s.resolveAppExchange(r, b.Project, id, b.Lookup)
+		if err != nil {
+			writeRouteError(w, err)
+			return
+		}
+		writeJSON(w, v)
+		return
+	}
+	if b.Evaluation != nil || b.Capture != nil {
+		s.appEvaluation(w, r, b.Project, id, b.Evaluation, b.Capture)
+		return
+	}
+	if b.Proposal != nil || b.RevisionFor != "" {
+		var in spec.ProposalInput
+		if b.Proposal != nil {
+			in = *b.Proposal
+		} else {
+			in.Agent = b.RevisionFor
+		}
+		st, err := s.store.routingState(b.Project)
+		target := in.Agent
+		if in.Create != nil {
+			target = in.Create.Parent
+		}
+		if err != nil || b.ID != "" || b.Interface != "" || st.Rows[target] == nil || st.Doc.Evolution == nil {
+			deny()
+			return
+		}
+		a, err := s.callbackAgentForInstall(r, id, st.Rows[target].ID)
+		if err != nil || a.ProjectID != b.Project {
+			deny()
+			return
+		}
+		var uid int64
+		var name string
+		if err = s.store.dbQueryRowContext(r.Context(), "SELECT i.installed_by,apps.name FROM app_installs i JOIN apps ON i.app_id=apps.id WHERE i.id=?", id).Scan(&uid, &name); err != nil || s.effectiveRoleOnProject(uid, b.Project).Rank() < ProjectEditor.Rank() {
+			deny()
+			return
+		}
+		if b.RevisionFor != "" {
+			attached, e := s.store.agentAttachedToInstall(a.ID, id)
+			if b.Proposal != nil || e != nil || !attached || st.Doc.Evolution.Mode == "manual" || len(st.Doc.Evolution.AllowedChanges) == 0 {
+				deny()
+				return
+			}
+			writeJSON(w, map[string]int{"revision": st.Revision})
+			return
+		}
+		q, err := s.proposeFrom(r.Context(), b.Project, uid, nil, &proposalApp{installID: id, agentID: a.ID, name: name}, in, nil)
+		if err != nil {
+			http.Error(w, "proposal unavailable or outside project policy", 403)
+			return
+		}
+		writeJSON(w, proposalReceipt(q))
+		return
+	}
+	if b.ID != "" {
+		x, err := s.store.interaction(b.Project, b.ID)
+		if err != nil || s.checkAppExchange(b.Project, id, x) != nil {
+			deny()
+			return
+		}
+		if _, err = s.appParticipant(r, b.Project, id, x.RecipientID); err != nil {
+			deny()
+			return
+		}
+		if x.SenderID > 0 {
+			if _, err = s.appParticipant(r, b.Project, id, x.SenderID); err != nil {
+				deny()
+				return
+			}
+		}
+		out := spec.History{Interactions: []spec.Interaction{x.Interaction}}
+		reply, e := scanInteraction(s.store.dbQueryRow("SELECT "+interactionColumns+" FROM system_interactions WHERE parent_id=? AND action='reply' AND project_id=? AND status IN ('delivered','settled')", x.ID, b.Project))
+		if e == nil {
+			out.Interactions = append(out.Interactions, reply.Interaction)
+		} else if !errors.Is(e, sql.ErrNoRows) {
+			writeRouteError(w, e)
+			return
+		}
+		writeJSON(w, out)
+		return
+	}
+	if b.Notify && !installHasPermission(s, id, sdk.PermEventsSubscribe) {
+		deny()
+		return
+	}
+	st, err := s.store.deliveryState(b.Project)
+	if err != nil {
+		writeRouteError(w, err)
+		return
+	}
+	actor := interactionActor{install: id, targetThread: b.ThreadID, notify: b.Notify}
+	in := spec.Input{Action: "receive", Agent: b.Agent, Interface: b.Interface, Key: b.Key, Message: b.Message}
+	key, _ := st.Doc.Destination(b.Agent, b.Interface)
+	target := st.Rows[key]
+	if b.Delegate != "" {
+		caller, err := s.claimSystemCall(b.Caller, b.Project, id, b.Key)
+		if err != nil {
+			deny()
+			return
+		}
+		actor.agent, err = s.appParticipant(r, b.Project, id, caller.agent)
+		if err != nil {
+			deny()
+			return
+		}
+		actor.thread, actor.senderEpoch = caller.thread, caller.epoch
+		in.Action, in.To, in.Parent = "delegate", b.Delegate, b.Parent
+		target = st.Rows[b.Delegate]
+	}
+	if target == nil {
+		deny()
+		return
+	}
+	if _, err = s.appParticipant(r, b.Project, id, target.ID); err != nil {
+		deny()
+		return
+	}
+	actor.expectedTarget = target.ID
+	v, e := s.interact(r.Context(), b.Project, actor, in)
+	if e != nil {
+		writeRouteError(w, e)
+		return
+	}
+	writeJSON(w, v[0])
+}

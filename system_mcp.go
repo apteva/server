@@ -1,0 +1,349 @@
+package main
+
+import (
+	"crypto/hmac"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+
+	spec "github.com/apteva/app-sdk/agentsystem"
+)
+
+const systemMCPName = "apteva-system"
+const systemReplyTool = systemMCPName + "_system_reply"
+const systemMCPPath = "/api/apps/apteva-system/mcp"
+
+func (s *Server) systemToken(a *Agent) string {
+	return internalMCPCapability(s.instanceSecret, fmt.Sprintf("%s/agent/%d/project/%s", systemMCPPath, a.ID, a.ProjectID))
+}
+
+// Rebuild the transport from trusted identity at both startup and adoption.
+// It is independent of the high-privilege management attachment.
+func (s *Server) authorizeRuntimeMCPs(a *Agent, cfg map[string]any) error {
+	entries := mcpMaps(cfg["mcp_servers"])
+	out := make([]any, 0, len(entries)+1)
+	for _, m := range entries {
+		if m["name"] != systemMCPName || (a.Kind == "environment_agent" && s.simulationCaller(a) != nil) {
+			out = append(out, m)
+		}
+	}
+	if a.ProjectID != "" && (a.Kind == "user" || a.Kind == "") && !strings.HasPrefix(a.Name, "__environment_") {
+		out = append(out, map[string]any{"name": systemMCPName, "transport": "http",
+			"url":          addQueryParam("http://127.0.0.1:"+s.port+systemMCPPath, "mcp_token", s.systemToken(a)),
+			"tool_loading": map[string]any{"default": "always"}})
+	}
+	cfg["mcp_servers"] = out
+	return s.authorizeAgentMCPConfig(a, cfg)
+}
+
+func runtimeTools(helper bool) []toolDef {
+	str := func(desc string) toolParam { return toolParam{Type: "string", Description: desc} }
+	tool := func(name, desc string, args map[string]toolParam, required ...string) toolDef {
+		return toolDef{Name: "system_" + name, Description: desc, InputSchema: toolSchema{Type: "object", Properties: args, Required: required}}
+	}
+	list := []toolDef{
+		tool("relationships", "Inspect routes, agent keys, revision, available templates and effective specialist policy. This needs no approval even on first use. Use system_propose to suggest a teammate. Project defaults apply unless the agent has an override.", map[string]toolParam{}),
+		tool("history", "Inspect scoped interactions or expand a trace to diagnose pending requests, failures and tool calls.", map[string]toolParam{"trace_id": str("Trace to expand."), "before": str("Next cursor from the last page.")}),
+	}
+	for i := range list {
+		list[i].Annotations = map[string]any{"readOnlyHint": true}
+	}
+	desc := map[string]string{
+		"send":     "Send a one-way message to a permitted agent.",
+		"request":  "Ask a permitted agent for an asynchronous answer. Wait for a system reply event.",
+		"delegate": "Delegate work to a permitted agent. Wait for its reply before reporting completion.",
+		"reply":    "Return one answer to the original requester of a received request, delegation or input. Use its interaction ID as parent_id. This reply needs no approval, including in Learn and Cautious modes. Other actions still require their usual permissions.",
+		"publish":  "Send one message to a group. Requires send permission to every other group member.",
+		"receive":  "In a project conversation, deliver an operator request to exactly one agent or named interface. Check system_history with the returned trace_id for its reply.",
+	}
+	actions := []string{"send", "request", "delegate", "reply", "publish"}
+	if helper {
+		actions = []string{"receive"}
+	}
+	for _, action := range actions {
+		args := map[string]toolParam{"key": str("Unique operation key. Reuse unchanged for transport retries."), "message": str("Message or result text.")}
+		required := []string{"key", "message"}
+		if !helper {
+			args["parent_id"] = str("ID of the triggering input. Supply this to keep all related work in the same trace.")
+		}
+		switch action {
+		case "receive":
+			args["agent"] = str("Agent key. Choose this or interface.")
+			args["interface"] = str("Named external interface. Choose this or agent.")
+		case "reply":
+			args["outcome"] = str("completed or failed")
+			required = append(required, "parent_id")
+		case "publish":
+			args["group"] = str("Group key.")
+			required = append(required, "group")
+		default:
+			args["to"] = str("Recipient agent key.")
+			required = append(required, "to")
+		}
+		list = append(list, tool(action, desc[action], args, required...))
+	}
+	return list
+}
+
+type systemRPC struct {
+	ID     any    `json:"id"`
+	Method string `json:"method"`
+	Params struct {
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+	} `json:"params"`
+}
+
+func (s *Server) handleSystemMCP(w http.ResponseWriter, r *http.Request) {
+	if !requestFromLoopback(r) || r.Method != "POST" {
+		http.NotFound(w, r)
+		return
+	}
+	id, e := strconv.ParseInt(r.Header.Get("X-Apteva-Caller-Agent"), 10, 64)
+	if e != nil || id <= 0 {
+		http.Error(w, "caller required", 401)
+		return
+	}
+	a, e := s.store.GetAgentByIDContext(r.Context(), id)
+	sim := s.simulationCaller(a)
+	if e != nil || a == nil || (a.Kind != "user" && sim == nil) || a.ProjectID == "" || s.instanceSecret == "" || !hmac.Equal([]byte(s.systemToken(a)), []byte(r.URL.Query().Get("mcp_token"))) {
+		http.Error(w, "invalid system capability", 403)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
+	if extractCallerThreadFromMCPRequest(r) != nil {
+		http.Error(w, "invalid caller context", 400)
+		return
+	}
+	body, e := io.ReadAll(r.Body)
+	if e != nil {
+		http.Error(w, "invalid request", 400)
+		return
+	}
+	var rpc systemRPC
+	if json.Unmarshal(body, &rpc) != nil {
+		http.Error(w, "invalid RPC", 400)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	var result any
+	switch rpc.Method {
+	case "initialize":
+		result = map[string]any{"protocolVersion": "2024-11-05", "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]string{"name": systemMCPName, "version": "1"}}
+	case "notifications/initialized":
+		w.WriteHeader(202)
+		return
+	case "ping":
+		result = map[string]any{}
+	case "tools/list":
+		if sim != nil && sim.isReviewer(a.ID) {
+			result = map[string]any{"tools": []toolDef{sim.reviewTool()}}
+			break
+		}
+		role := s.systemAudienceFor(a, a.ProjectID, sim)
+		list := slices.Clone(systemCatalogs[role].list)
+		if sim != nil {
+			list = append(list, sim.tools(a.ID)...)
+		}
+		result = map[string]any{"tools": list}
+	case "tools/call":
+		thread := r.Header.Get("X-Apteva-Caller-Thread")
+		if thread == "" {
+			thread = "main"
+		}
+		pid := a.ProjectID
+		if sim != nil {
+			if sim.isReviewer(a.ID) {
+				sim.callReviewer(w, body, rpc, thread)
+				return
+			}
+			if !sim.ready.Load() || sim.ctx.Err() != nil {
+				writePlatformGatewayToolError(w, body, deniedRoute())
+				return
+			}
+			pid = sim.pid
+			if sim.callMock(w, body, rpc, a.ID) {
+				return
+			}
+		}
+		if !s.dispatchSystemTool(w, r, body, rpc, pid, a, sim, thread) {
+			writePlatformGatewayToolError(w, body, deniedRoute())
+		}
+		return
+	default:
+		writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "error": map[string]any{"code": -32601, "message": "unknown method"}})
+		return
+	}
+	writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "result": result})
+}
+
+func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []byte, rpc systemRPC, pid string, actor interactionActor) {
+	var args struct {
+		spec.Input
+		Trace   string `json:"trace_id"`
+		Before  string `json:"before"`
+		Reason  string `json:"_reason"`
+		Project string `json:"project_id"`
+	}
+	var e error
+	var result any
+	var id int64
+	if actor.agent != nil {
+		id = actor.agent.ID
+	}
+	if len(rpc.Params.Arguments) > 0 {
+		dec := json.NewDecoder(strings.NewReader(string(rpc.Params.Arguments)))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&args) != nil {
+			e = invalidRoute("invalid tool arguments")
+		}
+	}
+	if e == nil {
+		switch rpc.Params.Name {
+		case "system_relationships":
+			st, err := actor.routing(s, pid)
+			if err != nil {
+				e = err
+				break
+			}
+			v := st.runtime()
+			if id != 0 {
+				own := []spec.Relationship{}
+				me := st.alias(id)
+				for _, edge := range v.Relationships {
+					if edge.From == me {
+						own = append(own, edge)
+					}
+				}
+				self := st.Doc.Agents[me]
+				info := map[string]any{"revision": st.Revision, "self": me, "relationships": own, "groups": v.Groups}
+				if actor.sim == nil {
+					policy := st.Doc.EvolutionPolicy()
+					rule := st.specialistRule(me)
+					if policy.Mode == "manual" || slices.Contains(policy.Protected, "create_agent") || len(policy.AllowedChanges) > 0 && !slices.Contains(policy.AllowedChanges, "create_agent") {
+						rule = spec.Creation{}
+					}
+					templates := map[string]string{}
+					if rule.MaxChildren > 0 {
+						for _, key := range rule.Templates {
+							templates[key] = st.Doc.Templates[key].Instructions
+						}
+					}
+					info["creation"] = rule
+					info["protected"] = policy.Protected
+					info["specialist_templates"] = templates
+					info["allowed_changes"] = policy.AllowedChanges
+					info["evolution_mode"] = policy.Mode
+					info["verification_mode"] = policy.Verification.Mode
+					info["capabilities"] = self.Capabilities
+				}
+				result = info
+			} else {
+				result = v
+			}
+		case "system_history":
+			if actor.sim != nil {
+				result, e = actor.sim.history(id, args.Trace)
+			} else {
+				result, e = s.store.interactionHistory(r.Context(), pid, args.Trace, args.Before, id)
+			}
+		case "system_receive", "system_send", "system_request", "system_delegate", "system_publish", "system_reply":
+			args.Action = strings.TrimPrefix(rpc.Params.Name, "system_")
+			result, e = s.interact(r.Context(), pid, actor, args.Input)
+		default:
+			e = deniedRoute()
+		}
+	}
+	if e != nil {
+		var problem routeError
+		if !errors.As(e, &problem) {
+			e = errors.New("interaction service unavailable")
+		}
+		writePlatformGatewayToolError(w, body, e)
+		return
+	}
+	writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "result": map[string]any{"content": []map[string]string{{"type": "text", "text": systemJSON(result)}}}})
+}
+
+// Use the Helper's trusted thread scope. It cannot supply an agent identity.
+func (s *Server) interceptRuntimeMCP(w http.ResponseWriter, r *http.Request, a *Agent, pid string, body []byte) bool {
+	var rpc systemRPC
+	if json.Unmarshal(body, &rpc) != nil || rpc.Method != "tools/call" {
+		return false
+	}
+	if rpc.Params.Name == "agents_create" || rpc.Params.Name == "agents_update" {
+		return s.agentChangeRPC(w, r, body, rpc, a, pid)
+	}
+	if rpc.Params.Name == "agents_delete" {
+		var args map[string]any
+		_ = json.Unmarshal(rpc.Params.Arguments, &args)
+		if id, err := parseIntArg(args["id"]); err == nil {
+			if target, e := s.store.GetAgentByID(id); e == nil && target != nil {
+				st, e := s.store.routingState(target.ProjectID)
+				if e != nil || st.requiresProposal(rpc.Params.Name, a.ID) {
+					writePlatformGatewayToolError(w, body, errors.New("use a version proposal for managed agents"))
+					return true
+				}
+			}
+		}
+	}
+	if rpc.Params.Name == "agents_send_event" {
+		// A global Helper conversation has no thread-bound project. Resolve
+		// the actual target before permitting the legacy gateway tool.
+		if pid == "" {
+			var args map[string]any
+			_ = json.Unmarshal(rpc.Params.Arguments, &args)
+			if id, err := parseIntArg(args["id"]); err == nil && id > 0 {
+				target, err := s.store.GetAgentByID(id)
+				if err != nil || target == nil {
+					writePlatformGatewayToolError(w, body, deniedRoute())
+					return true
+				}
+				pid = target.ProjectID
+			}
+		}
+		if pid != "" || a.ProjectID != "" {
+			writePlatformGatewayToolError(w, body, errors.New("use the project system communication tools for this project"))
+			return true
+		}
+		return false
+	}
+	if a.Kind != "platform_helper" {
+		return false
+	}
+	return s.dispatchSystemTool(w, r, body, rpc, pid, a, nil, r.Header.Get("X-Apteva-Caller-Thread"))
+}
+func (s *Server) callSimulationTool(w http.ResponseWriter, body []byte, rpc systemRPC, pid string, a *Agent) {
+	var args simulationArgs
+	if pid == "" || s.effectiveRoleOnProject(a.UserID, pid).Rank() < ProjectEditor.Rank() || len(rpc.Params.Arguments) > 0 && json.Unmarshal(rpc.Params.Arguments, &args) != nil {
+		writePlatformGatewayToolError(w, body, deniedRoute())
+		return
+	}
+	// A local test owner must attach the driver and submit its evidence.
+	if args.Mode == "fixture" {
+		writePlatformGatewayToolError(w, body, deniedRoute())
+		return
+	}
+	if rpc.Params.Name == "system_scenario_create" {
+		st, err := s.store.routingState(pid)
+		if err != nil || st.requiresProposal(rpc.Params.Name, a.ID) {
+			writePlatformGatewayToolError(w, body, deniedRoute())
+			return
+		}
+	}
+	value, err := s.simulationAction(pid, a.UserID, rpc.Params.Name, args)
+	if err != nil {
+		var problem routeError
+		if !errors.As(err, &problem) {
+			err = errors.New("simulation unavailable")
+		}
+		writePlatformGatewayToolError(w, body, err)
+	} else {
+		simulationToolResult(w, rpc, value)
+	}
+}

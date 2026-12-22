@@ -170,5 +170,25 @@ func (s *Store) migrateReviewFixes() error {
 			}
 		}
 	}
+	// Keep edits to mode, initiative or instructions on the same policy
+	// revision as startup reconciliation. Existing agents migrate on adoption.
+	var replyPolicyMigrated int
+	if err := tx.QueryRow("SELECT count(*) FROM server_schema_migrations WHERE version=11").Scan(&replyPolicyMigrated); err != nil {
+		return err
+	}
+	if replyPolicyMigrated == 0 {
+		for _, q := range []string{
+			`DROP TRIGGER IF EXISTS agent_behavior_update`,
+			fmt.Sprintf(`CREATE TRIGGER agent_behavior_update AFTER UPDATE OF directive,mode,proactivity ON agents
+				WHEN NEW.directive IS NOT OLD.directive OR NEW.mode IS NOT OLD.mode OR NEW.proactivity IS NOT OLD.proactivity
+				BEGIN INSERT INTO agent_behavior_state(agent_id,revision,version) VALUES(NEW.id,1,%d)
+				ON CONFLICT(agent_id) DO UPDATE SET revision=revision+1,version=excluded.version,last_error=''; END`, behaviorVersion),
+			`INSERT INTO server_schema_migrations(version) VALUES(11)`,
+		} {
+			if _, err := tx.Exec(q); err != nil {
+				return fmt.Errorf("native reply policy migration: %w", err)
+			}
+		}
+	}
 	return tx.Commit()
 }

@@ -176,6 +176,7 @@ type Server struct {
 	// action lives in the `apteva update` CLI subcommand.
 	platformStatus *platformStatusPoller
 	appBus         *AppEventBus
+	systemCallers  sync.Map // opaque grant -> *systemCaller for a live signed tool invocation
 	// projectChanges feeds the dashboard's change stream (project_changes.go).
 	projectChanges  projectChangeHub
 	orchestratorURL string
@@ -241,6 +242,10 @@ type Server struct {
 	// agentEventLifecycle relays Core's durable tracked-event outbox into
 	// telemetry and retries delivery to the originating app's /events handler.
 	agentEventLifecycle *AgentEventLifecycleService
+	proposalJobs        sync.Map
+	evaluationJobs      sync.Map
+	simulations         sync.Map
+	interactionDelivery interactionTransport
 
 	// liveTelemetryHook is an optional callback invoked for every
 	// batch of events received on /telemetry/live, after enrichment
@@ -694,7 +699,7 @@ func main() {
 			}
 		})
 	s.agents.LoadProcessResources = s.store.agentResourcePolicy
-	s.agents.AuthorizeMCPConfig = s.authorizeAgentMCPConfig
+	s.agents.AuthorizeMCPConfig = s.authorizeRuntimeMCPs
 	s.mcpManager.guardRemote = s.remoteMCPHostIsUserSupplied
 	if _, err := s.store.db.Exec("UPDATE managed_provisioning_requests SET status='error',last_error='server restarted during apply',updated_at=CURRENT_TIMESTAMP WHERE status='applying'"); err != nil {
 		log.Fatalf("recover provisioning: %v", err)
@@ -1428,6 +1433,7 @@ func main() {
 	// inject its hidden caller thread identity; the handler resolves that
 	// identity through the server-owned agent_thread_scopes table.
 	apiMux.HandleFunc("/apps/apteva-server/mcp", s.handlePlatformMCP)
+	apiMux.HandleFunc("/apps/apteva-system/mcp", s.handleSystemMCP)
 
 	// /environment-app-gateway/<environmentID>/<app>/... — token-brokering
 	// proxy so an in-environment agent core can reach token-protected app
@@ -1975,6 +1981,13 @@ func main() {
 			s.runDeviceEvents(runtimeCtx)
 		}
 	}()
+	evaluationDone := make(chan struct{})
+	go func() {
+		defer close(evaluationDone)
+		if !quarantined {
+			s.runEvaluationScheduler(runtimeCtx)
+		}
+	}()
 	runtimeDone := make(chan struct{})
 	go func() { defer close(runtimeDone); s.RunRuntimeMonitor(runtimeCtx) }()
 	s.ready.Store(true)
@@ -1995,6 +2008,8 @@ func main() {
 		drain.begin()
 		drain.wait(5 * time.Second)
 		<-runtimeDone
+		<-evaluationDone
+		s.evaluationJobs.Range(func(_, v any) bool { v.(context.CancelFunc)(); return true })
 		<-deviceEventsDone
 		<-behaviorDone
 		<-templateRolloutDone
@@ -2006,6 +2021,8 @@ func main() {
 		}
 		fmt.Fprintf(os.Stderr, "\napteva-server received %s — shutting down\n", sig)
 		intent := s.readLifecycleIntent(false)
+		s.proposalJobs.Range(func(_, v any) bool { v.(context.CancelFunc)(); return true })
+		s.simulations.Range(func(_, v any) bool { v.(*simulationRun).cancel(); return true })
 		shutdownPolicy := s.resolvedShutdownPolicy(intent)
 		if hostedPreserve(hosted) {
 			shutdownPolicy = "preserve"
