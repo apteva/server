@@ -175,6 +175,10 @@ func TestJudgeFailureKeepsAgentResult(t *testing.T) {
 	if !again.Passed || again.Quality == nil || again.Quality.Score != 95 || len(again.Trace) != turns {
 		t.Fatalf("judged again: %+v", again)
 	}
+	// The saved review is removed just after the result becomes visible.
+	if _, e := s.store.dbExec("INSERT OR REPLACE INTO system_pending_reviews(simulation_id,review,evidence) VALUES(?,?,?)", run.ID, systemJSON(reviewPlan{Policy: st.Doc.Quality}), "{}"); e != nil {
+		t.Fatal(e)
+	}
 	if _, e := c.JudgeSimulation(t.Context(), pid, run.ID); e == nil {
 		t.Fatal("judged a finished review")
 	}
