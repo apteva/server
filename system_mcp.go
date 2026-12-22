@@ -48,6 +48,7 @@ func runtimeTools(helper bool) []toolDef {
 	}
 	list := []toolDef{
 		tool("relationships", "Inspect routes, agent keys, revision, available templates and effective specialist policy. "+noApprovalNeeded+". Use system_propose to suggest a teammate. Project defaults apply unless the agent has an override.", map[string]toolParam{}),
+		tool("work", "List work items: delegations and accepted work that you owe or asked for. "+noApprovalNeeded+".", map[string]toolParam{"all": {Type: "boolean", Description: "Include finished work. Default: open work only."}}),
 		tool("history", "Inspect scoped interactions or expand a trace to diagnose pending requests, failures and tool calls. "+noApprovalNeeded+".", map[string]toolParam{"trace_id": str("Trace to expand."), "before": str("Next cursor from the last page.")}),
 	}
 	for i := range list {
@@ -55,7 +56,7 @@ func runtimeTools(helper bool) []toolDef {
 	}
 	desc := map[string]string{
 		"send":     "Send a one-way message to a permitted agent.",
-		"request":  "Ask a permitted agent for an asynchronous answer. " + noApprovalNeeded + " when your role instructions call for this handoff. Wait for a system reply event.",
+		"request":  "Ask a permitted agent, or @owner, for an asynchronous answer. Ask @owner only for decisions, approvals or facts that nobody else can give, and ask before you report work as blocked. If a rule makes a tool wait for the owner, just call the tool: the Server holds the call and asks for you. " + noApprovalNeeded + " when your role instructions call for this handoff. Wait for a system reply event.",
 		"delegate": "Delegate work to a permitted agent. " + noApprovalNeeded + " when your role instructions call for this handoff. Actions the teammate takes keep their own approval rules. Wait for its reply before reporting completion.",
 		"reply":    "Return one answer to the original requester of a received request, delegation or input. Use its interaction ID as parent_id. " + noApprovalNeeded + " for the answer itself.",
 		"publish":  "Send one message to a group. Requires send permission to every other group member.",
@@ -75,9 +76,17 @@ func runtimeTools(helper bool) []toolDef {
 		case "receive":
 			args["agent"] = str("Agent key. Choose this or interface.")
 			args["interface"] = str("Named external interface. Choose this or agent.")
+			args["title"], args["due"] = str("Set a short name to track the request as work."), str("Deadline of titled work, RFC 3339.")
 		case "reply":
 			args["outcome"] = str("completed or failed")
 			required = append(required, "parent_id")
+		case "delegate":
+			args["to"], args["title"], args["due"] = str("Recipient agent key."), str("Short name of the work."), str("Deadline, RFC 3339. Only if one is needed.")
+			required = append(required, "to")
+		case "request":
+			args["to"] = str("Recipient agent key or @owner.")
+			args["choices"] = toolParam{Type: "array", Items: &toolParam{Type: "string"}, Description: "Suggested answers for @owner."}
+			required = append(required, "to")
 		case "publish":
 			args["group"] = str("Group key.")
 			required = append(required, "group")
@@ -87,7 +96,16 @@ func runtimeTools(helper bool) []toolDef {
 		}
 		list = append(list, tool(action, desc[action], args, required...))
 	}
-	return list
+	update := map[string]toolParam{"id": str("Work item ID."), "action": str("cancel, or due to move the deadline"), "reason": str("Why it is cancelled."), "due": str("Deadline, RFC 3339.")}
+	text := "Cancel work or move its deadline."
+	if !helper {
+		update["action"] = str("wait or resume your own work, cancel or due for work you asked for, or accept.")
+		update["reason"] = str("What you wait for, why you cancel, or details of accepted work.")
+		update["until"] = str("When to wake you, RFC 3339. Only with wait.")
+		update["title"] = str("Name of work you accept.")
+		text = "Record that work waits, goes on, is cancelled or has a new deadline. Use accept with a title for longer work agreed in a conversation, then finish it with system_reply. Finish work with system_reply, not here. " + noApprovalNeeded + "."
+	}
+	return append(list, tool("work_update", text, update, "action"))
 }
 
 type systemRPC struct {
@@ -197,6 +215,12 @@ func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []
 		Before  string `json:"before"`
 		Reason  string `json:"_reason"`
 		Project string `json:"project_id"`
+		All     bool   `json:"all"`
+	}
+	var update struct {
+		spec.WorkUpdate
+		Note    string `json:"_reason"`
+		Project string `json:"project_id"`
 	}
 	var e error
 	var result any
@@ -207,7 +231,11 @@ func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []
 	if len(rpc.Params.Arguments) > 0 {
 		dec := json.NewDecoder(strings.NewReader(string(rpc.Params.Arguments)))
 		dec.DisallowUnknownFields()
-		if dec.Decode(&args) != nil {
+		var in any = &args
+		if rpc.Params.Name == "system_work_update" {
+			in = &update
+		}
+		if dec.Decode(in) != nil {
 			e = invalidRoute("invalid tool arguments")
 		}
 	}
@@ -260,6 +288,10 @@ func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []
 			} else {
 				result, e = s.store.interactionHistory(r.Context(), pid, args.Trace, args.Before, id)
 			}
+		case "system_work":
+			result, e = s.store.listWork(r.Context(), pid, workFilter{run: actor.runID(), agent: id, open: !args.All, now: actor.now()})
+		case "system_work_update":
+			result, e = s.updateWork(r.Context(), pid, actor, update.WorkUpdate)
 		case "system_receive", "system_send", "system_request", "system_delegate", "system_publish", "system_reply":
 			args.Action = strings.TrimPrefix(rpc.Params.Name, "system_")
 			result, e = s.interact(r.Context(), pid, actor, args.Input)

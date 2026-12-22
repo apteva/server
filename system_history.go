@@ -105,6 +105,17 @@ func (s *Server) handleSystemRuntime(w http.ResponseWriter, r *http.Request, pid
 		}{st.runtime(), st.agentIDs()})
 		return
 	}
+	switch op {
+	case "system/work":
+		s.handleSystemWork(w, r, pid, uid)
+		return
+	case "system/requests":
+		s.handleOwnerRequests(w, r, pid, uid)
+		return
+	case "system/budgets":
+		s.handleBudgets(w, r, pid)
+		return
+	}
 	if op == "system/interactions" {
 		q := r.URL.Query()
 		var agent int64
@@ -273,6 +284,8 @@ func (s *Server) handleCallbackSystem(w http.ResponseWriter, r *http.Request) {
 		Capture     *spec.CaptureRequest    `json:"capture"`
 		Evaluation  *spec.EvaluationRequest `json:"evaluation"`
 		Proposal    *spec.ProposalInput     `json:"proposal"`
+		Work        *struct{ Open bool }    `json:"work"`
+		WorkUpdate  *spec.WorkUpdate        `json:"work_update"`
 		Project     string                  `json:"project_id"`
 		sdk.SystemTarget
 		Key     string `json:"key"`
@@ -294,7 +307,7 @@ func (s *Server) handleCallbackSystem(w http.ResponseWriter, r *http.Request) {
 	}
 	targets := boolToInt(b.Interface != "") + boolToInt(b.Agent != "") + boolToInt(b.Delegate != "")
 	dispatch := targets > 0
-	operations := boolToInt(dispatch) + boolToInt(b.ID != "") + boolToInt(b.Lookup != "") + boolToInt(b.RevisionFor != "") + boolToInt(b.Proposal != nil) + boolToInt(b.Evaluation != nil) + boolToInt(b.Capture != nil)
+	operations := boolToInt(dispatch) + boolToInt(b.ID != "") + boolToInt(b.Lookup != "") + boolToInt(b.RevisionFor != "") + boolToInt(b.Proposal != nil) + boolToInt(b.Evaluation != nil) + boolToInt(b.Capture != nil) + boolToInt(b.Work != nil) + boolToInt(b.WorkUpdate != nil)
 	hasDeliveryFields := b.Key != "" || b.Message != "" || b.SystemDelivery != (sdk.SystemDelivery{})
 	invalidDelegate := (b.Caller != "") != (b.Delegate != "") || b.Delegate == "" && b.Parent != ""
 	if operations != 1 || !dispatch && hasDeliveryFields || invalidDelegate || targets > 1 {
@@ -303,6 +316,22 @@ func (s *Server) handleCallbackSystem(w http.ResponseWriter, r *http.Request) {
 	}
 	if b.Lookup != "" {
 		v, err := s.resolveAppExchange(r, b.Project, id, b.Lookup)
+		if err != nil {
+			writeRouteError(w, err)
+			return
+		}
+		writeJSON(w, v)
+		return
+	}
+	if b.Work != nil || b.WorkUpdate != nil {
+		actor := interactionActor{install: id}
+		var v any
+		var err error
+		if b.Work != nil {
+			v, err = s.store.listWork(r.Context(), b.Project, workFilter{install: id, open: b.Work.Open, now: actor.now()})
+		} else {
+			v, err = s.updateWork(r.Context(), b.Project, actor, *b.WorkUpdate)
+		}
 		if err != nil {
 			writeRouteError(w, err)
 			return
@@ -395,7 +424,7 @@ func (s *Server) handleCallbackSystem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := interactionActor{install: id, targetThread: b.ThreadID, notify: b.Notify}
-	in := spec.Input{Action: "receive", Agent: b.Agent, Interface: b.Interface, Key: b.Key, Message: b.Message}
+	in := spec.Input{Action: "receive", Agent: b.Agent, Interface: b.Interface, Key: b.Key, Message: b.Message, Title: b.Title, Due: b.Due}
 	key, _ := st.Doc.Destination(b.Agent, b.Interface)
 	target := st.Rows[key]
 	if b.Delegate != "" {

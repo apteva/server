@@ -245,6 +245,7 @@ type Server struct {
 	proposalJobs        sync.Map
 	evaluationJobs      sync.Map
 	simulations         sync.Map
+	budgetMu            sync.Mutex
 	toolVersions        sync.Map // cached fingerprints of live tool definitions
 	interactionDelivery interactionTransport
 

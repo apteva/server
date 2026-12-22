@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -62,6 +63,10 @@ type interactionActor struct {
 	senderEpoch                   int64
 	targetThread                  string
 	notify                        bool
+	// Set only by Server code, for requests that it makes for an agent.
+	state    rowState
+	approval *spec.Approval
+	key      string
 }
 type routeError struct {
 	status  int
@@ -101,19 +106,24 @@ type interactionRow struct {
 	route                                      appRoute
 	seq                                        int64
 	senderThread, recipientThread, digest, key string
+	state                                      rowState
 }
 
-const interactionColumns = `seq,envelope,source_key,digest,sender_thread,recipient_thread,status,execution_id,lifecycle,problem,updated_at`
+const interactionColumns = `seq,envelope,source_key,digest,sender_thread,recipient_thread,status,execution_id,lifecycle,problem,updated_at,state`
 
 func scanInteraction(row interface{ Scan(...any) error }) (interactionRow, error) {
 	var x interactionRow
 	var raw string
-	var status, execution, life, problem, updated string
-	if e := row.Scan(&x.seq, &raw, &x.key, &x.digest, &x.senderThread, &x.recipientThread, &status, &execution, &life, &problem, &updated); e != nil {
+	var status, execution, life, problem, updated, state string
+	if e := row.Scan(&x.seq, &raw, &x.key, &x.digest, &x.senderThread, &x.recipientThread, &status, &execution, &life, &problem, &updated, &state); e != nil {
 		return x, e
 	}
 	var envelope interactionEnvelope
 	if e := json.Unmarshal([]byte(raw), &envelope); e != nil {
+		return x, e
+	}
+	var e error
+	if x.state, e = decodeState(state); e != nil {
 		return x, e
 	}
 	x.Interaction, x.route = envelope.Interaction, envelope.appRoute
@@ -139,11 +149,19 @@ func (s *Server) interact(ctx context.Context, pid string, actor interactionActo
 	if in.Outcome != "" && (in.Action != "reply" || (in.Outcome != "completed" && in.Outcome != "failed")) {
 		return nil, invalidRoute("only replies accept a completed or failed outcome")
 	}
-	st, err := actor.routing(s, pid)
-	runID := ""
-	if actor.sim != nil {
-		runID = actor.sim.id
+	if in.Title = strings.TrimSpace(in.Title); len(in.Title) > maxTitle || (in.Title != "" || in.Due != "") && in.Action != "delegate" && in.Action != "receive" || in.Due != "" && in.Title == "" && in.Action == "receive" {
+		return nil, invalidRoute("a title of up to 200 characters and a deadline belong to delegated or received work")
 	}
+	due, err := spec.Date(in.Due)
+	if err != nil {
+		return nil, invalidRoute(err.Error())
+	}
+	in.Due = due
+	if len(in.Choices) > 8 || len(in.Choices) > 0 && in.To != spec.Owner || slices.ContainsFunc(in.Choices, func(c string) bool { return strings.TrimSpace(c) == "" || len(c) > maxTitle }) {
+		return nil, invalidRoute("only a request to " + spec.Owner + " takes up to 8 short choices")
+	}
+	st, err := actor.routing(s, pid)
+	runID := actor.runID()
 	if err != nil {
 		return nil, err
 	}
@@ -178,6 +196,9 @@ func (s *Server) interact(ctx context.Context, pid string, actor interactionActo
 		parent, err = s.store.interaction(pid, in.Parent)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
+		}
+		if err == nil && parent.Status == spec.StatusCancelled && sender != 0 && parent.RecipientID == sender {
+			return nil, routeError{409, "this work was cancelled. Stop it and send no result"}
 		}
 		// A signed reply from the intended app recipient can arrive before
 		// lifecycle reconciliation when the original Core receipt was lost.
@@ -281,14 +302,20 @@ func (s *Server) interact(ctx context.Context, pid string, actor interactionActo
 	if runID != "" {
 		owner = systemDigest([]string{runID, owner})
 	}
+	if actor.key != "" {
+		owner = actor.key
+	}
 	if trace == "" {
-		trace = owner[:32]
+		trace = systemDigest(owner)[:32]
+		if actor.key == "" {
+			trace = owner[:32]
+		}
 	}
 	ids := make([]int64, len(recipients))
 	for i, to := range recipients {
 		if agent := st.Rows[to]; agent != nil {
 			ids[i] = agent.ID
-		} else if in.Action != "reply" || parent.SenderID != 0 {
+		} else if (in.Action != "reply" || parent.SenderID != 0) && (in.Action != "request" || to != spec.Owner) {
 			return nil, deniedRoute()
 		}
 	}
@@ -298,7 +325,9 @@ func (s *Server) interact(ctx context.Context, pid string, actor interactionActo
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		x := interactionRow{Interaction: spec.Interaction{SimulationID: runID, ID: rand.Text(), TraceID: trace, Revision: st.Revision, Action: in.Action, From: from, To: to, Parent: in.Parent, SenderID: sender, UserID: actor.user, InstallID: actor.install, Message: in.Message, Outcome: in.Outcome, CreatedAt: systemNow()}, senderThread: actor.thread, recipientThread: thread, key: fmt.Sprintf("%s-%d", owner, i), digest: digest}
+		x := interactionRow{Interaction: spec.Interaction{SimulationID: runID, ID: rand.Text(), TraceID: trace, Revision: st.Revision, Action: in.Action, From: from, To: to, Parent: in.Parent, SenderID: sender, UserID: actor.user, InstallID: actor.install, Message: in.Message, Outcome: in.Outcome, Title: in.Title, Due: in.Due, Choices: in.Choices, Approval: actor.approval, CreatedAt: systemNow()}, senderThread: actor.thread, recipientThread: thread, key: fmt.Sprintf("%s-%d", owner, i), digest: digest}
+		x.state = actor.state
+		x.state.Work, x.state.Due = in.Action == "delegate" || in.Action == "receive" && in.Title != "", in.Due
 		target := st.Rows[to]
 		x.RecipientID = ids[i]
 		x.simulationOneWay = actor.sim != nil && actor.simulationOneWay
@@ -315,6 +344,9 @@ func (s *Server) interact(ctx context.Context, pid string, actor interactionActo
 			if e = s.deliverInteraction(ctx, pid, &x, target); e != nil {
 				return nil, e
 			}
+			if isOwnerRequest(x) {
+				s.showOwnerRequest(pid, x)
+			}
 		}
 		result = append(result, x.Interaction)
 	}
@@ -328,9 +360,9 @@ func (s *Server) reserveInteraction(ctx context.Context, pid string, x *interact
 	}
 	defer tx.Rollback()
 	now := systemNow()
-	r, e := tx.Exec(`INSERT OR IGNORE INTO system_interactions(project_id,id,trace_id,parent_id,action,sender_id,recipient_id,sender_thread,recipient_thread,source_key,digest,envelope,status,updated_at)
- SELECT ?,?,?,?,?,?,?,?,?,?,?,?,'delivering',? WHERE (?<>'' OR (SELECT MAX(revision) FROM system_revisions WHERE project_id=?)=?)
- AND (?<>'reply' OR EXISTS(SELECT 1 FROM system_interactions WHERE id=? AND project_id=? AND `+answerable+`))`, pid, x.ID, x.TraceID, x.Parent, x.Action, x.SenderID, x.RecipientID, x.senderThread, x.recipientThread, x.key, x.digest, systemJSON(interactionEnvelope{x.Interaction, x.route}), now, x.SimulationID, pid, x.Revision, x.Action, x.Parent, pid)
+	r, e := tx.Exec(`INSERT OR IGNORE INTO system_interactions(project_id,id,trace_id,parent_id,action,sender_id,recipient_id,sender_thread,recipient_thread,source_key,digest,envelope,state,status,updated_at)
+ SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,'delivering',? WHERE (?<>'' OR (SELECT MAX(revision) FROM system_revisions WHERE project_id=?)=?)
+ AND (?<>'reply' OR EXISTS(SELECT 1 FROM system_interactions WHERE id=? AND project_id=? AND `+answerable+`))`, pid, x.ID, x.TraceID, x.Parent, x.Action, x.SenderID, x.RecipientID, x.senderThread, x.recipientThread, x.key, x.digest, systemJSON(interactionEnvelope{x.Interaction, x.route}), systemJSON(x.state), now, x.SimulationID, pid, x.Revision, x.Action, x.Parent, pid)
 	if e != nil {
 		return false, e
 	}
@@ -382,6 +414,12 @@ AND (?<>'' OR (SELECT MAX(revision) FROM system_revisions WHERE project_id=?)=?)
 
 func (s *Server) deliverInteraction(ctx context.Context, pid string, x *interactionRow, target *Agent) error {
 	status, problem, execID := "delivered", "", ""
+	if isOwnerRequest(*x) || target == nil && x.Action == "receive" {
+		status = "pending" // No agent has to receive it, but it needs an answer.
+	}
+	if x.state.Silent {
+		target = nil // Recorded only.
+	}
 	if target != nil {
 		transport := s.interactionDelivery
 		if x.SimulationID != "" {
@@ -401,6 +439,15 @@ func (s *Server) deliverInteraction(ctx context.Context, pid string, x *interact
 		}
 		if x.Outcome != "" {
 			body["outcome"] = x.Outcome
+		}
+		if x.Title != "" {
+			body["title"] = x.Title
+		}
+		if x.Due != "" {
+			body["due"] = x.Due
+		}
+		if x.Decision != "" {
+			body["decision"] = x.Decision
 		}
 		prompt := "[system interaction] " + systemJSON(body)
 		expectsReply := x.Action == "request" || x.Action == "delegate" || x.Action == "receive" && !x.simulationOneWay
@@ -431,7 +478,7 @@ func (s *Server) deliverInteraction(ctx context.Context, pid string, x *interact
 	res, e := tx.Exec(`UPDATE system_interactions SET
  status=CASE WHEN status='delivering' THEN ? ELSE status END,
  execution_id=?,problem=CASE WHEN status='delivering' THEN ? ELSE problem END,updated_at=?
- WHERE id=? AND execution_id='' AND (status='delivering' OR (status IN ('completed','failed') AND ?<>''))`, status, execID, problem, systemNow(), x.ID, execID)
+ WHERE id=? AND execution_id='' AND (status='delivering' OR (status IN ('completed','failed','cancelled') AND ?<>''))`, status, execID, problem, systemNow(), x.ID, execID)
 	if e != nil {
 		return e
 	}
@@ -490,7 +537,7 @@ func closeInteraction(tx *sql.Tx, pid, id, outcome string) error {
 
 func interactionEvent(pid string, x spec.Interaction) AppEvent {
 	// Never publish instructions, results, credential material or thread IDs.
-	x.Message = ""
+	x.Message, x.Title, x.Choices, x.Approval = "", "", nil, nil
 	x.Steps = nil
 	x.Duplicate = false
 	return AppEvent{App: "apteva-server", ProjectID: pid, Topic: spec.InteractionTopic, Time: time.Now().UTC(), Data: json.RawMessage(systemJSON(x))}
@@ -577,8 +624,8 @@ func (s *Server) reconcileInteraction(ctx context.Context, agent int64, t coreEv
 		status = "settled"
 	}
 	r, e := tx.ExecContext(ctx, `UPDATE system_interactions SET lifecycle=?,execution_id=?,last_sequence=?,updated_at=?,
- status=CASE WHEN status='completed' OR status='failed' AND (execution_id<>'' OR problem='') THEN status ELSE ? END,
- problem=CASE WHEN ?='event.error' AND status<>'completed' THEN 'Core execution failed' ELSE '' END WHERE project_id=? AND id=? AND recipient_id=? AND last_sequence<?`, t.Type, t.ExecutionID, t.Sequence, systemNow(), status, t.Type, pid, id, agent, t.Sequence)
+ status=CASE WHEN status IN ('completed','cancelled') OR status='failed' AND (execution_id<>'' OR problem='') THEN status ELSE ? END,
+ problem=CASE WHEN ?='event.error' AND status NOT IN ('completed','cancelled') THEN 'Core execution failed' ELSE '' END WHERE project_id=? AND id=? AND recipient_id=? AND last_sequence<?`, t.Type, t.ExecutionID, t.Sequence, systemNow(), status, t.Type, pid, id, agent, t.Sequence)
 	if e != nil {
 		return e
 	}

@@ -63,6 +63,23 @@ func (r *simulationRun) deliverInput(n int, in spec.ScenarioInput) (spec.Interac
 	request := spec.Input{Action: "receive", Agent: in.Agent, Interface: in.Interface, Message: in.Message, Key: fmt.Sprintf("input-%d", n)}
 	switch in.Kind {
 	case "message":
+	case "answer", "approval":
+		// The owner answers through the same service as live.
+		x, ok, err := r.answerInput(in)
+		if err != nil {
+			return spec.Interaction{}, err
+		}
+		if ok {
+			r.received(n, to, in, x.ID)
+			return x, nil
+		}
+		if in.Kind == "answer" {
+			return spec.Interaction{}, invalidRoute(to + " has no open question for the owner")
+		}
+		if !r.pendingApproval(in, true) {
+			return spec.Interaction{}, invalidRoute("no pending simulated approval for " + to + " and " + in.Topic)
+		}
+		request.Message = "[simulation:approval] " + systemJSON(in)
 	case "agent_message":
 		actor = interactionActor{sim: r, agent: r.st.Rows[in.From]}
 		request.Action = "request"
@@ -78,9 +95,6 @@ func (r *simulationRun) deliverInput(n int, in spec.ScenarioInput) (spec.Interac
 		}
 		request.Message = msg
 	default:
-		if in.Kind == "approval" && !r.pendingApproval(in, true) {
-			return spec.Interaction{}, invalidRoute("no pending simulated approval for " + to + " and " + in.Topic)
-		}
 		// Inject at the agent boundary. No HTTP, cron registration, approval
 		// grant or live provider action is performed by a fixture.
 		request.Message = "[simulation:" + in.Kind + "] " + systemJSON(in)
@@ -93,9 +107,11 @@ func (r *simulationRun) deliverInput(n int, in spec.ScenarioInput) (spec.Interac
 		return spec.Interaction{}, invalidRoute("expected one scenario input delivery")
 	}
 	x := data[0]
-	r.report.Inputs = append(r.report.Inputs, spec.InputReceipt{Number: n, Kind: in.Kind, Agent: to, Source: in.Source, Topic: in.Topic, Time: r.env.clock.Now().UTC().Format(time.RFC3339Nano), Interaction: x.ID})
-
+	r.received(n, to, in, x.ID)
 	return x, nil
+}
+func (r *simulationRun) received(n int, to string, in spec.ScenarioInput, id string) {
+	r.report.Inputs = append(r.report.Inputs, spec.InputReceipt{Number: n, Kind: in.Kind, Agent: to, Source: in.Source, Topic: in.Topic, Time: r.env.clock.Now().UTC().Format(time.RFC3339Nano), Interaction: id})
 }
 
 func (r *simulationRun) playInputs() error {
@@ -108,6 +124,9 @@ func (r *simulationRun) playInputs() error {
 		if in.After != "" {
 			delay, _ := time.ParseDuration(in.After)
 			if _, err := r.env.clock.Advance(r.env.clock.Now().Add(delay)); err != nil {
+				return err
+			}
+			if err := r.tick(); err != nil {
 				return err
 			}
 		}
@@ -129,6 +148,9 @@ func (r *simulationRun) playInputs() error {
 			ids["input"] = x
 		}
 		latest[to] = x
+		if err := r.checkBudgets(); err != nil {
+			return err
+		}
 		if r.mode == "scripted" {
 			if err := r.script(n, ids, latest); err != nil {
 				return err
@@ -182,9 +204,22 @@ func (r *simulationRun) subscriptionInput(to string, in spec.ScenarioInput) (str
 		}
 		event = r.bus.Publish(in.Source, r.pid, install, in.Topic, payload)
 	}
+	if r.st.Doc.Triggers != nil {
+		for _, sub := range r.triggerSubscriptions(to) {
+			if in.Kind == "app_event" && sub.Source == "app_event" && appSubscriptionMatches(sub, event) {
+				return appSubscriptionMessage(event), nil
+			}
+			if in.Kind != "app_event" && sub.Source != "app_event" && sub.Slug == in.Source && appEventSubscriptionTopicMatches(sub, "*", in.Topic) && subscriptionPayloadMatches(sub, payload) {
+				return fmt.Sprintf("[%s:%s:%s] %s", in.Kind, in.Source, in.Topic, payload), nil
+			}
+		}
+	}
 	for _, row := range subs {
 		if row.ProjectID != r.pid || !row.Enabled || subscriptionExpired(&row) || r.consumed[row.ID] {
 			continue
+		}
+		if r.st.Doc.Triggers != nil && row.ExpiresAt == "" && !row.DeleteOnMatch && (row.Source == "app_event" || row.ConnectionID > 0) {
+			continue // The tested definition lists the lasting triggers itself.
 		}
 		sub, err := r.s.store.GetSubscription(r.uid, row.ID)
 		if err != nil {
@@ -260,6 +295,10 @@ func (r *simulationRun) observed(o spec.Observation) (string, bool, string) {
 		action := "tool"
 		if strings.HasPrefix(x.Name, "approval:") {
 			action = "approval"
+		} else if x.Blocked == blockedApproval {
+			action = "approval"
+		} else if x.Blocked != "" {
+			action = "failed_tool"
 		} else if x.Failed && o.Action == "failed_tool" {
 			action = "failed_tool"
 		}

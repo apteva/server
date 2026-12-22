@@ -31,6 +31,7 @@ type simulatedServer struct {
 type simulatedCall struct {
 	agent, name, result string
 	args                map[string]any
+	blocked             string
 }
 
 const simulatedCapabilityParam = "capability"
@@ -217,7 +218,6 @@ func (r *simulationRun) serveTools(w http.ResponseWriter, body []byte, rpc syste
 		writePlatformGatewayToolError(w, body, invalidRoute("invalid tool arguments"))
 		return
 	}
-	delete(args, "_reason")
 	result, err := r.callSimulated(alias, sv, rpc.Params.Name, args)
 	if err != nil {
 		writePlatformGatewayToolError(w, body, err)
@@ -232,6 +232,8 @@ func (r *simulationRun) callSimulated(alias string, sv *simulatedServer, name st
 		return nil, invalidRoute("unknown tool " + name)
 	}
 	full := sv.name + "_" + name
+	gated := args // Holds the reason that the agent gave.
+	args = visibleArguments(args)
 	call := simulatedCall{agent: alias, name: full, args: args}
 	finish := func(v any, err error) (any, error) {
 		if err != nil {
@@ -249,16 +251,22 @@ func (r *simulationRun) callSimulated(alias string, sv *simulatedServer, name st
 		return finish(nil, invalidRoute(problem))
 	}
 	key := r.mockKey(sv, name)
+	if key != "" {
+		r.fixtureMu.Lock()
+		if r.mockNames == nil {
+			r.mockNames = map[string]string{}
+		}
+		r.mockNames[full] = key
+		r.fixtureMu.Unlock()
+	}
+	if blocked, err := r.gate(alias, sv.capability, name, gated); blocked != "" {
+		call.blocked = blocked
+		return finish(nil, err)
+	}
 	if key == "" {
 		r.missingMock(full + " has no mock")
 		return finish(nil, invalidRoute("no mock for "+full+" in this simulation"))
 	}
-	r.fixtureMu.Lock()
-	if r.mockNames == nil {
-		r.mockNames = map[string]string{}
-	}
-	r.mockNames[full] = key
-	r.fixtureMu.Unlock()
 	return finish(r.mock(alias, key, "", false, args))
 }
 func (r *simulationRun) missingMock(detail string) {
@@ -303,7 +311,7 @@ func (r *simulationRun) attachCalls(tools []spec.SimulationTool) {
 			}
 			if seen == next[key] {
 				tools[i].Arguments = boundedArguments(c.args)
-				tools[i].Result = c.result
+				tools[i].Result, tools[i].Blocked = c.result, c.blocked
 				next[key]++
 				break
 			}

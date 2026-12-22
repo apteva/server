@@ -192,6 +192,15 @@ func TestProposalPolicy(t *testing.T) {
 	if _, e := c.Propose(ctx, pid, spec.ProposalInput{Base: v.Revision, Reason: "Edit", Agent: "manager", Instructions: "Changed"}); e == nil {
 		t.Fatal("protected edit")
 	}
+	// A proposal never sets its own spending limit.
+	files := st.Doc.Agents["files"]
+	limited := files
+	limited.Budget = &spec.Budget{Tokens: 1000, Period: "day"}
+	st.Doc.Agents["files"] = limited
+	if _, e := c.Propose(ctx, pid, spec.ProposalInput{Base: v.Revision, Reason: "Budget", Document: systemJSON(st.Doc)}); e == nil || !strings.Contains(e.Error(), "budget") {
+		t.Fatal("budget proposal", e)
+	}
+	st.Doc.Agents["files"] = files
 	st.Doc.Description = "New description"
 	q, e := c.Propose(ctx, pid, spec.ProposalInput{Base: v.Revision, Reason: "Clarify", Document: systemJSON(st.Doc)})
 	if e != nil {

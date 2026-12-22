@@ -33,6 +33,7 @@ import (
 	"strings"
 
 	sdk "github.com/apteva/app-sdk"
+	spec "github.com/apteva/app-sdk/agentsystem"
 )
 
 // ─── Types shared across surfaces ──────────────────────────────────
@@ -177,6 +178,7 @@ func (s *Server) handleListPermissionsCatalog(w http.ResponseWriter, r *http.Req
 		Name         string `json:"name"`
 		Description  string `json:"description"`
 		Requires     string `json:"requires,omitempty"`
+		ReadOnly     bool   `json:"read_only,omitempty"`
 		ResourceFrom string `json:"resource_from,omitempty"`
 	}
 	visibleTools := agentVisibleMCPTools(manifest.Provides.MCPTools)
@@ -184,7 +186,7 @@ func (s *Server) handleListPermissionsCatalog(w http.ResponseWriter, r *http.Req
 	for _, t := range visibleTools {
 		tools = append(tools, toolEntry{
 			Name: t.Name, Description: t.Description,
-			Requires: t.Requires, ResourceFrom: t.ResourceFrom,
+			Requires: t.Requires, ResourceFrom: t.ResourceFrom, ReadOnly: t.ReadOnly,
 		})
 	}
 	writeJSON(w, map[string]any{
@@ -247,6 +249,21 @@ func (s *Server) handleAddGrant(w http.ResponseWriter, r *http.Request, installI
 	if body.Resource == "" {
 		body.Resource = "*"
 	}
+	if serverRule(body.Effect, body.Permission) {
+		current, err := s.fetchGrantsForInstance(installID, body.AgentID)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		rule := grantRow{Effect: body.Effect, Permission: body.Permission, Resource: body.Resource}
+		if _, err = s.replaceGrantsForInstance(installID, body.AgentID, "", append(current.Grants, rule), getUserName(r)); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		writeJSON(w, rule)
+		return
+	}
 	res, err := s.store.dbExecContext(r.Context(),
 		`INSERT OR IGNORE INTO app_grants(install_id, agent_id, effect, permission, resource, created_by)
 		 VALUES (?, ?, ?, ?, ?, ?)`,
@@ -286,7 +303,11 @@ func (s *Server) handleReplaceGrantsByInstance(w http.ResponseWriter, r *http.Re
 }
 
 func (s *Server) replaceGrantsForInstance(installID, instanceID int64, defaultEffect string, rules []grantRow, creator string) (*grantsResponse, error) {
-	if err := s.validateAgentGrants(installID, rules); err != nil {
+	fallback := defaultEffect
+	if fallback == "" {
+		fallback = s.defaultEffectForAgent(installID, instanceID)
+	}
+	if err := s.validateAgentGrants(installID, fallback, rules); err != nil {
 		return nil, err
 	}
 	tx, err := s.store.dbBegin()
@@ -360,9 +381,18 @@ func (s *Server) handleEvaluateGrant(w http.ResponseWriter, r *http.Request, ins
 		return
 	}
 	caller := buildCallerFromGrants(manifest, resp)
-	allowed := caller.Allows(body.Permission, body.Resource)
+	probe := sdk.MCPToolSpec{Name: body.Resource}
+	if body.Permission != spec.PermissionTool {
+		probe = sdk.MCPToolSpec{Requires: body.Permission, ResourceFrom: "{arg.resource}"}
+	}
+	effect, err := caller.ToolEffect(probe, map[string]any{"resource": body.Resource})
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	writeJSON(w, map[string]any{
-		"allowed":        allowed,
+		"allowed":        effect == "allow",
+		"effect":         effect,
 		"default_effect": resp.DefaultEffect,
 		"grants":         resp.Grants,
 	})
@@ -432,6 +462,9 @@ func (s *Server) installDefaultEffect(installID int64) string {
 }
 
 func (s *Server) defaultEffectForAgent(installID, agentID int64) string {
+	if p, err := readToolPolicy(s.store.dbQueryRow(selectToolPolicy, agentID, policyApp, installID)); err == nil && p != nil && p.Default != "" {
+		return p.Default
+	}
 	var eff string
 	err := s.store.dbQueryRow(
 		`SELECT default_effect FROM app_grant_defaults WHERE install_id = ? AND agent_id = ?`,
@@ -464,7 +497,16 @@ func (s *Server) queryGrants(installID, instanceID int64) ([]grantRow, error) {
 		}
 		out = append(out, g)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil || instanceID <= 0 {
+		return out, err
+	}
+	// Rules that the Server enforces have no row ID. Replace the whole policy
+	// to change them.
+	p, err := readToolPolicy(s.store.dbQueryRow(selectToolPolicy, instanceID, policyApp, installID))
+	if err == nil && p != nil {
+		out = append(out, grantRows(*p)...)
+	}
+	return out, err
 }
 
 // fetchGrants is the underlying query used by the sidecar callback —
@@ -476,7 +518,18 @@ func (s *Server) fetchGrants(installID, instanceID int64) (*sdk.GrantsResponse, 
 		return nil, err
 	}
 	out := &sdk.GrantsResponse{DefaultEffect: resp.DefaultEffect}
+	// The Server already asked before the call reached the app. The app must
+	// then let it through, and it knows no other effect.
+	if out.DefaultEffect == "ask" {
+		out.DefaultEffect = "allow"
+	}
 	for _, g := range resp.Grants {
+		if g.Permission == spec.PermissionTool {
+			continue
+		}
+		if g.Effect == "ask" {
+			g.Effect = "allow"
+		}
 		out.Grants = append(out.Grants, sdk.Grant{
 			Effect: g.Effect, Permission: g.Permission, Resource: g.Resource,
 		})
@@ -529,13 +582,13 @@ func (s *Server) loadInstallManifest(installID int64) (*sdk.Manifest, error) {
 // are not validated against matchers here — the SDK matches at call
 // time and ignores nonsense patterns rather than failing the install.
 func validateGrantBody(m *sdk.Manifest, effect, permission string) error {
-	if effect != "allow" && effect != "deny" {
-		return errors.New("effect must be allow|deny")
+	if effect != "allow" && effect != "ask" && effect != "deny" {
+		return errors.New("effect must be allow|ask|deny")
 	}
 	if permission == "" {
 		return errors.New("permission required")
 	}
-	if permission == "*" {
+	if permission == "*" || permission == spec.PermissionTool {
 		return nil
 	}
 	for _, p := range m.Provides.ProvidedPermissions {
@@ -582,7 +635,7 @@ func getUserName(r *http.Request) string {
 	return ""
 }
 
-func (s *Server) validateAgentGrants(installID int64, rules []grantRow) error {
+func (s *Server) validateAgentGrants(installID int64, fallback string, rules []grantRow) error {
 	manifest, err := s.loadInstallManifest(installID)
 	if err != nil {
 		return err
@@ -592,16 +645,29 @@ func (s *Server) validateAgentGrants(installID int64, rules []grantRow) error {
 			return err
 		}
 	}
-	return nil
+	return checkServerRules(manifest, fallback, rules)
 }
 func writeAgentGrants(tx *sql.Tx, installID, instanceID int64, defaultEffect string, rules []grantRow, creator string) error {
 	if _, err := tx.Exec(`DELETE FROM app_grants WHERE install_id = ? AND agent_id = ?`, installID, instanceID); err != nil {
 		return fmt.Errorf("delete: %w", err)
 	}
+	// An empty default leaves the current one alone.
+	policy := spec.PermissionSet{Default: defaultEffect}
+	if defaultEffect == "" {
+		if saved, err := readToolPolicy(tx.QueryRow(selectToolPolicy, instanceID, policyApp, installID)); err != nil {
+			return fmt.Errorf("read policy: %w", err)
+		} else if saved != nil {
+			policy.Default = saved.Default
+		}
+	}
 	for _, rule := range rules {
 		resource := rule.Resource
 		if resource == "" {
 			resource = "*"
+		}
+		if serverRule(rule.Effect, rule.Permission) {
+			policy.Rules = append(policy.Rules, spec.PermissionRule{Effect: rule.Effect, Permission: rule.Permission, Resource: resource})
+			continue
 		}
 		if _, err := tx.Exec(
 			`INSERT OR IGNORE INTO app_grants(install_id, agent_id, effect, permission, resource, created_by)
@@ -611,9 +677,15 @@ func writeAgentGrants(tx *sql.Tx, installID, instanceID int64, defaultEffect str
 			return fmt.Errorf("insert: %w", err)
 		}
 	}
+	if err := writeToolPolicy(tx, instanceID, policyApp, installID, policy); err != nil {
+		return fmt.Errorf("write policy: %w", err)
+	}
 	if defaultEffect != "" {
-		if defaultEffect != "allow" && defaultEffect != "deny" {
-			return errors.New("default_effect must be allow|deny")
+		if defaultEffect != "allow" && defaultEffect != "ask" && defaultEffect != "deny" {
+			return errors.New("default_effect must be allow|ask|deny")
+		}
+		if defaultEffect == "ask" {
+			defaultEffect = "allow"
 		}
 		if _, err := tx.Exec(
 			`INSERT INTO app_grant_defaults (install_id, agent_id, default_effect, updated_at)

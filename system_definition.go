@@ -27,6 +27,12 @@ func (s *Store) migrateProjectSystems() error {
  reason TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
  PRIMARY KEY(project_id,revision));` + interactionSchema + testsSchema + proposalSchema + evaluationSchema)
 	if err == nil {
+		err = s.migrateWork()
+	}
+	if err == nil {
+		_, err = s.dbExec(policySchema + budgetSchema)
+	}
+	if err == nil {
 		return s.migrateEvaluationSchedules()
 	}
 	return err
@@ -52,6 +58,7 @@ type systemState struct {
 	// Tests is the version of the scenarios and evaluations merged into Doc.
 	Tests                 int
 	savedTeam, savedTests string
+	triggers              map[string]triggerRow
 }
 
 var systemKeyChars = regexp.MustCompile("[^a-z0-9_-]+")
@@ -117,7 +124,14 @@ func (st *systemState) readAgent(tx *sql.Tx, id string, row *Agent) error {
 	a.Reasoning = nil
 	a.Memory = ""
 	a.Capabilities = nil
+	priorRules := a.Permissions
 	a.Permissions = nil
+	keep := func(k string, p spec.PermissionSet) {
+		if a.Permissions == nil {
+			a.Permissions = map[string]spec.PermissionSet{}
+		}
+		a.Permissions[k] = keepRuleOrder(priorRules[k], p)
+	}
 	if strings.TrimSpace(a.Instructions) == "" {
 		st.Warnings = append(st.Warnings, id+": empty instructions must be filled before importing")
 	}
@@ -184,10 +198,7 @@ func (st *systemState) readAgent(tx *sql.Tx, id string, row *Agent) error {
 		if perm, e := systemPermissions(tx, row.ID, install); e != nil {
 			return e
 		} else if perm != nil {
-			if a.Permissions == nil {
-				a.Permissions = map[string]spec.PermissionSet{}
-			}
-			a.Permissions[k] = *perm
+			keep(k, *perm)
 		}
 	}
 	if err = rs.Err(); err != nil {
@@ -216,7 +227,8 @@ func (st *systemState) readAgent(tx *sql.Tx, id string, row *Agent) error {
 	}
 	for _, mid := range ids {
 		var service, name, pid string
-		err = tx.QueryRow(`SELECT c.app_slug,c.name,COALESCE(c.project_id,'') FROM connections c JOIN mcp_servers m ON c.id=m.connection_id WHERE m.id=? AND c.user_id=? AND (c.project_id=? OR COALESCE(c.project_id,'')='')`, mid, row.UserID, row.ProjectID).Scan(&service, &name, &pid)
+		var connection int64
+		err = tx.QueryRow(`SELECT c.id,c.app_slug,c.name,COALESCE(c.project_id,'') FROM connections c JOIN mcp_servers m ON c.id=m.connection_id WHERE m.id=? AND c.user_id=? AND (c.project_id=? OR COALESCE(c.project_id,'')='')`, mid, row.UserID, row.ProjectID).Scan(&connection, &service, &name, &pid)
 		if errors.Is(err, sql.ErrNoRows) {
 			st.Warnings = append(st.Warnings, id+": unresolved MCP attachment excluded")
 			continue
@@ -228,7 +240,13 @@ func (st *systemState) readAgent(tx *sql.Tx, id string, row *Agent) error {
 		if pid == "" {
 			scope = "global"
 		}
-		bound[systemBinding(spec.Binding{Type: "connection", Name: name, Service: service, Scope: scope}, d)] = true
+		k := systemBinding(spec.Binding{Type: "connection", Name: name, Service: service, Scope: scope}, d)
+		bound[k] = true
+		if p, e := readToolPolicy(tx.QueryRow(selectToolPolicy, row.ID, policyConnection, connection)); e != nil {
+			return e
+		} else if p != nil {
+			keep(k, *p)
+		}
 	}
 	if platformMCPAttached(row) || cfg["include_channels"] == true {
 		st.Warnings = append(st.Warnings, id+": management and channel access stays local")
@@ -329,6 +347,9 @@ func checkpointSystem(tx *sql.Tx, pid string, uid int64, reason string) (*system
 		if err := st.readAgent(tx, k, st.Rows[k]); err != nil {
 			return nil, err
 		}
+	}
+	if err := st.readTriggers(tx, pid); err != nil {
+		return nil, err
 	}
 	if len(d.Bindings.Models)+len(d.Bindings.Capabilities) == 0 {
 		d.Bindings = nil

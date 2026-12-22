@@ -197,6 +197,10 @@ type AgentManager struct {
 	// any other app's components) it has no tool access to.
 	ComponentCatalog func(projectID string, attachedMCPNames []string) []componentEntry
 
+	// ApprovalSent records an approval card that an agent sent, in the same
+	// history as its other requests. Nil in tests without a Server.
+	ApprovalSent func(agentID int64, thread string, req framework.ApprovalRequest, card int64)
+
 	// CapabilityMemorySync keeps server-owned capability guidance in
 	// agent memory when system MCPs are enabled. Start calls it before
 	// spawning core with live=false, while Reattach calls it after the
@@ -731,6 +735,7 @@ func (im *AgentManager) Start(inst *Agent, providerEnv map[string]string, server
 	channelsMCP, err := newProfiledChannelMCPServer(ic.registry, channelMCPProfileConversation)
 	if err == nil {
 		channelsMCP.ic = ic
+		im.recordApprovals(inst.ID, channelsMCP)
 		// Close over the project AND this instance's attached MCP
 		// servers so the channel MCP enumerates only the components
 		// belonging to apps the agent actually has access to. Pre-fix
@@ -1402,6 +1407,7 @@ func (im *AgentManager) Reattach(inst *Agent, serverPort string, channelConfigs 
 	}
 	channelsMCP.ic = ic
 	outputMCP.ic = ic
+	im.recordApprovals(inst.ID, channelsMCP, outputMCP)
 	ic.mcp = channelsMCP
 	ic.outputMCP = outputMCP
 	if im.ComponentCatalog != nil {
@@ -1548,6 +1554,17 @@ func (im *AgentManager) Stop(instanceID int64) {
 }
 
 // GetChannels returns the AgentChannels for a running instance, or nil.
+func (im *AgentManager) recordApprovals(agentID int64, servers ...*channelMCPServer) {
+	if im.ApprovalSent == nil {
+		return
+	}
+	for _, server := range servers {
+		server.onApproval = func(thread string, req framework.ApprovalRequest, card int64) {
+			im.ApprovalSent(agentID, thread, req, card)
+		}
+	}
+}
+
 func (im *AgentManager) GetChannels(instanceID int64) *AgentChannels {
 	im.mu.RLock()
 	defer im.mu.RUnlock()
@@ -2140,7 +2157,7 @@ func (s *Server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "grants require an attached app", 400)
 			return
 		}
-		if err := s.validateAgentGrants(policy.InstallID, policy.Rules); err != nil {
+		if err := s.validateAgentGrants(policy.InstallID, policy.DefaultEffect, policy.Rules); err != nil {
 			http.Error(w, err.Error(), 400)
 			return
 		}

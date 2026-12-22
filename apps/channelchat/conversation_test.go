@@ -2,6 +2,7 @@ package channelchat
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1824,5 +1825,94 @@ func TestConversationRetriesSavedFailedDelivery(t *testing.T) {
 	}
 	if status != "delivered" || attempts != 2 {
 		t.Fatalf("status=%s attempts=%d", status, attempts)
+	}
+}
+
+// answeringResolver is a host that keeps the request behind a card.
+type answeringResolver struct {
+	*conversationResolver
+	settle  func(action, note string)
+	handled bool
+	err     error
+	got     []string
+}
+
+func (r *answeringResolver) AnswerCard(_ context.Context, user, agent, message int64, action, note string) (bool, error) {
+	r.got = append(r.got, fmt.Sprintf("%d:%d:%d:%s:%s", user, agent, message, action, note))
+	if r.handled && r.err == nil {
+		r.settle(action, note)
+	}
+	return r.handled, r.err
+}
+
+func TestApprovalCardDecisionGoesToItsRequest(t *testing.T) {
+	db := openChannelTestDB(t, true)
+	defer db.Close()
+	inst := framework.InstanceInfo{ID: 285, UserID: 99, Name: "Planner", ProjectID: "project-a"}
+	if _, err := db.Exec(`INSERT INTO agents (id, user_id, name, project_id) VALUES (?, ?, ?, ?)`, inst.ID, inst.UserID, inst.Name, inst.ProjectID); err != nil {
+		t.Fatal(err)
+	}
+	resolver := &answeringResolver{conversationResolver: &conversationResolver{agents: map[int64]framework.InstanceInfo{inst.ID: inst}, forwards: make(chan conversationShutdownCall, 4)}}
+	st := newStore(db)
+	h := &handlers{store: st, hub: newHub(), instances: resolver}
+	app := &App{handlers: h}
+	chat, err := st.EnsureDefaultChat(inst.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := func() *Message {
+		t.Helper()
+		m, err := st.Append(chat.ID, "agent", "Allow remove?", nil, "main", "final", []framework.ChatComponent{{App: "channel-chat", Name: "approval-card", Props: map[string]any{"title": "Allow remove?", "body": "x", "status": "pending", "actions": []framework.ApprovalAction{{ID: "approve", Label: "Approve"}, {ID: "deny", Label: "Deny"}}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	press := func(m *Message, action string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		h.messageAction(rec, httptest.NewRequest(http.MethodPost, "/message-action", bytes.NewBufferString(fmt.Sprintf(`{"message_id":%d,"action_id":%q}`, m.ID, action))), nil)
+		return rec
+	}
+	status := func(m *Message) any {
+		got, err := st.GetMessage(m.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Components[0].Props["status"]
+	}
+	m := card()
+	resolver.settle = func(action, note string) {
+		if err := app.SettleCard(m.ID, action, note, 99); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A failed answer leaves the card open.
+	resolver.handled, resolver.err = true, fmt.Errorf("only the project owner can answer")
+	if rec := press(m, "approve"); rec.Code != http.StatusConflict || status(m) != "pending" {
+		t.Fatal(rec.Code, status(m))
+	}
+	resolver.err = nil
+	if rec := press(m, "approve"); rec.Code != http.StatusOK || status(m) != "approved" {
+		t.Fatal(rec.Code, rec.Body.String(), status(m))
+	}
+	// A decided card never changes, and the host alone tells the agent.
+	if err := app.SettleCard(m.ID, "deny", "", 99); err != nil || status(m) != "approved" {
+		t.Fatal(err, status(m))
+	}
+	select {
+	case call := <-resolver.forwards:
+		t.Fatal("told the agent twice", call)
+	case <-time.After(50 * time.Millisecond):
+	}
+	// Cards without a request work as before.
+	resolver.handled = false
+	m = card()
+	if rec := press(m, "deny"); rec.Code != http.StatusOK || status(m) != "denied" {
+		t.Fatal(rec.Code, status(m))
+	}
+	waitConversationShutdownCall(t, resolver.forwards)
+	m = card()
+	if err := app.SettleCard(m.ID, "", "", 0); err != nil || status(m) != "closed" {
+		t.Fatal(err, status(m))
 	}
 }

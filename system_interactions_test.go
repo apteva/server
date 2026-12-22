@@ -697,7 +697,7 @@ func TestInteractionReplyGuidanceIsScopedToRequests(t *testing.T) {
 			// Reading the project, saving a draft, answering and handoffs that the
 			// role itself calls for are pre-approved.
 			handoff := def.Name == "system_request" || def.Name == "system_delegate"
-			exempt := handoff || def.Annotations["readOnlyHint"] == true || def.Name == "system_reply" || def.Name == "system_propose"
+			exempt := handoff || def.Annotations["readOnlyHint"] == true || def.Name == "system_reply" || def.Name == "system_propose" || def.Name == "system_work_update" && !helper
 			if handoff && !strings.Contains(def.Description, noApprovalNeeded+" when your role instructions call for this handoff") {
 				t.Fatal("handoffs must stay limited to the role")
 			}

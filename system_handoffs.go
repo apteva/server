@@ -47,7 +47,7 @@ func (scope handoffScope) canWork(s *Server, agent *Agent) bool {
 	case scope.running != nil:
 		return scope.running(agent.ID)
 	}
-	return s.agents != nil && s.agents.GetPort(agent.ID) != 0
+	return s.agents != nil && s.agents.GetPort(agent.ID) != 0 && !s.store.agentPaused(agent.ID)
 }
 
 func (s *Server) followHandoffs(ctx context.Context) {
@@ -62,6 +62,15 @@ func (s *Server) followHandoffs(ctx context.Context) {
 		}
 		if err := s.followUpHandoffs(ctx, scope); err != nil && ctx.Err() == nil {
 			log.Printf("[AGENT-EVENTS] follow up handoffs: %v", err)
+		}
+		if err := s.followWork(ctx, scope); err != nil && ctx.Err() == nil {
+			log.Printf("[AGENT-EVENTS] follow work: %v", err)
+		}
+		if err := s.followBudgets(ctx, scope, time.Now()); err != nil && ctx.Err() == nil {
+			log.Printf("[BUDGET] follow: %v", err)
+		}
+		if err := s.retryAnswers(ctx, scope); err != nil && ctx.Err() == nil {
+			log.Printf("[AGENT-EVENTS] retry answers: %v", err)
 		}
 	}
 }
@@ -86,7 +95,7 @@ func (s *Server) openHandoffs(scope handoffScope, now time.Time) ([]openHandoff,
  AND (i.status='pending' AND i.updated_at<=?
   OR (i.status='unanswered' OR i.status='failed' AND i.execution_id<>'') AND i.updated_at>?
   AND NOT EXISTS(SELECT 1 FROM system_interactions c WHERE c.project_id=i.project_id AND c.trace_id=i.trace_id AND c.parent_id=i.id
-   AND (c.action='reply' OR c.action='notice' AND c.status IN ('delivered','settled'))))
+   AND (c.action='reply' OR c.source_key='followup-notice-'||i.id AND c.status IN ('delivered','settled'))))
  ORDER BY i.updated_at DESC LIMIT 500`, project, project, run, handoffTime(now.Add(-scope.idle)), handoffTime(now.Add(-handoffExpiry)))
 	if err != nil {
 		return nil, err
@@ -153,11 +162,25 @@ func (s *Server) followUpHandoff(ctx context.Context, scope handoffScope, st *sy
 		}
 		return s.noticeHandoff(ctx, scope, st, x, reason)
 	}
+	last, _ := time.Parse(time.RFC3339Nano, x.UpdatedAt)
+	// No answer never means yes. The agent learns that it is still open, and a
+	// late answer counts.
+	if isOwnerRequest(x.interactionRow) {
+		if now.Sub(last) < handoffExpiry {
+			return nil
+		}
+		return s.closeHandoff(ctx, scope, st, x, "Nobody has decided yet.", true)
+	}
+	if x.state.Waiting != "" {
+		if x.state.Until != "" || now.Sub(last) < handoffExpiry {
+			return nil
+		}
+		return s.closeHandoff(ctx, scope, st, x, "It waits for: "+x.state.Waiting, true)
+	}
 	trace, err := s.handoffTrace(x)
 	if err != nil {
 		return err
 	}
-	last, _ := time.Parse(time.RFC3339Nano, x.UpdatedAt)
 	settled := x.Lifecycle == sdk.AgentEventSettled
 	busy, reminded := false, false
 	for _, t := range trace {
@@ -190,7 +213,7 @@ func (s *Server) followUpHandoff(ctx context.Context, scope handoffScope, st *sy
 		if idle < handoffStopped || now.Sub(scope.since) < handoffStopped {
 			return nil
 		}
-		return s.closeHandoff(ctx, scope, st, x, "The agent is not running.", idle < handoffExpiry)
+		return s.closeHandoff(ctx, scope, st, x, "The agent is stopped or paused.", idle < handoffExpiry)
 	case !settled || busy || idle < scope.idle:
 		return nil
 	case idle >= handoffExpiry:
@@ -205,9 +228,9 @@ func (s *Server) followUpHandoff(ctx context.Context, scope handoffScope, st *sy
 	if reminded {
 		return s.closeHandoff(ctx, scope, st, x, "It finished its turn without an answer, also after a reminder.", true)
 	}
-	return s.sendFollowUp(ctx, st, x, spec.ActionRemind, x.RecipientID, x.recipientThread,
+	return s.sendFollowUp(ctx, st, x, spec.ActionRemind, "", x.RecipientID, x.recipientThread,
 		"You finished your turn without an answer to this "+handoffName(x.Action)+". Reply now with your result, or with outcome failed and the reason, via "+systemReplyTool+" with parent_id="+x.ID+
-			". The reply needs no approval. If you still wait for something, end your turn with one short line that says so. The requester will learn that the answer is still open.")
+			". The reply needs no approval. If you still wait for something, record it with system_work_update for a delegation, or end your turn with one short line that says so.")
 }
 
 func handoffName(action string) string {
@@ -265,7 +288,7 @@ func (s *Server) noticeHandoff(ctx context.Context, scope handoffScope, st *syst
 	if !scope.canWork(s, st.Rows[st.alias(x.SenderID)]) {
 		return nil // Told once it runs again.
 	}
-	text := x.To + " has not answered your " + handoffName(x.Action) + " " + x.ID + ". " + reason +
+	text := strings.TrimPrefix(x.To, "@") + " has not answered your " + handoffName(x.Action) + " " + x.ID + ". " + reason +
 		" It may still wait for something, such as an approval, and a late answer will reach you. Decide how to go on now: continue without it or report the problem. Do not repeat work that it may have started."
 	if x.Parent != "" {
 		parent, err := s.store.interaction(x.project, x.Parent)
@@ -273,18 +296,21 @@ func (s *Server) noticeHandoff(ctx context.Context, scope handoffScope, st *syst
 			text += " " + strings.TrimPrefix(parent.From, "@") + " still waits for your own answer. Send it via " + systemReplyTool + " with parent_id=" + parent.ID + "."
 		}
 	}
-	return s.sendFollowUp(ctx, st, x, spec.ActionNotice, x.SenderID, x.senderThread, text)
+	return s.sendFollowUp(ctx, st, x, spec.ActionNotice, "", x.SenderID, x.senderThread, text)
 }
 
-func (s *Server) sendFollowUp(ctx context.Context, st *systemState, x openHandoff, action string, to int64, thread, message string) error {
+func (s *Server) sendFollowUp(ctx context.Context, st *systemState, x openHandoff, action, variant string, to int64, thread, message string) error {
 	alias := st.alias(to)
 	if alias == "" {
 		return nil // The agent was removed. Nobody is left to tell.
 	}
-	in := []any{x.ID, action}
+	in, key := []any{x.ID, action}, "followup-"+action+"-"+x.ID
+	if variant != "" {
+		in, key = append(in, variant), key+"-"+variant
+	}
 	row := interactionRow{Interaction: spec.Interaction{SimulationID: x.SimulationID, ID: systemDigest(in)[:26], TraceID: x.TraceID, Revision: st.Revision,
 		Action: action, From: systemSender, To: alias, Parent: x.ID, RecipientID: to, Message: message, CreatedAt: systemNow()},
-		senderThread: "main", recipientThread: thread, key: "followup-" + action + "-" + x.ID, digest: systemDigest(in)}
+		senderThread: "main", recipientThread: thread, key: key, digest: systemDigest(in)}
 	claimed, err := s.reserveInteraction(ctx, x.project, &row, row.key)
 	if err != nil || !claimed {
 		return err

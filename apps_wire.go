@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -109,6 +110,7 @@ func (s *Server) startApps(apiMux *http.ServeMux) (*framework.Registry, error) {
 	s.agents.ComponentCatalog = func(projectID string, attachedMCPNames []string) []componentEntry {
 		return s.componentCatalogFor(projectID, attachedMCPNames)
 	}
+	s.agents.ApprovalSent = s.recordApproval
 
 	// Fan NotifyInstanceAttach for every instance that's already
 	// running (server restart case — instances persist across
@@ -422,6 +424,11 @@ func (r *serverResolver) OwnedInstance(userID, instanceID int64) (framework.Inst
 		Port:       r.srv.agents.GetPort(inst.ID),
 		CoreAPIKey: r.srv.agents.GetCoreAPIKey(inst.ID),
 	}, nil
+}
+
+// AnswerCard connects a decision on a card with the request behind it.
+func (r *serverResolver) AnswerCard(ctx context.Context, user, agent, message int64, action, note string) (bool, error) {
+	return r.srv.AnswerCard(ctx, user, agent, message, action, note)
 }
 
 func (r *serverResolver) LookupUserID(req *http.Request) int64 {

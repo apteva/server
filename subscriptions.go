@@ -306,6 +306,9 @@ type appEventSubscriptionSpec struct {
 // with the delivery options webhook subscriptions have: filters, an expiry,
 // and once (removed after its first delivered event).
 func (s *Store) CreateAppEventSubscriptionWithOptions(spec appEventSubscriptionSpec) (*Subscription, error) {
+	return insertAppEventSubscription(s.dbExec, spec)
+}
+func insertAppEventSubscription(exec func(string, ...any) (sql.Result, error), spec appEventSubscriptionSpec) (*Subscription, error) {
 	kind := spec.Kind
 	if kind == "" {
 		kind = "user"
@@ -321,7 +324,7 @@ func (s *Store) CreateAppEventSubscriptionWithOptions(spec appEventSubscriptionS
 	}
 	// connection_id is the literal 0 because app-event subscriptions don't go
 	// through a connection.
-	_, err := s.dbExec(
+	_, err := exec(
 		`INSERT INTO subscriptions
 				(id, user_id, agent_id, connection_id, name, slug, description,
 				 webhook_path, encrypted_hmac_secret, thread_id, project_id, events,

@@ -299,8 +299,8 @@ func classifyProposal(st *systemState, p *systemPlan, q *spec.Proposal) error {
 				}
 				kinds["evaluations"] = true
 				continue
-			case "quality", "evolution", "policies", "creation":
-				return invalidRoute("change verification or creation policy separately in the owner definition")
+			case "quality", "evolution", "policies", "creation", "budget":
+				return invalidRoute("change verification, creation or budget separately in the owner definition")
 			case "name", "description":
 				field = "metadata"
 			case "model binding":
