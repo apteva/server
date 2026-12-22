@@ -23,7 +23,6 @@ CREATE TABLE IF NOT EXISTS system_simulations(
  status TEXT NOT NULL,report TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS system_runs ON system_simulations(project_id);
 DROP INDEX IF EXISTS system_run_lock;
-UPDATE system_simulations SET status='interrupted',report=json_set(report,'$.status','interrupted','$.error','Server restarted') WHERE status='running';
 
 CREATE TABLE IF NOT EXISTS system_interactions(
  seq INTEGER PRIMARY KEY AUTOINCREMENT,

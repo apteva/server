@@ -705,6 +705,9 @@ func main() {
 	if _, err := s.store.db.Exec("UPDATE managed_provisioning_requests SET status='error',last_error='server restarted during apply',updated_at=CURRENT_TIMESTAMP WHERE status='applying'"); err != nil {
 		log.Fatalf("recover provisioning: %v", err)
 	}
+	if err := s.store.recoverSystemRuns(); err != nil {
+		log.Fatalf("recover system runs: %v", err)
+	}
 	s.startupIntent = s.readLifecycleIntent(false)
 	quarantined := cloneQuarantineEnabled()
 	s.agentRollouts = newAgentRolloutCoordinator(s.updateAgentCore)

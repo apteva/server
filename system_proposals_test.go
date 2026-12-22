@@ -434,7 +434,13 @@ func TestProposalCancellationAndRestart(t *testing.T) {
 	if e = s.saveProposal(&q); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = s.store.db.Exec(proposalSchema); e != nil {
+	if e = s.store.migrateProjectSystems(); e != nil {
+		t.Fatal(e)
+	}
+	if open, e := c.Proposal(ctx, pid, q.ID); e != nil || open.Status != "testing" {
+		t.Fatal(e, open)
+	}
+	if e = s.store.recoverSystemRuns(); e != nil {
 		t.Fatal(e)
 	}
 	q, e = c.Proposal(ctx, pid, q.ID)

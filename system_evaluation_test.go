@@ -197,7 +197,15 @@ func TestEvaluationLimitsAndCancel(t *testing.T) {
 	if _, e = s.store.db.Exec("UPDATE system_evaluations SET status='running' WHERE id=?", job.ID); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = s.store.db.Exec(evaluationSchema); e != nil {
+	// A helper process opening the same database is not a server restart.
+	if e = s.store.migrateProjectSystems(); e != nil {
+		t.Fatal(e)
+	}
+	var status string
+	if e = s.store.db.QueryRow("SELECT status FROM system_evaluations WHERE id=?", job.ID).Scan(&status); e != nil || status != "running" {
+		t.Fatal(e, status)
+	}
+	if e = s.store.recoverSystemRuns(); e != nil {
 		t.Fatal(e)
 	}
 	job, e = c.Evaluation(ctx, pid, job.ID)

@@ -20,10 +20,7 @@ const proposalSchema = `
 CREATE TABLE IF NOT EXISTS system_proposals(
  id TEXT PRIMARY KEY,project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
  version INTEGER NOT NULL, data TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS system_proposal_project ON system_proposals(project_id);
-UPDATE system_proposals SET version=version+1,
- data=json_set(data,'$.status','interrupted','$.version',version+1,'$.active_run','','$.error','Server restarted')
- WHERE json_extract(data,'$.status')='testing';`
+CREATE INDEX IF NOT EXISTS system_proposal_project ON system_proposals(project_id);`
 
 func proposalEvent(q *spec.Proposal, status string, uid int64, note string) {
 	q.UpdatedAt = systemNow()

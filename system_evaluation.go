@@ -20,7 +20,6 @@ CREATE TABLE IF NOT EXISTS system_evaluations(
  status TEXT NOT NULL,report TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS system_eval_project ON system_evaluations(project_id);
 CREATE UNIQUE INDEX IF NOT EXISTS system_eval_running ON system_evaluations(project_id) WHERE status='running';
-UPDATE system_evaluations SET status='interrupted',report=json_set(report,'$.status','interrupted','$.active_run','','$.error','Server restarted') WHERE status='running';
 ` + scheduleSchema
 const scheduleSchema = `CREATE TABLE IF NOT EXISTS system_evaluation_schedules(
  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, evaluation_key TEXT NOT NULL DEFAULT 'default',

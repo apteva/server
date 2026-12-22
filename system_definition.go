@@ -32,6 +32,17 @@ func (s *Store) migrateProjectSystems() error {
 	return err
 }
 
+// recoverSystemRuns ends the runs of the previous server process. Only the main
+// server may call it. Its helper processes open the same database while tests run.
+func (s *Store) recoverSystemRuns() error {
+	_, err := s.dbExec(`UPDATE system_simulations SET status='interrupted',report=json_set(report,'$.status','interrupted','$.error','Server restarted') WHERE status='running';
+UPDATE system_evaluations SET status='interrupted',report=json_set(report,'$.status','interrupted','$.active_run','','$.error','Server restarted') WHERE status='running';
+UPDATE system_proposals SET version=version+1,
+ data=json_set(data,'$.status','interrupted','$.version',version+1,'$.active_run','','$.error','Server restarted')
+ WHERE json_extract(data,'$.status')='testing';`)
+	return err
+}
+
 type systemState struct {
 	Doc      spec.System
 	Revision int
