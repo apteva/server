@@ -52,6 +52,8 @@ func useTeamCore(t *testing.T, s *Server, pid string) teamCore {
 	mux.HandleFunc("/api/telemetry/live", func(http.ResponseWriter, *http.Request) {})
 	host := httptest.NewServer(mux)
 	t.Cleanup(host.Close)
+	// A child that outlives the tests keeps their output open and fails the run.
+	t.Cleanup(func() { s.agents.StopAll(2 * time.Second) })
 	s.port = fmt.Sprint(testHTTPServerPort(t, host.URL))
 	if s.instanceSecret == "" {
 		s.instanceSecret = "team-core"
