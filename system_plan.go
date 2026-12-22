@@ -12,7 +12,9 @@ import (
 )
 
 type systemUpdate struct {
-	Permissions     map[int64]spec.PermissionSet
+	Permissions map[int64]spec.PermissionSet
+	// Connections holds the rules per connection ID.
+	Connections     map[int64]spec.PermissionSet
 	Key             string
 	ID              int64
 	Config          string
@@ -24,6 +26,7 @@ type systemPlan struct {
 	proposal *spec.Proposal
 	Target   spec.System
 	Updates  []systemUpdate
+	Triggers []triggerChange
 }
 
 func (p *systemPlan) problem(format string, args ...any) {
@@ -195,7 +198,7 @@ func (s *Server) planCandidate(ctx context.Context, pid string, uid int64, st *s
 			}
 			// Routes and proposal overrides are read from the project head on
 			// every request. Neither needs a Core rewrite or restart.
-			if !slices.ContainsFunc(fields, func(k string) bool { return k != "communication" && k != "creation" }) {
+			if !slices.ContainsFunc(fields, func(k string) bool { return k != "communication" && k != "creation" && k != "budget" }) {
 				p.change(action, k, before, a, fields...)
 				continue
 			}
@@ -316,6 +319,7 @@ func (s *Server) planCandidate(ctx context.Context, pid string, uid int64, st *s
 	} else if exceeded {
 		p.problem("project agent limit exceeded")
 	}
+	s.planTriggers(uid, pid, st, p, &target)
 	if target.Bindings != nil && len(target.Bindings.Models)+len(target.Bindings.Capabilities) == 0 {
 		target.Bindings = nil
 	}
@@ -326,7 +330,7 @@ func (s *Server) planCandidate(ctx context.Context, pid string, uid int64, st *s
 		p.change("update", "project", old, target, fields...)
 	}
 	target, updates := p.reviewed()
-	p.Plan.Plan = systemDigest([]any{pid, uid, p.Base, st.Tests, target, updates})
+	p.Plan.Plan = systemDigest([]any{pid, uid, p.Base, st.Tests, target, updates, p.Triggers})
 	return p
 }
 
@@ -401,8 +405,18 @@ func (s *Server) systemAttachments(uid int64, pid string, agent *Agent, d spec.S
 			}
 			u.Installs = append(u.Installs, id)
 		} else {
-			if _, has := a.Permissions[k]; has {
-				return fmt.Errorf("per-agent grants unsupported on connection %s", k)
+			if perm, has := a.Permissions[k]; has {
+				t, err := s.capabilityRules(agent.UserID, pid, b)
+				if err == nil {
+					err = checkConnectionRules(t, perm)
+				}
+				if err != nil {
+					return fmt.Errorf("permissions of %s: %w", k, err)
+				}
+				if u.Connections == nil {
+					u.Connections = map[int64]spec.PermissionSet{}
+				}
+				u.Connections[t.id] = perm
 			}
 			connections = append(connections, id)
 		}

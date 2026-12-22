@@ -52,6 +52,9 @@ type simulationRun struct {
 	unmocked  []string
 	mockNames map[string]string
 	answered  map[string]int
+	budgets   map[int64]*simulatedBudget
+	rules     sync.Map
+	used      map[string]spec.Usage
 }
 
 func (a interactionActor) routing(s *Server, pid string) (*systemState, error) {
@@ -376,6 +379,9 @@ func (r *simulationRun) script(n int, ids, latest map[string]spec.Interaction) e
 		if step.Parent != "" {
 			parent = ids[step.Parent]
 		}
+		if step.Action != "advance" && r.paused(step.Agent) {
+			return invalidRoute(step.Agent + " reached its budget and waits for the owner. Add an answer input before its next step")
+		}
 		switch step.Action {
 		case "advance":
 			d, _ := time.ParseDuration(step.Duration)
@@ -383,15 +389,33 @@ func (r *simulationRun) script(n int, ids, latest map[string]spec.Interaction) e
 				return e
 			}
 			r.mark(n)
+			if e := r.tick(); e != nil {
+				return e
+			}
+		case "wait", "cancel", "accept":
+			x, e := r.scriptWork(step, parent)
+			if e != nil {
+				return e
+			}
+			if step.ID != "" {
+				ids[step.ID] = *x
+			}
+			if step.Action == "accept" {
+				latest[step.Agent] = *x
+			}
 		case "tool", "approval":
 			if parent.To != step.Agent {
 				return deniedRoute()
 			}
-			if _, e := r.mock(step.Agent, step.Tool, parent.ExecutionID, step.Action == "approval", step.Input); e != nil {
+			if step.Action == "tool" {
+				if e := r.scriptTool(step, parent.ExecutionID); e != nil {
+					return e
+				}
+			} else if _, e := r.mock(step.Agent, step.Tool, parent.ExecutionID, true, step.Input); e != nil {
 				return e
 			}
 		default:
-			data, e := r.s.interact(r.ctx, r.pid, interactionActor{sim: r, agent: r.st.Rows[step.Agent]}, spec.Input{Action: step.Action, Parent: parent.ID, To: step.To, Group: step.Group, Message: step.Message, Outcome: step.Outcome, Key: fmt.Sprintf("step-%d", i)})
+			data, e := r.s.interact(r.ctx, r.pid, interactionActor{sim: r, agent: r.st.Rows[step.Agent]}, spec.Input{Action: step.Action, Parent: parent.ID, To: step.To, Group: step.Group, Message: step.Message, Outcome: step.Outcome, Title: step.Title, Due: step.Due, Key: fmt.Sprintf("step-%d", i)})
 			if e != nil {
 				// In a saved suite a denied handoff is a reproducible failure.
 				// Keep it as a critical check so a repair can be compared with
@@ -451,6 +475,9 @@ func (r *simulationRun) wait(next *spec.ScenarioInput) error {
 		if e := r.budget(); e != nil {
 			return e
 		}
+		if e := r.checkBudgets(); e != nil {
+			return e
+		}
 		done, settled := true, true
 		for _, x := range r.report.Trace {
 			if x.Status == "unknown" || x.Status == "failed" {
@@ -460,7 +487,7 @@ func (r *simulationRun) wait(next *spec.ScenarioInput) error {
 				if _, e := r.substitute(x); e != nil {
 					return e
 				}
-			} else if x.RecipientID > 0 && x.Lifecycle != sdk.AgentEventSettled && x.Lifecycle != sdk.AgentEventError {
+			} else if x.RecipientID > 0 && (x.ExecutionID != "" || x.Status == "delivering") && x.Lifecycle != sdk.AgentEventSettled && x.Lifecycle != sdk.AgentEventError {
 				done, settled = false, false
 			}
 			if x.Status == "delivering" || x.Status == "pending" {
@@ -470,14 +497,19 @@ func (r *simulationRun) wait(next *spec.ScenarioInput) error {
 		if done || next != nil && next.Kind == "approval" && r.pendingApproval(*next, false) {
 			return nil
 		}
+		if settled && next != nil && (next.Kind == "approval" || next.Kind == "answer") {
+			if _, ok := r.ownerRequest(*next); ok {
+				return nil
+			}
+		}
 		if settled && len(r.unanswered()) == 0 && (r.mode == "simulated" || r.mode == "sandbox") {
 			if e := r.s.followUpHandoffs(r.ctx, handoffScope{sim: r, idle: simulatedHandoffIdle}); e != nil {
 				return e
 			}
 		}
-		// Every agent is idle and one waits for a decision that no input gives.
+		// Every agent is idle and waits for a decision that no input gives.
 		// More time cannot change the result, so score what happened.
-		if !settled || len(r.unanswered()) == 0 {
+		if !settled || len(r.unanswered()) == 0 && !r.peopleBlock() {
 			idle = time.Time{}
 		} else if idle.IsZero() {
 			idle = time.Now()

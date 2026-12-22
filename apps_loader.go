@@ -770,6 +770,18 @@ func (s *Server) handleAppProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	if isAppMCPCall {
 		s.applyChannelChatSubjectContext(r)
+		// Before file references become content, so that the owner approves what
+		// the agent wrote. A call into another project follows the same rules.
+		if signedAgentID > 0 && activityTool != "" {
+			rules := appToolRules(entry.InstallID, appName, &entry.Manifest)
+			if rerouted {
+				rules.id, rules.name = s.toolPolicyInstall(signedAgentID, appName, entry.InstallID), appName+" in project "+effectiveProjectID
+			}
+			if body, err := s.gateRequest(r, signedAgentID, rules); err != nil {
+				writePlatformGatewayToolError(w, body, err)
+				return
+			}
+		}
 		releaseFiles, err := s.resolveAppFileRequest(r, entry)
 		if err != nil {
 			writeFileToolFailure(w, r, err)

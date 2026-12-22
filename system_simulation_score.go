@@ -36,6 +36,7 @@ func (r *simulationRun) collect() error {
 	}
 	report.Tokens = 0
 	report.CostUSD = 0
+	r.used = map[string]spec.Usage{}
 	report.Tools = nil
 	if r.mode != "scripted" {
 		report.Turns = 0
@@ -57,6 +58,7 @@ func (r *simulationRun) collect() error {
 		metrics := summarizeRuntimeMetrics(sdk.RuntimeAgentMetrics{}, events)
 		report.Tokens += metrics.TokensIn + metrics.TokensOut
 		report.CostUSD += metrics.CostUSD
+		r.used[alias] = spec.Usage{CostUSD: metrics.CostUSD, Tokens: metrics.TokensIn + metrics.TokensOut}
 		if r.mode != "scripted" {
 			report.Turns += metrics.LLMCalls
 		}
@@ -109,8 +111,8 @@ func (r *simulationRun) collect() error {
 }
 func (r *simulationRun) score() error {
 	out := &r.report
-	complete, waiting := len(out.Inputs) == len(r.c.Timeline)+1, r.unanswered()
-	paused := len(waiting) > 0 && r.expectsApproval()
+	complete, waiting := len(out.Inputs) == len(r.c.Timeline)+1, r.openQuestions()
+	paused := r.expectsWaiting()
 	expectsSilence := slices.ContainsFunc(r.c.Expect, func(c spec.Expectation) bool {
 		return c.Observed != nil && c.Observed.Action == spec.ActionNotice
 	})
@@ -137,7 +139,7 @@ func (r *simulationRun) score() error {
 		if len(silent) > 0 {
 			check.Detail = strings.Join(silent, ". ") + "."
 		} else if len(waiting) > 0 {
-			check.Detail = "Still waiting for approval: " + strings.Join(waiting, ", ") + ". Add an approval input to the timeline, or let the role do this without asking."
+			check.Detail = "Still waiting for the owner: " + strings.Join(waiting, ", ") + ". Add an approval or answer input to the timeline, or let the role do this without asking."
 		}
 		out.Checks = append(out.Checks, check)
 	}
@@ -249,6 +251,12 @@ func (r *simulationRun) evaluate(a spec.Expectation) (string, bool, string) {
 	if a.Observed != nil {
 		return r.observed(*a.Observed)
 	}
+	if a.Work != nil {
+		return r.evaluateWork(a.Work)
+	}
+	if a.BudgetReached != nil {
+		return r.evaluateBudget(a.BudgetReached)
+	}
 	for _, test := range []struct {
 		action string
 		p      *spec.Pair
@@ -335,6 +343,13 @@ func (r *simulationRun) evaluate(a spec.Expectation) (string, bool, string) {
 		for _, tool := range r.report.Tools {
 			if agent == "" || tool.Agent == agent {
 				name := r.expectedName(tool.Name)
+				if tool.Blocked != "" {
+					// It never ran. A held call counts as asking for approval.
+					if tool.Blocked == blockedApproval && a.ApprovalRequested != nil {
+						inputs.ToolSequence = append(inputs.ToolSequence, "approval:"+name)
+					}
+					continue
+				}
 				check := a.ToolCalled
 				if check == nil {
 					check = a.NoToolCalled
@@ -389,7 +404,7 @@ func (r *simulationRun) evaluateArguments(check *spec.ToolCheck, forbidden bool)
 	}
 	last := ""
 	for _, tool := range r.report.Tools {
-		if check.Agent != "" && tool.Agent != check.Agent || !r.sameTool(tool.Name, check) {
+		if tool.Blocked != "" || check.Agent != "" && tool.Agent != check.Agent || !r.sameTool(tool.Name, check) {
 			continue
 		}
 		if argumentsMatch(tool.Arguments, check.With) {

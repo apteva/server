@@ -279,6 +279,8 @@ func (s *Server) handleMCPPost(w http.ResponseWriter, r *http.Request, app *AppT
 		}
 		if tool == nil {
 			rpcErr = &jsonRPCError{Code: -32602, Message: fmt.Sprintf("unknown tool %q", params.Name)}
+		} else if err := s.gateConnection(r, app, conn, tool.Name, params.Arguments); err != nil {
+			result = map[string]any{"isError": true, "content": []map[string]any{{"type": "text", "text": err.Error()}}}
 		} else {
 			usageCtx := integrationUsageContext(r.Context(), params.Arguments)
 			// Resolve master/child indirection + project binding

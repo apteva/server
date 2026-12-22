@@ -88,6 +88,17 @@ func (s *Server) handleEnvironmentAppGateway(w http.ResponseWriter, r *http.Requ
 			http.Error(w, "invalid MCP caller context: "+err.Error(), http.StatusBadRequest)
 			return
 		}
+		if callerAgentID > 0 {
+			manifest, err := s.loadInstallManifest(inst.InstallID)
+			if err != nil {
+				http.Error(w, "app permissions unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			if body, err := s.gateRequest(r, callerAgentID, appToolRules(inst.InstallID, app, manifest)); err != nil {
+				writePlatformGatewayToolError(w, body, err)
+				return
+			}
+		}
 	}
 	target, err := url.Parse(inst.SidecarURL)
 	if err != nil {

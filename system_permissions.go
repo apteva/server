@@ -4,8 +4,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	sdk "github.com/apteva/app-sdk"
 	spec "github.com/apteva/app-sdk/agentsystem"
 	"slices"
+	"strings"
 )
 
 // Keep only references to locally authorized connection bridges, alongside
@@ -63,6 +65,16 @@ func systemPermissions(tx *sql.Tx, agent, install int64) (*spec.PermissionSet, e
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
+	own, err := readToolPolicy(tx.QueryRow(selectToolPolicy, agent, policyApp, install))
+	if err != nil {
+		return nil, err
+	}
+	if own != nil {
+		p.Rules = append(p.Rules, own.Rules...)
+		if own.Default != "" {
+			p.Default = own.Default
+		}
+	}
 	if p.Default == "" {
 		if len(p.Rules) == 0 && inherited == "allow" {
 			return nil, nil
@@ -80,7 +92,7 @@ func (s *Server) checkSystemGrants(u *systemUpdate, id int64, permission spec.Pe
 		}
 		seen[r] = true
 	}
-	if err := s.validateAgentGrants(id, grantRows(permission)); err != nil {
+	if err := s.validateAgentGrants(id, permission.Default, grantRows(permission)); err != nil {
 		return err
 	}
 	if u.Permissions == nil {
@@ -104,5 +116,53 @@ func systemGrants(u systemUpdate) []agentGrant {
 	return out
 }
 func setSystemGrants(tx *sql.Tx, id int64, u systemUpdate) error {
-	return writeAllGrants(tx, id, systemGrants(u))
+	if err := writeAllGrants(tx, id, systemGrants(u)); err != nil {
+		return err
+	}
+	return u.writeConnectionPolicies(tx, id)
+}
+
+// writeConnectionPolicies replaces the rules for every connection, so that a
+// detached connection keeps none.
+func (u systemUpdate) writeConnectionPolicies(tx *sql.Tx, id int64) error {
+	if _, err := tx.Exec("DELETE FROM agent_tool_policies WHERE agent_id=? AND kind=?", id, policyConnection); err != nil {
+		return err
+	}
+	for connection, p := range u.Connections {
+		if err := writeToolPolicy(tx, id, policyConnection, connection, p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// keepRuleOrder avoids a new revision when only the stored order differs.
+func keepRuleOrder(prior, next spec.PermissionSet) spec.PermissionSet {
+	if prior.Default != next.Default || len(prior.Rules) != len(next.Rules) {
+		return next
+	}
+	for _, r := range prior.Rules {
+		if !slices.Contains(next.Rules, r) {
+			return next
+		}
+	}
+	return prior
+}
+
+// checkConnectionRules accepts what the Server can enforce for a connection.
+func checkConnectionRules(t toolRules, p spec.PermissionSet) error {
+	seen := map[spec.PermissionRule]bool{}
+	for _, r := range p.Rules {
+		if r.Permission != spec.PermissionTool {
+			return fmt.Errorf("a connection knows only the permission %q, with a tool name as resource", spec.PermissionTool)
+		}
+		if seen[r] {
+			return fmt.Errorf("duplicate permission rule")
+		}
+		seen[r] = true
+		if !strings.Contains(r.Resource, "*") && !slices.ContainsFunc(t.tools, func(x sdk.MCPToolSpec) bool { return x.Name == r.Resource }) {
+			return fmt.Errorf("%s has no tool %s", t.name, r.Resource)
+		}
+	}
+	return nil
 }

@@ -231,6 +231,10 @@ func (s *Server) handleSetInstallScope(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if _, err := tx.Exec("DELETE FROM agent_tool_policies WHERE kind='app' AND target_id=? AND agent_id IN (SELECT id FROM agents WHERE COALESCE(project_id,'')<>?)", installID, target); err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		http.Error(w, "commit: "+err.Error(), http.StatusInternalServerError)

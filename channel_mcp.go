@@ -32,6 +32,9 @@ type channelMCPServer struct {
 	// apps" line, same as v1.
 	componentCatalog func() []componentEntry
 
+	// onApproval learns about every approval card that was sent.
+	onApproval func(thread string, req framework.ApprovalRequest, card int64)
+
 	mu     sync.Mutex
 	closed bool
 }
@@ -933,14 +936,18 @@ func (s *channelMCPServer) handleToolCall(params json.RawMessage) (any, *mcpRPCE
 		if !ok {
 			return textToolError(fmt.Sprintf("channel %q does not support approval cards", channel))
 		}
-		result, err := requester.RequestApproval(framework.ApprovalRequest{
+		request := framework.ApprovalRequest{
 			Title:   title,
 			Body:    body,
 			Actions: extractApprovalActions(call.Arguments["actions"]),
 			Context: extractObject(call.Arguments["context"]),
-		})
+		}
+		result, err := requester.RequestApproval(request)
 		if err != nil {
 			return textToolError(err.Error())
+		}
+		if s.onApproval != nil {
+			s.onApproval(callerContext, request, result.MessageID)
 		}
 		raw, _ := json.Marshal(result)
 		return textResult("approval sent to Apteva channel: " + string(raw))

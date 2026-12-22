@@ -2,6 +2,7 @@ package channelchat
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -1400,6 +1401,17 @@ func (h *handlers) messageAction(w http.ResponseWriter, r *http.Request, _ *fram
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if answered, err := h.answerRequest(r.Context(), userID, inst, msg.ID, body.ActionID, body.Note); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	} else if answered {
+		if msg, err = h.store.GetMessage(msg.ID); err != nil {
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, map[string]any{"message": msg, "status": approval["status"], "forwarded": true, "delivery_error": ""})
+		return
+	}
 	updated, err := h.store.UpdateMessageComponents(msg.ID, updatedComponents)
 	if err != nil {
 		http.Error(w, "update failed", http.StatusInternalServerError)
@@ -1434,6 +1446,73 @@ func (h *handlers) messageAction(w http.ResponseWriter, r *http.Request, _ *fram
 		"forwarded":      forwardErr == nil,
 		"delivery_error": errString(forwardErr),
 	})
+}
+
+// cardAnswerer is implemented by hosts that keep the request behind a card.
+type cardAnswerer interface {
+	AnswerCard(ctx context.Context, user, agent, message int64, action, note string) (bool, error)
+}
+
+// answerRequest reports whether the host records and delivers this decision.
+func (h *handlers) answerRequest(ctx context.Context, user int64, inst framework.InstanceInfo, message int64, action, note string) (bool, error) {
+	host, ok := h.instances.(cardAnswerer)
+	if !ok {
+		return false, nil
+	}
+	return host.AnswerCard(ctx, user, inst.ID, message, action, note)
+}
+
+// SettleCard shows a decision that was made outside the chat. An empty action
+// means that the request no longer needs one. A settled card stays as it is.
+func (a *App) SettleCard(message int64, action, note string, user int64) error {
+	if a == nil || a.handlers == nil {
+		return fmt.Errorf("channel-chat is not mounted")
+	}
+	h := a.handlers
+	msg, err := h.store.GetMessage(message)
+	if err != nil {
+		return err
+	}
+	components := append([]framework.ChatComponent(nil), msg.Components...)
+	found := false
+	for i, c := range components {
+		if c.App != "channel-chat" || c.Name != "approval-card" {
+			continue
+		}
+		props := copyProps(c.Props)
+		if status, _ := props["status"].(string); status != "" && status != "pending" {
+			return nil
+		}
+		status := "closed"
+		if action != "" {
+			status = approvalStatusForAction(action)
+		}
+		decision := map[string]any{"action_id": action, "status": status, "user_id": user, "decided_at": time.Now().UTC().Format(time.RFC3339Nano)}
+		if note != "" {
+			decision["note"] = note
+		}
+		props["status"], props["decision"] = status, decision
+		components[i].Props, found = props, true
+		break
+	}
+	if !found {
+		return nil
+	}
+	updated, err := h.store.UpdateMessageComponents(message, components)
+	if err != nil {
+		return err
+	}
+	h.hub.publish(*updated)
+	if chat, err := h.store.GetChat(updated.ChatID); err == nil {
+		if user == 0 {
+			user = chat.OwnerUserID
+		}
+		h.hub.publishToUser(user, *updated)
+	}
+	if h.bus != nil {
+		h.bus.Publish("chat.message", "channel-chat", *updated)
+	}
+	return nil
 }
 
 // POST /api/apps/channel-chat/message-dismiss
@@ -1476,6 +1555,20 @@ func (h *handlers) messageDismiss(w http.ResponseWriter, r *http.Request, _ *fra
 	if err != nil {
 		http.Error(w, "chat not found", http.StatusNotFound)
 		return
+	}
+	if notifyApproval {
+		answered, err := h.answerRequest(r.Context(), userID, inst, msg.ID, "dismiss", "")
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		if answered {
+			if msg, err = h.store.GetMessage(msg.ID); err != nil {
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			}
+			notifyApproval = false
+		}
 	}
 	updatedComponents, err := applyInboxDismiss(msg.Components, userID)
 	if err != nil {

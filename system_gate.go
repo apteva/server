@@ -1,0 +1,360 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	sdk "github.com/apteva/app-sdk"
+	spec "github.com/apteva/app-sdk/agentsystem"
+)
+
+// An app enforces allow and deny itself, but it cannot hold a call back. Rules
+// that ask, and rules that name a tool, are therefore enforced here, on the
+// path every call to an app or connection takes. They are stored apart from
+// app_grants, whose rows an app reads and whose schema knows two effects.
+const policySchema = `
+CREATE TABLE IF NOT EXISTS agent_tool_policies(
+ agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+ kind TEXT NOT NULL CHECK(kind IN ('app','connection')),
+ target_id INTEGER NOT NULL,
+ policy TEXT NOT NULL,
+ PRIMARY KEY(agent_id,kind,target_id));
+CREATE TRIGGER IF NOT EXISTS app_tool_policies_removed AFTER DELETE ON app_installs BEGIN
+ DELETE FROM agent_tool_policies WHERE kind='app' AND target_id=OLD.id; END;
+CREATE TRIGGER IF NOT EXISTS connection_tool_policies_removed AFTER DELETE ON connections BEGIN
+ DELETE FROM agent_tool_policies WHERE kind='connection' AND target_id=OLD.id; END;
+`
+
+const selectToolPolicy = "SELECT policy FROM agent_tool_policies WHERE agent_id=? AND kind=? AND target_id=?"
+
+const (
+	policyApp        = "app"
+	policyConnection = "connection"
+	// An approval is for one call, soon after the decision.
+	approvalValid = 24 * time.Hour
+	// The same rejected call is refused for a while instead of asked again.
+	rejectionValid = time.Hour
+)
+
+func serverRule(effect, permission string) bool {
+	return effect == "ask" || permission == spec.PermissionTool
+}
+
+// readToolPolicy scans a selectToolPolicy row. Nil means no Server rules.
+func readToolPolicy(row interface{ Scan(...any) error }) (*spec.PermissionSet, error) {
+	var raw string
+	err := row.Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var p spec.PermissionSet
+	return &p, json.Unmarshal([]byte(raw), &p)
+}
+
+// writeToolPolicy replaces the rules that the Server enforces.
+func writeToolPolicy(tx *sql.Tx, agent int64, kind string, target int64, p spec.PermissionSet) error {
+	if kind == policyApp && p.Default != "ask" {
+		p.Default = "" // The app enforces it.
+	}
+	if len(p.Rules) == 0 && (p.Default == "" || p.Default == "allow") {
+		_, err := tx.Exec("DELETE FROM agent_tool_policies WHERE agent_id=? AND kind=? AND target_id=?", agent, kind, target)
+		return err
+	}
+	_, err := tx.Exec(`INSERT INTO agent_tool_policies(agent_id,kind,target_id,policy) VALUES(?,?,?,?)
+ ON CONFLICT(agent_id,kind,target_id) DO UPDATE SET policy=excluded.policy`, agent, kind, target, systemJSON(p))
+	return err
+}
+
+// checkServerRules rejects rules that nothing would enforce.
+func checkServerRules(m *sdk.Manifest, fallback string, rules []grantRow) error {
+	for _, r := range rules {
+		if r.Permission == spec.PermissionTool {
+			if r.Effect == "allow" && fallback == "deny" {
+				return errors.New("a tool rule cannot open what the default denies. Allow the permission of the app instead")
+			}
+			continue
+		}
+		if r.Effect != "ask" {
+			continue
+		}
+		if r.Permission == "*" {
+			return errors.New("use the default ask, or permission tool with resource *, to ask for everything")
+		}
+		if !slices.ContainsFunc(m.Provides.MCPTools, func(t sdk.MCPToolSpec) bool { return t.Requires == r.Permission }) {
+			return fmt.Errorf("the app checks %s inside its tools, so a call cannot be held back for it. Use permission tool with the tool name", r.Permission)
+		}
+	}
+	return nil
+}
+
+// toolRules is what a decision about one capability needs to know.
+type toolRules struct {
+	kind      string
+	id        int64
+	name      string
+	tools     []sdk.MCPToolSpec
+	resources []sdk.ResourceDecl
+}
+
+func (t toolRules) tool(name string) sdk.MCPToolSpec {
+	for _, x := range t.tools {
+		if x.Name == name {
+			return x
+		}
+	}
+	return sdk.MCPToolSpec{Name: name}
+}
+func (t toolRules) effect(p spec.PermissionSet, name string, args map[string]any) (string, error) {
+	c := &sdk.Caller{DefaultEffect: p.Default, Resources: t.resources}
+	for _, r := range p.Rules {
+		c.Grants = append(c.Grants, sdk.Grant{Effect: r.Effect, Permission: r.Permission, Resource: r.Resource})
+	}
+	return c.ToolEffect(t.tool(name), args)
+}
+func appToolRules(id int64, name string, m *sdk.Manifest) toolRules {
+	return toolRules{policyApp, id, name, m.Provides.MCPTools, m.Provides.Resources}
+}
+
+// connectionToolRules gives every tool of a connection the tool permission, so
+// that a default of deny covers all of them.
+func connectionToolRules(id int64, name string, app *AppTemplate) toolRules {
+	out := toolRules{kind: policyConnection, id: id, name: name}
+	for _, t := range app.Tools {
+		out.tools = append(out.tools, sdk.MCPToolSpec{Name: t.Name, Requires: spec.PermissionTool, ResourceFrom: t.Name, ReadOnly: t.MCPTool == "" && strings.EqualFold(t.Method, http.MethodGet)})
+	}
+	return out
+}
+
+func (s *Server) toolPolicy(agent int64, t toolRules) (*spec.PermissionSet, error) {
+	return readToolPolicy(s.store.dbQueryRow(selectToolPolicy, agent, t.kind, t.id))
+}
+func permissionSet(fallback string, rows []grantRow) spec.PermissionSet {
+	p := spec.PermissionSet{Default: fallback}
+	for _, g := range rows {
+		p.Rules = append(p.Rules, spec.PermissionRule{Effect: g.Effect, Permission: g.Permission, Resource: g.Resource})
+	}
+	return p
+}
+
+// capabilityRules reads the tools behind one binding of a definition.
+func (s *Server) capabilityRules(uid int64, pid string, b spec.Binding) (toolRules, error) {
+	id, err := s.resolveSystemBinding(uid, pid, b)
+	if err != nil {
+		return toolRules{}, err
+	}
+	if b.Type == "app" {
+		m, err := s.loadInstallManifest(id)
+		if err != nil {
+			return toolRules{}, err
+		}
+		return appToolRules(id, b.Name, m), nil
+	}
+	record, _, err := s.store.GetMCPServer(uid, id)
+	if err != nil || record == nil || s.catalog == nil || s.catalog.Get(b.Service) == nil {
+		return toolRules{}, fmt.Errorf("the tools of %s are unavailable", b.Name)
+	}
+	return connectionToolRules(record.ConnectionID, b.Name, s.catalog.Get(b.Service)), nil
+}
+
+// gateTool returns nil when a live call may go on. The rules are read on every
+// call, so a change applies at once.
+func (s *Server) gateTool(ctx context.Context, agentID int64, thread string, t toolRules, tool string, args map[string]any) error {
+	own, err := s.toolPolicy(agentID, t)
+	if err != nil {
+		return errors.New("the permission rules are unavailable")
+	}
+	if own == nil {
+		return nil
+	}
+	p := *own
+	if t.kind == policyApp {
+		grants, err := s.fetchGrantsForInstance(t.id, agentID)
+		if err != nil {
+			return errors.New("the permission rules are unavailable")
+		}
+		p = permissionSet(grants.DefaultEffect, grants.Grants)
+	}
+	effect, err := t.effect(p, tool, args)
+	if err != nil {
+		return invalidRoute(err.Error())
+	}
+	if effect == "allow" {
+		return nil
+	}
+	if effect == "deny" {
+		return deniedTool(tool)
+	}
+	agent, err := s.store.GetAgentByIDContext(ctx, agentID)
+	if err != nil || agent == nil {
+		return deniedRoute()
+	}
+	pid := agent.ProjectID
+	actor := interactionActor{agent: agent, thread: thread, sim: s.simulationCaller(agent)}
+	if actor.sim != nil {
+		pid = actor.sim.pid
+	}
+	_, err = s.requireApproval(ctx, pid, actor, t, tool, args)
+	return err
+}
+
+func deniedTool(tool string) error {
+	return routeError{403, "your permissions do not allow " + tool + ". Do not look for another way. Say that you cannot do this"}
+}
+
+// requireApproval passes a call that the owner approved, exactly once. Else it
+// asks, or says how the question stands. It reports whether it asked now.
+func (s *Server) requireApproval(ctx context.Context, pid string, actor interactionActor, t toolRules, tool string, args map[string]any) (bool, error) {
+	reason, _ := args["_reason"].(string)
+	args = visibleArguments(args)
+	if actor.thread == "" {
+		actor.thread = "main"
+	}
+	prefix := "approval-" + systemDigest([]any{actor.runID(), actor.agent.ID, t.kind, t.id, t.name, tool, args})
+	last, err := scanInteraction(s.store.dbQueryRow("SELECT "+interactionColumns+" FROM system_interactions WHERE project_id=? AND source_key>=? AND source_key<? ORDER BY seq DESC LIMIT 1", pid, prefix+"-", prefix+"."))
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, errors.New("approvals are unavailable")
+	}
+	key := prefix + "-first"
+	if err == nil {
+		key = prefix + "-" + last.ID
+		reply, e := scanInteraction(s.store.dbQueryRow("SELECT "+interactionColumns+" FROM system_interactions WHERE parent_id=? AND action='reply'", last.ID))
+		switch {
+		case errors.Is(e, sql.ErrNoRows):
+			if last.Status != spec.StatusCancelled {
+				return false, routeError{409, "the owner has not decided about this call yet (request " + last.ID + "). Do not call it again and do not look for another way. End your turn. The decision will reach you"}
+			}
+		case e != nil:
+			return false, errors.New("approvals are unavailable")
+		default:
+			at, _ := time.Parse(time.RFC3339Nano, reply.CreatedAt)
+			age := time.Since(at)
+			if reply.Decision == "approve" && !last.state.Used && age < approvalValid {
+				res, e := s.store.dbExec("UPDATE system_interactions SET state=json_set(state,'$.used',json('true')) WHERE id=? AND coalesce(json_extract(state,'$.used'),0)=0", last.ID)
+				if e != nil {
+					return false, errors.New("approvals are unavailable")
+				}
+				if n, e := res.RowsAffected(); e == nil && n == 1 {
+					return false, nil
+				}
+			} else if reply.Decision == "reject" && age < rejectionValid {
+				return false, routeError{403, "the owner rejected this call: " + reply.Message + " Do not call it again and do not look for another way"}
+			}
+		}
+	}
+	shown, _ := json.MarshalIndent(args, "", "  ")
+	text := "Use " + tool + " of " + t.name + "."
+	if reason = strings.TrimSpace(reason); reason != "" {
+		text += "\nReason given by the agent: " + truncateText(reason, 500)
+	}
+	approval := &spec.Approval{Capability: t.name, Tool: tool, Arguments: args}
+	exact := systemDigest(args)[:12]
+	if len(shown) > 8<<10 {
+		approval.Arguments = map[string]any{"truncated": truncateText(string(shown), 8<<10)}
+		shown = []byte(truncateText(string(shown), 8<<10) + "\n(The arguments are longer than shown here. Fingerprint: " + exact + ")")
+	}
+	if len(args) > 0 {
+		text += "\n\n" + string(shown)
+	}
+	actor.approval, actor.key = approval, key
+	asked, err := s.interact(ctx, pid, actor, spec.Input{Action: "request", To: spec.Owner, Parent: s.store.currentExchange(pid, actor), Message: text, Key: "approval"})
+	if err != nil {
+		var problem routeError
+		if errors.As(err, &problem) {
+			return false, problem
+		}
+		return false, errors.New("approvals are unavailable")
+	}
+	return !asked[0].Duplicate, routeError{409, "this call needs the approval of the owner, who was asked now (request " + asked[0].ID + "). Nothing was changed. Do not call it again yet and do not look for another way. End your turn. The decision will reach you. If it is approved, call " + tool + " again with exactly the same arguments"}
+}
+
+// visibleArguments drops what the platform adds to a call. The rest is what
+// the owner sees and approves.
+func visibleArguments(args map[string]any) map[string]any {
+	out := map[string]any{}
+	for k, v := range args {
+		if k == "_reason" || k == "_project_id" || strings.HasPrefix(k, "_apteva_") {
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// gateRequest checks the tool call in a request body and leaves the body
+// readable. It returns the body for an error response.
+func (s *Server) gateRequest(r *http.Request, agentID int64, t toolRules) ([]byte, error) {
+	own, err := s.toolPolicy(agentID, t)
+	if err == nil && own == nil {
+		return nil, nil
+	}
+	body, err := io.ReadAll(r.Body)
+	r.Body.Close()
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	if err != nil {
+		return nil, errors.New("the request is unreadable")
+	}
+	var rpc struct {
+		Method string `json:"method"`
+		Params struct {
+			Name      string         `json:"name"`
+			Arguments map[string]any `json:"arguments"`
+		} `json:"params"`
+	}
+	if err = decodeMCPProxyRequest(body, &rpc); err != nil {
+		return body, errors.New("the request is unreadable")
+	}
+	if rpc.Method != "tools/call" {
+		return nil, nil
+	}
+	thread := r.Header.Get("X-Apteva-Caller-Thread")
+	if thread == "" {
+		thread = r.Header.Get(sdk.HeaderFileReferenceThread)
+	}
+	err = s.gateTool(r.Context(), agentID, thread, t, rpc.Params.Name, rpc.Params.Arguments)
+	if agent, e := s.store.GetAgentByIDContext(r.Context(), agentID); e == nil && agent != nil {
+		if sim := s.simulationCaller(agent); sim != nil {
+			sim.recordGate(agentID, t.name+"_"+rpc.Params.Name, rpc.Params.Arguments, err)
+		}
+	}
+	return body, err
+}
+
+// toolPolicyInstall finds the install whose rules cover a call that an agent
+// makes to the same app in another project.
+func (s *Server) toolPolicyInstall(agent int64, app string, fallback int64) int64 {
+	var id int64
+	if err := s.store.dbQueryRow(`SELECT p.target_id FROM agent_tool_policies p JOIN app_installs i ON i.id=p.target_id JOIN apps a ON a.id=i.app_id
+ WHERE p.agent_id=? AND p.kind='app' AND a.name=? ORDER BY p.target_id=? DESC LIMIT 1`, agent, app, fallback).Scan(&id); err != nil {
+		return fallback
+	}
+	return id
+}
+
+// gateConnection checks a call of a signed agent to a connection. Other
+// callers, such as the dashboard, have no agent rules.
+func (s *Server) gateConnection(r *http.Request, app *AppTemplate, conn *Connection, tool string, args map[string]any) error {
+	if conn == nil || r.URL.Query().Get("file_auth") == "" {
+		return nil
+	}
+	agent, err := s.fileReferenceAgent(r)
+	if err != nil {
+		return deniedRoute()
+	}
+	name := app.Name
+	if name == "" {
+		name = app.Slug
+	}
+	return s.gateTool(r.Context(), agent, r.Header.Get(sdk.HeaderFileReferenceThread), connectionToolRules(conn.ID, name, app), tool, args)
+}

@@ -92,6 +92,9 @@ func (s *Server) applySystem(ctx context.Context, pid string, uid int64, prior *
 			if rollback != nil {
 				undo = append(undo, rollback)
 			}
+			if err = u.writeConnectionPolicies(tx, row.ID); err != nil {
+				return nil, err
+			}
 			if _, err = tx.Exec("INSERT INTO system_refs(project_id,agent_id,alias) VALUES(?,?,?)", pid, row.ID, u.Key); err != nil {
 				return nil, err
 			}
@@ -140,6 +143,9 @@ func (s *Server) applySystem(ctx context.Context, pid string, uid int64, prior *
 		row.Mode = a.Mode
 		row.Proactivity = *a.Proactivity
 	}
+	if err = p.applyTriggers(tx, pid, current.Rows); err != nil {
+		return nil, err
+	}
 	current.Doc = p.Target
 	if err = current.save(tx, pid, uid, reason); err != nil {
 		return nil, err
@@ -160,6 +166,11 @@ func (s *Server) applySystem(ctx context.Context, pid string, uid int64, prior *
 	committed = true
 	s.store.agentEligibilityRevision.Add(1)
 	current.Warnings = p.Warnings
+	if len(p.Triggers) > 0 && s.appEventDispatcher != nil {
+		if e := s.appEventDispatcher.Reconcile(); e != nil {
+			current.Warnings = append(current.Warnings, "Triggers start after the next restart: "+e.Error())
+		}
+	}
 	if s.agents != nil {
 		for _, row := range reconcile {
 			if _, e := s.reconcileAgentAppSkills(row); e != nil {

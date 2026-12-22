@@ -6,14 +6,13 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"time"
 )
 
 func simulationTools() []toolDef {
 	var tools []toolDef
 	for _, item := range []struct{ name, desc, required, optional string }{
 		{"scenarios_list", "List test scenarios for this project and their revision.", "", "revision"},
-		{"scenario_create", "Save a reviewed scenario. Use input and optional timeline for external stimuli (message, app_event, integration_event, webhook, schedule, activation, api, agent_message, approval or failure). Specify an agent or interface for each input. Use source and topic for subscribed events. Script is optional for model runs. Use one-based after_input on script steps and observed checks. Use the current tests_version as base.", "name document base", ""},
+		{"scenario_create", "Save a reviewed scenario. Use input and optional timeline for external stimuli (message, app_event, integration_event, webhook, schedule, activation, api, agent_message, approval, answer or failure). An approval input decides a held tool call (topic is the tool), an answer input replies to a question to @owner. Usage sets how much of a budget is already used. Check work, budget_reached and agent_requested to @owner. Specify an agent or interface for each input. Use source and topic for subscribed events. Script is optional for model runs. Use one-based after_input on script steps and observed checks. Use the current tests_version as base.", "name document base", ""},
 		{"simulate", "Run a project scenario in an isolated environment. Scripted (default) only checks message routing and never runs a model. Use simulated or sandbox to test behavior, with allow_models and explicit spending approval. Memory is none or copy.", "scenario", "mode agent revision allow_models document memory"},
 		{"simulations_list", "List recent runs for this project.", "", ""},
 		{"simulation_get", "Inspect test status, score, metrics, checks, trace and tool calls.", "id", ""},
@@ -189,11 +188,7 @@ func (r *simulationRun) mock(alias, name, execution string, approval bool, args 
 	// Core emits its own tool events. Synthetic participants use the same
 	// telemetry table and execution IDs, never the live app/tool gateway.
 	if r.mode == "scripted" || approval {
-		var events []TelemetryEvent
-		for _, kind := range []string{"tool.call", "tool.result"} {
-			events = append(events, TelemetryEvent{ID: generateID(), AgentID: r.st.Rows[alias].ID, ThreadID: "main", Time: time.Now().UTC(), Type: kind, Data: json.RawMessage(systemJSON(map[string]any{"name": name, "execution_id": execution, "success": m.Fail == "", "is_error": m.Fail != ""}))})
-		}
-		if err := r.s.store.InsertTelemetry(events); err != nil {
+		if err := r.toolEvents(alias, name, execution, m.Fail != ""); err != nil {
 			return nil, err
 		}
 	}
