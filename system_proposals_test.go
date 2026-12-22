@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	sdk "github.com/apteva/app-sdk"
 	spec "github.com/apteva/app-sdk/agentsystem"
+	"maps"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -36,6 +37,34 @@ func testDraft(t *testing.T, s *Server, c spec.Client, pid string, q spec.Propos
 		t.Fatal(e)
 	}
 	return awaitProposal(t, s, c, pid, q.ID)
+}
+
+// The server first learns that Core has memory levels when a Core runs, which
+// may be the verification itself. That must not outdate the verified plan.
+func TestDefaultMemoryLevelDoesNotOutdateAPlan(t *testing.T) {
+	s, pid, _, _ := simFixture(t)
+	plan := func(level string) *systemPlan {
+		st, e := s.store.routingState(pid)
+		if e != nil {
+			t.Fatal(e)
+		}
+		d := st.Doc
+		d.Agents = maps.Clone(d.Agents)
+		d.Agents["reviewer"] = spec.Agent{Name: "Reviewer", Instructions: "Review costs.", Memory: level}
+		return s.planSystem(t.Context(), pid, 1, st, d)
+	}
+	before := plan("")
+	s.agents.memoryLevelCores.observe(CoreVersion, true)
+	after := plan("")
+	if after.Target.Agents["reviewer"].Memory != defaultMemoryLevel {
+		t.Fatal("a new agent did not get the default level")
+	}
+	if proposalDigest(before) != proposalDigest(after) || before.Plan.Plan != after.Plan.Plan {
+		t.Fatal("the default memory level outdated the plan")
+	}
+	if off := plan(memoryLevelOff); proposalDigest(off) == proposalDigest(after) {
+		t.Fatal("a chosen memory level must be reviewed")
+	}
 }
 func TestProposalLifecycle(t *testing.T) {
 	s, pid, c, list := simFixture(t)

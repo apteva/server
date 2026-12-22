@@ -399,7 +399,8 @@ func requireModelRuns(d spec.System, q *spec.Proposal) {
 	q.Warnings = append(q.Warnings, "This change affects how agents decide, so it is tested with the real model. A routing check alone cannot show the effect.")
 }
 func proposalDigest(p *systemPlan) string {
-	return systemDigest([]any{p.Base, p.Target, p.Updates})
+	target, updates := p.reviewed()
+	return systemDigest([]any{p.Base, target, updates})
 }
 func (s *Server) propose(ctx context.Context, pid string, uid int64, actor *Agent, in spec.ProposalInput) (spec.Proposal, error) {
 	return s.proposeFrom(ctx, pid, uid, actor, nil, in, nil)

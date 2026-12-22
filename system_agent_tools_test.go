@@ -78,6 +78,7 @@ func managedToolFixture(t *testing.T, policy *spec.Evolution) (*Server, string, 
 
 func TestManagedAgentCreationApprovalAndReplay(t *testing.T) {
 	s, pid, c, m := managedToolFixture(t, &spec.Evolution{Mode: "approval", AllowedChanges: []string{"create_agent", "instructions", "metadata", "proactivity"}})
+	useTeamCore(t, s, pid) // A provider added after the draft would change its plan.
 	managedToolCall(t, s, m, "", nil, "")
 	before, _ := c.Export(t.Context(), pid)
 	args := map[string]any{"name": "Reviewer", "directive": "Review costs.", "idempotency_key": "one", "project_id": "forged", "global": true, "start": false}
@@ -179,6 +180,7 @@ func TestManagedAgentHelperAndAutomatic(t *testing.T) {
 
 func TestManagedAgentAttachmentsAreCandidateOnly(t *testing.T) {
 	s, pid, c, m := managedToolFixture(t, &spec.Evolution{Mode: "approval"})
+	useTeamCore(t, s, pid) // A provider added after the draft would change its plan.
 	helper, err := s.store.GetOrCreatePlatformHelper(1, platformHelperSystemPrompt)
 	if err != nil {
 		t.Fatal(err)

@@ -325,8 +325,32 @@ func (s *Server) planCandidate(ctx context.Context, pid string, uid int64, st *s
 	if fields := systemKeysChanged(old, target); len(fields) > 0 {
 		p.change("update", "project", old, target, fields...)
 	}
-	p.Plan.Plan = systemDigest([]any{pid, uid, p.Base, st.Tests, p.Target, p.Updates})
+	target, updates := p.reviewed()
+	p.Plan.Plan = systemDigest([]any{pid, uid, p.Base, st.Tests, target, updates})
 	return p
+}
+
+// reviewed is the plan as its digests see it. The server learns that Core has
+// memory levels when it first runs, often between a draft and its deployment.
+// A new agent then gets the default level, which is no change to review.
+func (p *systemPlan) reviewed() (spec.System, []systemUpdate) {
+	target, updates := p.Target, slices.Clone(p.Updates)
+	target.Agents = maps.Clone(target.Agents)
+	for i, u := range updates {
+		a := target.Agents[u.Key]
+		if u.ID != 0 || a.Memory != "" && a.Memory != defaultMemoryLevel {
+			continue
+		}
+		a.Memory = ""
+		target.Agents[u.Key] = a
+		var cfg map[string]any
+		if json.Unmarshal([]byte(u.Config), &cfg) == nil {
+			delete(cfg, "memory")
+			setBackgroundMemoryConfig(cfg, false)
+			updates[i].Config = systemJSON(cfg)
+		}
+	}
+	return target, updates
 }
 func systemAgentBindingMap(d spec.System) map[string]spec.Binding {
 	if d.Bindings == nil {

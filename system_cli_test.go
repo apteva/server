@@ -108,7 +108,11 @@ func TestProjectSystemCLI(t *testing.T) {
 	if e != nil || json.Unmarshal(b, &report) != nil || len(report.Results) != 2 || !report.Results[1].Run.Passed || !report.Results[0].Comparison.SameScenario {
 		t.Fatalf("CLI simulation: %v %s", e, b)
 	}
-	if _, e = s.simulationAction(pid, 1, "system_scenario_create", simulationArgs{Name: "review", Base: 4, SimulationRequest: spec.SimulationRequest{Document: simulationCase}}); e != nil {
+	st, e := s.store.routingState(pid)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.simulationAction(pid, 1, "system_scenario_create", simulationArgs{Name: "review", Base: st.Tests, SimulationRequest: spec.SimulationRequest{Document: simulationCase}}); e != nil {
 		t.Fatal(e)
 	}
 	var q spec.Proposal
@@ -118,14 +122,16 @@ func TestProjectSystemCLI(t *testing.T) {
 			t.Fatal(out)
 		}
 	}
-	read(run("", "proposals", "create", "--project", pid, "--base", "5", "--reason", "Improve delegation", "--agent", "manager", "--instructions", "Assign work."), "draft")
-	read(run("", "proposals", "test", q.ID, "--project", pid, "--version", strconv.Itoa(q.Version), "--wait"), "verified")
+	read(run("", "proposals", "create", "--project", pid, "--base", "4", "--reason", "Improve delegation", "--agent", "manager", "--instructions", "Assign work."), "draft")
+	// New instructions need the real model, so this takes explicit consent.
+	useTeamCore(t, s, pid)
+	read(run("", "proposals", "test", q.ID, "--project", pid, "--version", strconv.Itoa(q.Version), "--wait", "--allow-models"), "verified")
 	read(run("", "proposals", "apply", q.ID, "--project", pid, "--version", strconv.Itoa(q.Version), "--yes"), "deployed")
-	if q.Deployed != 6 {
+	if q.Deployed != 5 {
 		t.Fatal(q.Deployed)
 	}
 	var evaluation spec.EvaluationRun
-	if out := run("", "evaluate", "--project", pid, "--base", "6", "--wait"); json.Unmarshal([]byte(out), &evaluation) != nil || evaluation.Status != "passed" {
+	if out := run("", "evaluate", "--project", pid, "--base", "5", "--wait"); json.Unmarshal([]byte(out), &evaluation) != nil || evaluation.Status != "passed" {
 		t.Fatal(out)
 	}
 	if out := run("", "health", "--project", pid); !strings.Contains(out, evaluation.ID) {
