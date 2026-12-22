@@ -249,7 +249,7 @@ func (r *simulationRun) observed(o spec.Observation) (string, bool, string) {
 	}
 	for _, x := range r.report.Trace {
 		agent := x.From
-		if x.Action == "receive" {
+		if x.Action == "receive" || x.Action == spec.ActionRemind || x.Action == spec.ActionNotice {
 			agent = x.To
 		}
 		if x.Action == o.Action && matches(agent, x.CreatedAt) {

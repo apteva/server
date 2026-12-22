@@ -73,7 +73,7 @@ func (r *simulationRun) scope(agent string) error {
 			selected = d.Groups[scope.Group].Agents
 		}
 		for k, sub := range scope.Substitutes {
-			r.subs[k] = sub.Replies
+			r.subs[k] = append([]string{}, sub.Replies...)
 		}
 	}
 	if agent != "" {
@@ -212,11 +212,18 @@ func (r *simulationRun) spawn(key string) error {
 	r.report.Participants[key] = id
 	return nil
 }
+func (r *simulationRun) standIn(alias string) bool {
+	if r.c.Scope == nil {
+		return false
+	}
+	_, ok := r.c.Scope.Substitutes[alias]
+	return ok
+}
 func (r *simulationRun) Deliver(ctx context.Context, a *Agent, id, thread, message string) (*sdk.AgentEventReceipt, error) {
 	if a.ProjectID != r.env.ID || a.Kind != "environment_agent" {
 		return nil, deniedRoute()
 	}
-	if r.c.Scope != nil && len(r.c.Scope.Substitutes[r.st.alias(a.ID)].Replies) > 0 || r.mode == "scripted" {
+	if r.standIn(r.st.alias(a.ID)) || r.mode == "scripted" {
 		return &sdk.AgentEventReceipt{Accepted: true, ExecutionID: "sim_" + id, SourceEventID: id, ThreadID: thread}, nil
 	}
 	return (coreInteractionTransport{r.s}).Deliver(ctx, a, id, thread, message)
@@ -334,6 +341,12 @@ func (r *simulationRun) history(agent int64, trace string) ([]spec.Interaction, 
 }
 func (r *simulationRun) substitute(x spec.Interaction) (*spec.Interaction, error) {
 	replies, ok := r.subs[x.To]
+	if ok && r.c.Scope.Substitutes[x.To].Silent {
+		// It accepts the message and ends its turn without an answer.
+		_, e := r.s.store.dbExec(`UPDATE system_interactions SET lifecycle=?,status=CASE status WHEN 'delivered' THEN 'settled' ELSE status END,updated_at=?
+ WHERE id=? AND lifecycle='' AND status IN ('pending','delivered')`, sdk.AgentEventSettled, systemNow(), x.ID)
+		return nil, e
+	}
 	if !ok || x.Status != "pending" {
 		return nil, nil
 	}
@@ -456,6 +469,11 @@ func (r *simulationRun) wait(next *spec.ScenarioInput) error {
 		}
 		if done || next != nil && next.Kind == "approval" && r.pendingApproval(*next, false) {
 			return nil
+		}
+		if settled && len(r.unanswered()) == 0 && (r.mode == "simulated" || r.mode == "sandbox") {
+			if e := r.s.followUpHandoffs(r.ctx, handoffScope{sim: r, idle: simulatedHandoffIdle}); e != nil {
+				return e
+			}
 		}
 		// Every agent is idle and one waits for a decision that no input gives.
 		// More time cannot change the result, so score what happened.

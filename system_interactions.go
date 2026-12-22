@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS system_interactions(
 CREATE INDEX IF NOT EXISTS system_run_trace ON system_interactions(project_id,json_extract(envelope,'$.simulation_id'),seq);
 CREATE INDEX IF NOT EXISTS system_project_history ON system_interactions(project_id,seq);
 CREATE INDEX IF NOT EXISTS system_trace_history ON system_interactions(project_id,trace_id,seq);
+CREATE INDEX IF NOT EXISTS system_open_handoffs ON system_interactions(status,updated_at) WHERE status IN ('pending','unanswered','failed');
 CREATE UNIQUE INDEX IF NOT EXISTS system_reply_once ON system_interactions(parent_id) WHERE action='reply';
 `
 
@@ -329,7 +330,7 @@ func (s *Server) reserveInteraction(ctx context.Context, pid string, x *interact
 	now := systemNow()
 	r, e := tx.Exec(`INSERT OR IGNORE INTO system_interactions(project_id,id,trace_id,parent_id,action,sender_id,recipient_id,sender_thread,recipient_thread,source_key,digest,envelope,status,updated_at)
  SELECT ?,?,?,?,?,?,?,?,?,?,?,?,'delivering',? WHERE (?<>'' OR (SELECT MAX(revision) FROM system_revisions WHERE project_id=?)=?)
- AND (?<>'reply' OR EXISTS(SELECT 1 FROM system_interactions WHERE id=? AND project_id=? AND status IN ('pending','delivering','unknown')))`, pid, x.ID, x.TraceID, x.Parent, x.Action, x.SenderID, x.RecipientID, x.senderThread, x.recipientThread, x.key, x.digest, systemJSON(interactionEnvelope{x.Interaction, x.route}), now, x.SimulationID, pid, x.Revision, x.Action, x.Parent, pid)
+ AND (?<>'reply' OR EXISTS(SELECT 1 FROM system_interactions WHERE id=? AND project_id=? AND `+answerable+`))`, pid, x.ID, x.TraceID, x.Parent, x.Action, x.SenderID, x.RecipientID, x.senderThread, x.recipientThread, x.key, x.digest, systemJSON(interactionEnvelope{x.Interaction, x.route}), now, x.SimulationID, pid, x.Revision, x.Action, x.Parent, pid)
 	if e != nil {
 		return false, e
 	}
@@ -458,8 +459,14 @@ func (s *Server) deliverInteraction(ctx context.Context, pid string, x *interact
 	return nil
 }
 
+const coreSilentTurn = "repeated_empty_model_responses"
+
+// answerable matches an exchange that can still get its one reply. Core errors
+// set a problem; a reply with outcome failed leaves it empty and is final.
+const answerable = `(status IN ('pending','delivering','unknown','unanswered') OR status='failed' AND execution_id<>'' AND problem<>'')`
+
 func closeInteraction(tx *sql.Tx, pid, id, outcome string) error {
-	result, err := tx.Exec("UPDATE system_interactions SET status=?,problem='',updated_at=? WHERE project_id=? AND id=? AND status IN ('pending','delivering','unknown')", outcome, systemNow(), pid, id)
+	result, err := tx.Exec("UPDATE system_interactions SET status=?,problem='',updated_at=? WHERE project_id=? AND id=? AND "+answerable, outcome, systemNow(), pid, id)
 	if err != nil {
 		return err
 	}
@@ -501,7 +508,7 @@ func (s *Server) notifyInteraction(pid string, x spec.Interaction, delivery bool
 		return
 	}
 	kind := "agent.message"
-	if x.Status == "unknown" || x.Status == "failed" || x.Outcome == "failed" {
+	if x.Status == "unknown" || x.Status == "failed" || x.Status == spec.StatusUnanswered || x.Outcome == "failed" {
 		kind = "agent.interaction.failed"
 	} else if x.SenderID == 0 {
 		kind = "agent.delivery"
@@ -516,6 +523,11 @@ func (s *Server) reconcileInteraction(ctx context.Context, agent int64, t coreEv
 	// events stay on their original path.
 	if !strings.HasPrefix(t.EventID, "app:0:") {
 		return nil
+	}
+	// An agent with nothing to say, such as one that waits for a teammate, has
+	// ended its turn. Core reports this as an error. Handoff follow-up takes over.
+	if t.Type == sdk.AgentEventError && t.Reason == coreSilentTurn {
+		t.Type = sdk.AgentEventSettled
 	}
 	var pid, id string
 	e := s.store.dbQueryRowContext(ctx, `SELECT project_id,source_event_id FROM agent_event_executions WHERE agent_id=? AND core_event_id=? AND source_install_id=0`, agent, t.EventID).Scan(&pid, &id)

@@ -211,6 +211,7 @@ func (p *teamProcess) act(execution, message string) {
 	_, raw, ok := strings.Cut(message, "[system interaction] ")
 	var in struct {
 		ID, Action, From, Message string
+		Parent                    string `json:"parent_id"`
 	}
 	if !ok || json.NewDecoder(strings.NewReader(raw)).Decode(&in) != nil {
 		return
@@ -233,7 +234,22 @@ func (p *teamProcess) act(execution, message string) {
 		journal, _ := os.ReadFile("memory.jsonl")
 		answer = "Memory: " + string(journal)
 	}
-	if strings.Contains(p.directive, "WAIT") {
+	if strings.Contains(p.directive, "WAIT") || strings.Contains(p.directive, "FORGET") && in.Action != "remind" {
+		return
+	}
+	switch in.Action {
+	case "remind":
+		reply(in.Parent, answer)
+		return
+	case "notice":
+		p.Lock()
+		origin := p.origin
+		p.Unlock()
+		if strings.Contains(p.directive, "GIVEUP") {
+			p.call(execution, systemReplyTool, map[string]any{"key": "gave-up-" + origin, "parent_id": origin, "message": "Continued to report a failure", "outcome": "failed"})
+			return
+		}
+		reply(origin, "Continued without an answer")
 		return
 	}
 	if in.Action == "reply" {

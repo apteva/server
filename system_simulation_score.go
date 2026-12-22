@@ -111,14 +111,32 @@ func (r *simulationRun) score() error {
 	out := &r.report
 	complete, waiting := len(out.Inputs) == len(r.c.Timeline)+1, r.unanswered()
 	paused := len(waiting) > 0 && r.expectsApproval()
+	expectsSilence := slices.ContainsFunc(r.c.Expect, func(c spec.Expectation) bool {
+		return c.Observed != nil && c.Observed.Action == spec.ActionNotice
+	})
+	if r.c.Scope != nil {
+		for _, sub := range r.c.Scope.Substitutes {
+			expectsSilence = expectsSilence || sub.Silent
+		}
+	}
+	var silent []string
 	for _, x := range out.Trace {
+		if x.Status == spec.StatusUnanswered && !r.standIn(x.To) && !expectsSilence {
+			silent, complete = append(silent, x.To+" never answered "+x.From), false
+		}
+		// Without its teammate, an agent may rightly report that it could not finish.
+		if expectsSilence && x.Lifecycle != sdk.AgentEventError && (x.Action == "reply" && x.Status != "failed" || x.Status == "failed" && x.Problem == "") {
+			continue
+		}
 		if x.Status == "pending" && !paused || x.Status == "delivering" || x.Status == "unknown" || x.Status == "failed" || x.Outcome == "failed" || x.Lifecycle == sdk.AgentEventError {
 			complete = false
 		}
 	}
 	if !complete {
 		check := spec.Check{Name: "Complete all input deliveries and requests", Critical: true}
-		if len(waiting) > 0 {
+		if len(silent) > 0 {
+			check.Detail = strings.Join(silent, ". ") + "."
+		} else if len(waiting) > 0 {
 			check.Detail = "Still waiting for approval: " + strings.Join(waiting, ", ") + ". Add an approval input to the timeline, or let the role do this without asking."
 		}
 		out.Checks = append(out.Checks, check)

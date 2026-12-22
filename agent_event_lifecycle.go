@@ -528,10 +528,14 @@ func (r *AgentEventLifecycleService) Start() {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	r.cancel = cancel
-	r.wg.Add(2)
+	r.wg.Add(3)
 	r.mu.Unlock()
 	go r.relayLoop(ctx)
 	go r.deliveryLoop(ctx)
+	go func() {
+		defer r.wg.Done()
+		r.server.followHandoffs(ctx)
+	}()
 }
 
 func (r *AgentEventLifecycleService) Stop() {
