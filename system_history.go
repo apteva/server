@@ -34,6 +34,9 @@ func (s *Store) routingState(pid string) (*systemState, error) {
 	if err = json.Unmarshal([]byte(raw), &st.Doc); err != nil {
 		return nil, err
 	}
+	if err = st.loadTests(s.dbQueryRow(latestTests, pid)); err != nil {
+		return nil, err
+	}
 	var agents map[string]int64
 	if err = json.Unmarshal([]byte(refs), &agents); err != nil {
 		return nil, err

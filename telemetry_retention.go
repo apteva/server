@@ -49,6 +49,9 @@ func (s *Server) startTelemetryRetention() {
 			log.Printf("[TELEMETRY] retention cleanup failed: %v", err)
 			return
 		}
+		if err = s.store.cleanSystemHistory(time.Now(), retention); err != nil {
+			log.Printf("[SYSTEM] history cleanup failed: %v", err)
+		}
 		if deleted > 0 {
 			log.Printf("[TELEMETRY] retention removed %d event(s) older than %s", deleted, retention)
 		}

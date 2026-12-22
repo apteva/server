@@ -219,7 +219,7 @@ func (s *Server) specialist(st *systemState, d *spec.System, c *spec.CreateSpeci
 	d.Agents[c.Parent] = parent
 	if strings.TrimSpace(c.HandoffMessage) != "" {
 		if q.Policy.Verification.Mode == "scripted" {
-			return invalidRoute("a handoff test needs simulated or sandbox verification")
+			q.Policy.Verification.Mode = "simulated"
 		}
 		addHandoffScenario(d, c)
 	} else if c.ExpectedReply != "" {
@@ -232,9 +232,49 @@ func (s *Server) specialist(st *systemState, d *spec.System, c *spec.CreateSpeci
 
 // Check the normalized diff against the policy on the base, never a policy
 // supplied by the proposer. Creation grants are independently checked.
+// modelsOfNewAgents reports that only model entries for created agents were
+// added. The planner writes down the model a new agent starts on, which is
+// part of creating it and not a separate change to the project's bindings.
+func modelsOfNewAgents(old, target spec.System) bool {
+	before, after := spec.Bindings{}, spec.Bindings{}
+	if old.Bindings != nil {
+		before = *old.Bindings
+	}
+	if target.Bindings != nil {
+		after = *target.Bindings
+	}
+	added := maps.Clone(after.Models)
+	for k, m := range before.Models {
+		if after.Models[k] != m {
+			return false
+		}
+		delete(added, k)
+	}
+	before.Models, after.Models = nil, nil
+	if systemJSON(before) != systemJSON(after) {
+		return false
+	}
+	for k := range added {
+		used := false
+		for alias, a := range target.Agents {
+			if a.Model != k {
+				continue
+			}
+			if _, existing := old.Agents[alias]; existing {
+				return false
+			}
+			used = true
+		}
+		if !used {
+			return false
+		}
+	}
+	return len(added) > 0
+}
 func classifyProposal(st *systemState, p *systemPlan, q *spec.Proposal) error {
 	policy := q.Policy
 	kinds := map[string]bool{}
+	intrinsic := false
 	for _, change := range p.Changes {
 		if change.Action == "create" {
 			kinds["create_agent"] = true
@@ -256,7 +296,7 @@ func classifyProposal(st *systemState, p *systemPlan, q *spec.Proposal) error {
 					return invalidRoute("change scenarios separately or submit an additive team plan")
 				}
 				continue
-			case "evaluations", "evaluation", "evaluation_access":
+			case "evaluations", "evaluation_access":
 				if (q.Origin != agentOriginHelper && q.ActorID != 0) || q.InstallID != 0 || q.TeamPlan || q.EvaluationID != "" || systemJSON(st.Doc.AccessForEvaluations()) != systemJSON(p.Target.AccessForEvaluations()) {
 					return deniedRoute()
 				}
@@ -268,6 +308,11 @@ func classifyProposal(st *systemState, p *systemPlan, q *spec.Proposal) error {
 				field = "metadata"
 			case "model binding":
 				field = "model"
+			case "bindings":
+				if modelsOfNewAgents(st.Doc, p.Target) {
+					intrinsic = true
+					continue
+				}
 			case "capability bindings":
 				field = "bindings"
 			case "template":
@@ -278,6 +323,9 @@ func classifyProposal(st *systemState, p *systemPlan, q *spec.Proposal) error {
 	}
 	if kinds["evaluations"] && len(kinds) != 1 {
 		return invalidRoute("propose evaluations separately from team changes")
+	}
+	if len(kinds) == 0 && intrinsic {
+		kinds["bindings"] = true
 	}
 	if len(kinds) == 0 {
 		return invalidRoute("the proposal makes no changes")
@@ -328,6 +376,28 @@ func classifyProposal(st *systemState, p *systemPlan, q *spec.Proposal) error {
 	}
 	return nil
 }
+
+// requireModelRuns replaces routing checks when a change can alter what an
+// agent decides. A scripted replay never asks the model anything.
+func requireModelRuns(d spec.System, q *spec.Proposal) {
+	v := q.Policy.Verification
+	if !slices.ContainsFunc(q.Categories, spec.Behavioral) || !q.NamedOnly && v.Mode != "scripted" {
+		return
+	}
+	for _, key := range v.Evaluations {
+		if d.EvaluationDefinitions()[key].WithDefaults().Mode != "scripted" {
+			return
+		}
+	}
+	if q.EvaluationID != "" && d.EvaluationDefinitions()[q.EvaluationKey].WithDefaults().Mode != "scripted" {
+		return
+	}
+	if v.Mode == "scripted" {
+		v.Mode = "simulated"
+	}
+	q.NamedOnly, q.RequiresModels = false, true
+	q.Warnings = append(q.Warnings, "This change affects how agents decide, so it is tested with the real model. A routing check alone cannot show the effect.")
+}
 func proposalDigest(p *systemPlan) string {
 	return systemDigest([]any{p.Base, p.Target, p.Updates})
 }
@@ -366,6 +436,7 @@ func (s *Server) proposeFrom(ctx context.Context, pid string, uid int64, actor *
 		q.EvaluationID = in.EvaluationID
 		q.EvaluationKey = evaluationKey(report.Key)
 	}
+	q.TestsVersion = st.Tests
 	q.Policy = st.Doc.EvolutionPolicy()
 	v := q.Policy.Verification
 	q.NamedOnly = len(v.Evaluations) > 0 && st.Doc.Evolution.Verification.Scenarios == ""
@@ -443,7 +514,6 @@ func (s *Server) proposeFrom(ctx context.Context, pid string, uid int64, actor *
 		d = old.Doc
 		// A restore cannot roll back its own verification or evolution controls.
 		d.Scenarios = st.Doc.Scenarios
-		d.Evaluation = st.Doc.Evaluation
 		d.Evaluations = st.Doc.Evaluations
 		d.EvaluationAccess = st.Doc.EvaluationAccess
 		d.Quality = st.Doc.Quality
@@ -532,6 +602,7 @@ func (s *Server) proposeFrom(ctx context.Context, pid string, uid int64, actor *
 			}
 		}
 	}
+	requireModelRuns(st.Doc, &q)
 	q.Digest = proposalDigest(p)
 	proposalEvent(&q, "draft", uid, q.Reason)
 	e = s.saveProposal(&q)
@@ -553,6 +624,9 @@ func (s *Server) deployProposal(ctx context.Context, q *spec.Proposal, uid int64
 	}
 	if q.Base != st.Revision {
 		return errSystemConflict
+	}
+	if q.TestsVersion != st.Tests {
+		return routeError{409, "The tests changed since this proposal was verified. Verify it again, then deploy."}
 	}
 	if q.Origin == agentOriginAgent && st.alias(q.ActorID) != q.Actor {
 		return deniedRoute()
@@ -637,7 +711,7 @@ func (st *systemState) requiresProposal(tool string, actorID int64) bool {
 	case "agents_update", "agents_delete":
 		return st.Doc.Evolution != nil
 	case "system_scenario_create":
-		return st.Doc.Quality != nil || st.Doc.Evolution != nil || st.Doc.Evaluation != nil || len(st.Doc.Evaluations) > 0 || st.Doc.EvaluationAccess != nil
+		return st.Doc.Quality != nil || st.Doc.Evolution != nil || len(st.Doc.Evaluations) > 0 || st.Doc.EvaluationAccess != nil
 	}
 	return false
 }

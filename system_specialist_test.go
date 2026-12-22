@@ -10,6 +10,7 @@ import (
 
 func TestProposalGeneratedSpecialistLifecycle(t *testing.T) {
 	s, pid, c, _ := simFixture(t)
+	useTeamCore(t, s, pid)
 	ctx := t.Context()
 	st, _ := s.store.routingState(pid)
 	a := st.Doc.Agents["manager"]
@@ -184,13 +185,14 @@ func TestProposalHandoffPreservesScenarios(t *testing.T) {
 	st.Doc.Evolution.Protected = nil
 	st.Doc.Evolution.Verification.Mode = "scripted"
 	in.Base = applyOffice(t, c, pid, systemJSON(st.Doc)).Revision
-	if _, e = c.Propose(t.Context(), pid, in); e == nil {
-		t.Fatal("scripted verification does not exercise a model handoff")
+	if q, e = c.Propose(t.Context(), pid, in); e != nil || !q.RequiresModels {
+		t.Fatal("a handoff needs the real model", q, e)
 	}
 }
 
 func TestProposalProjectSpecialistInheritance(t *testing.T) {
 	s, pid, c, _ := simFixture(t)
+	useTeamCore(t, s, pid)
 	st, _ := s.store.routingState(pid)
 	m := st.Rows["manager"]
 	a := st.Doc.Agents["manager"]

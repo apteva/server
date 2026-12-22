@@ -61,6 +61,8 @@ func TestNamedEvaluationsLifecycle(t *testing.T) {
 	if duplicate.Passed != 1 || duplicate.Results[0].Previous != nil {
 		t.Fatal("cross-suite comparison", duplicate)
 	}
+	d.Description = "A later version of the team"
+	v = applyOffice(t, c, pid, systemJSON(d))
 	job, e = c.Evaluate(ctx, pid, spec.EvaluationRequest{Key: "review", Base: v.Revision})
 	if e != nil {
 		t.Fatal(e)
@@ -87,7 +89,8 @@ func TestNamedEvaluationGate(t *testing.T) {
 	}
 	d.Evolution = &spec.Evolution{Mode: "approval", Verification: &spec.Verification{Evaluations: []string{"a", "b"}}}
 	v := applyOffice(t, c, pid, systemJSON(d))
-	q, err := c.Propose(t.Context(), pid, spec.ProposalInput{Base: v.Revision, Agent: "manager", Instructions: "Handle routine requests.", Reason: "Test overlap"})
+	d.Description = "Handles routine requests"
+	q, err := c.Propose(t.Context(), pid, spec.ProposalInput{Base: v.Revision, Document: systemJSON(d), Reason: "Test overlap"})
 	if err != nil {
 		t.Fatal(err)
 	}

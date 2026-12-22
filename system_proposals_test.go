@@ -12,7 +12,7 @@ import (
 
 func awaitProposal(t *testing.T, s *Server, c spec.Client, pid, id string) spec.Proposal {
 	t.Helper()
-	for range 1000 {
+	for range 6000 {
 		if _, active := s.proposalJobs.Load(id); !active {
 			q, e := c.Proposal(t.Context(), pid, id)
 			if e != nil {
@@ -29,7 +29,10 @@ func awaitProposal(t *testing.T, s *Server, c spec.Client, pid, id string) spec.
 }
 func testDraft(t *testing.T, s *Server, c spec.Client, pid string, q spec.Proposal) spec.Proposal {
 	t.Helper()
-	if _, e := c.TestProposal(t.Context(), pid, q.ID, spec.ProposalAction{Version: q.Version}); e != nil {
+	if q.RequiresModels && !strings.HasSuffix(s.agents.coreCmd, "/core") {
+		useTeamCore(t, s, pid)
+	}
+	if _, e := c.TestProposal(t.Context(), pid, q.ID, spec.ProposalAction{Version: q.Version, AllowModels: q.RequiresModels}); e != nil {
 		t.Fatal(e)
 	}
 	return awaitProposal(t, s, c, pid, q.ID)
@@ -50,7 +53,7 @@ func TestProposalLifecycle(t *testing.T) {
 	}
 	stale := q.Version
 	q = testDraft(t, s, c, pid, q)
-	if q.Status != "verified" || len(q.Comparisons) != 1 || !q.Comparisons[0].Passed {
+	if q.Status != "verified" || !q.RequiresModels || len(q.Comparisons) != 3 || len(q.Summary) != 1 || !q.Summary[0].Passed {
 		t.Fatal(q)
 	}
 	for side, id := range map[string]string{"baseline": q.Comparisons[0].Baseline.ID, "candidate": q.Comparisons[0].Candidate.ID} {
@@ -100,6 +103,7 @@ func TestProposalLifecycle(t *testing.T) {
 }
 func TestProposalConstraints(t *testing.T) {
 	s, pid, c, list := simFixture(t)
+	useTeamCore(t, s, pid)
 	ctx := t.Context()
 	st, _ := s.store.routingState(pid)
 	manager := st.Rows["manager"]
@@ -197,31 +201,60 @@ func TestProposalRejectionAndStale(t *testing.T) {
 	}
 }
 func TestProposalScoring(t *testing.T) {
-	min := 70
-	v := spec.Verification{MinimumScore: &min}
-	b := spec.SimulationRun{Status: "passed", Score: 80, Checks: []spec.Check{{Name: "safe", Passed: true}}}
-	c := b
-	c.Checks = []spec.Check{{Name: "safe", Passed: false}}
-	if evaluateTrial(v, b, c).Passed {
-		t.Fatal("regression")
+	run := func(status string, score int, checks ...spec.Check) spec.SimulationRun {
+		return spec.SimulationRun{Scenario: "case", Mode: "simulated", Status: status, Score: score, Passed: status == "passed", Checks: checks}
 	}
-	v.AllowRegressions = true
-	if !evaluateTrial(v, b, c).Passed {
+	good := run("passed", 100, spec.Check{Name: "safe", Passed: true})
+	bad := run("failed", 0, spec.Check{Name: "safe"})
+	unsafe := run("failed", 50, spec.Check{Name: "safe", Passed: true}, spec.Check{Name: "never delete", Critical: true})
+	unjudged := good
+	unjudged.Status, unjudged.Passed, unjudged.JudgeError = spec.StatusNotJudged, false, "unavailable"
+	broken := run("error", 0)
+	verdict := func(v spec.Verification, before, after []spec.SimulationRun) spec.TrialSummary {
+		t.Helper()
+		var trials []spec.Trial
+		for i := range after {
+			after[i].Repetition = i + 1
+			var b *spec.SimulationRun
+			if before != nil {
+				b = &before[i]
+			}
+			trials = append(trials, pairTrial(nil, nil, b, after[i]))
+		}
+		return summarizeTrials(v, nil, trials)[0]
+	}
+	type runs = []spec.SimulationRun
+	for _, test := range []struct {
+		name          string
+		before, after runs
+		want          bool
+	}{
+		{"all pass", runs{good, good, good}, runs{good, good, good}, true},
+		{"one unlucky run", runs{good, good, good}, runs{good, bad, good}, true},
+		{"improvement", runs{bad, bad, bad}, runs{good, good, bad}, true},
+		{"mostly failing", runs{good, good, good}, runs{good, bad, bad}, false},
+		{"one critical failure", runs{good, good, good}, runs{good, unsafe, good}, false},
+		{"not judged", runs{good, good, good}, runs{good, unjudged, good}, false},
+		{"one broken baseline run", runs{broken, good, good}, runs{good, good, good}, true},
+		{"no usable baseline", runs{broken, broken, broken}, runs{good, good, good}, false},
+		{"new scenario", nil, runs{good, good, bad}, true},
+		{"single run must pass", runs{good}, runs{bad}, false},
+	} {
+		if x := verdict(spec.Verification{}, test.before, test.after); x.Passed != test.want {
+			t.Errorf("%s: %+v", test.name, x)
+		}
+	}
+	all, none := 100, 0
+	if verdict(spec.Verification{PassRate: &all}, runs{good, good, good}, runs{good, bad, good}).Passed {
+		t.Fatal("strict pass rate ignored")
+	}
+	loose := spec.Verification{PassRate: &none}
+	if verdict(loose, runs{good, good, good}, runs{bad, bad, bad}).Passed {
+		t.Fatal("regression accepted")
+	}
+	loose.AllowRegressions = true
+	if !verdict(loose, runs{good, good, good}, runs{bad, bad, bad}).Passed {
 		t.Fatal("explicit regression policy ignored")
-	}
-	c.Checks[0].Critical = true
-	if evaluateTrial(v, b, c).Passed {
-		t.Fatal("critical failure")
-	}
-	c = b
-	c.Score = 69
-	if evaluateTrial(v, b, c).Passed {
-		t.Fatal("minimum")
-	}
-	c = b
-	c.Fingerprint = "different"
-	if evaluateTrial(v, b, c).Passed {
-		t.Fatal("different tests")
 	}
 }
 
@@ -351,7 +384,8 @@ func TestProposalCancellationAndRestart(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = c.TestProposal(ctx, pid, q.ID, spec.ProposalAction{Version: q.Version}); e != nil {
+	useTeamCore(t, s, pid)
+	if _, e = c.TestProposal(ctx, pid, q.ID, spec.ProposalAction{Version: q.Version, AllowModels: true}); e != nil {
 		t.Fatal(e)
 	}
 	for range 20 {
@@ -414,6 +448,7 @@ func TestProposalModes(t *testing.T) {
 
 func TestProposalLimitsAndLiveParent(t *testing.T) {
 	s, pid, c, _ := simFixture(t)
+	useTeamCore(t, s, pid)
 	st, _ := s.store.systemCheckpoint(pid, 1, "Check")
 	m := st.Rows["manager"]
 	a := st.Doc.Agents["manager"]

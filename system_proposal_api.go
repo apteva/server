@@ -103,10 +103,10 @@ func proposalTools(helper bool) []toolDef {
 	str := func(text string) toolParam { return toolParam{Type: "string", Description: text} }
 	var out []toolDef
 	for _, item := range []struct{ name, desc string }{
-		{"propose", "Save a draft for review. Saving needs no approval even on first use. This does not verify or deploy changes. For a draft-only request, report the proposal ID and stop. For ordinary single-agent operations prefer management tools when available. First read system_relationships (Helper uses system_get). Unless restricted, agents can propose teammates without setup. Supply parent, key and either a suitable project template or original instructions. Respect any creation override. Include delegation_instructions and a handoff_message to demonstrate the new role when permitted. The delegation route is included. For an edit supply agent plus instructions, model or reasoning. Helper can also propose a full document, including standalone changes to named evaluations."},
-		{"proposals_list", "List draft and deployed proposals in this conversation project."},
-		{"proposal_get", "Inspect a draft version, status, evidence and comparisons. This needs no approval even on first use."},
-		{"proposal_compare", "Compare baseline and candidate scores, usage and regressions."},
+		{"propose", "Save a draft for review. " + noApprovalNeeded + " to save. This does not verify or deploy changes. For a draft-only request, report the proposal ID and stop. For ordinary single-agent operations prefer management tools when available. First read system_relationships (Helper uses system_get). Unless restricted, agents can propose teammates without setup. Supply parent, key and either a suitable project template or original instructions. Respect any creation override. Include delegation_instructions and a handoff_message to demonstrate the new role when permitted. The delegation route is included. For an edit supply agent plus instructions, model or reasoning. Helper can also propose a full document, including standalone changes to named evaluations."},
+		{"proposals_list", "List draft and deployed proposals in this conversation project. " + noApprovalNeeded + "."},
+		{"proposal_get", "Inspect a draft version, status, evidence and comparisons. " + noApprovalNeeded + "."},
+		{"proposal_compare", "Compare baseline and candidate scores, usage and regressions. " + noApprovalNeeded + "."},
 		{"proposal_test", "Test a proposal using the deployed verification policy. Team plans always require owner approval. Other eligible changes may deploy automatically. Only allow model charges with explicit operator consent."},
 		{"proposal_reject", "Withdraw a draft made by this Helper for the project owner."},
 		{"proposal_cancel", "Request cancellation of verification."},
@@ -140,7 +140,7 @@ func proposalTools(helper bool) []toolDef {
 				fields["capabilities"] = toolParam{Type: "array", Description: "Only needed app keys held by the parent. Defaults to none.", Items: &toolParam{Type: "string"}}
 				if helper {
 					fields["document"] = str("Full YAML or JSON definition")
-					fields["plan_mode"] = str("For a team plan with scenarios, use scripted, simulated or sandbox. Keep existing tests unchanged. New tests run against the candidate only. Always requires owner review.")
+					fields["plan_mode"] = str("For a team plan with scenarios, use scripted (routing only), simulated or sandbox. New agents and new instructions always run with the real model. Keep existing tests unchanged. New tests run against the candidate only. Always requires owner review.")
 				}
 			}
 		default:
@@ -153,7 +153,12 @@ func proposalTools(helper bool) []toolDef {
 				fields["allow_models"] = toolParam{Type: "boolean"}
 			}
 		}
-		out = append(out, toolDef{Name: "system_" + item.name, Description: item.desc, InputSchema: toolSchema{Type: "object", Properties: fields, Required: required}})
+		def := toolDef{Name: "system_" + item.name, Description: item.desc, InputSchema: toolSchema{Type: "object", Properties: fields, Required: required}}
+		switch item.name {
+		case "proposals_list", "proposal_get", "proposal_compare":
+			def.Annotations = map[string]any{"readOnlyHint": true}
+		}
+		out = append(out, def)
 	}
 	return out
 }
@@ -163,7 +168,7 @@ func architectActions() []toolDef {
 		switch tool.Name {
 		case "system_proposal_test":
 			delete(tool.InputSchema.Properties, "allow_models")
-			tool.Description = "Run scripted verification on your own evaluation-linked repair. Deployment requires owner approval."
+			tool.Description = "Run routing checks on your own evaluation-linked repair. A repair that changes how an agent decides needs the real model, so a person starts that test. Deployment requires owner approval."
 		case "system_proposal_request_review":
 		default:
 			continue

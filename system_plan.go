@@ -117,9 +117,6 @@ func (s *Server) planSystem(ctx context.Context, pid string, uid int64, st *syst
 func (s *Server) planCandidate(ctx context.Context, pid string, uid int64, st *systemState, target spec.System, draft bool) *systemPlan {
 	p := &systemPlan{Plan: spec.Plan{Base: st.Revision, Changes: []spec.Change{}, Warnings: slices.Clone(st.Warnings)}}
 	old := st.Doc
-	if target.Policies != nil && len(target.Policies.Approvals) > 0 {
-		p.Warnings = append(p.Warnings, "Operation approvals still require enforcement by the target apps.")
-	}
 	for _, k := range slices.Sorted(maps.Keys(st.Rows)) {
 		if _, ok := target.Agents[k]; !ok {
 			p.problem("missing existing agent %q. Keep its key or remove it separately in Agents", k)
@@ -156,19 +153,18 @@ func (s *Server) planCandidate(ctx context.Context, pid string, uid int64, st *s
 		}
 		slices.Sort(a.Capabilities)
 
-		for _, cap := range a.Capabilities {
-			if len(target.Capabilities[cap].Operations) > 0 {
-				p.Warnings = append(p.Warnings, k+": attaching "+cap+" grants the capability as a whole. Listing its operations does not limit access.")
-			}
-		}
 		if strings.HasPrefix(a.Name, "__environment_") {
 			p.problem("%s: reserved internal agent name", k)
 		}
 		if withoutAgentControls(a.Instructions) != a.Instructions {
 			p.problem("%s: reserved control section in instructions", k)
 		}
-		target.Agents[k] = a
 		before := old.Agents[k]
+		if a.Memory == "" {
+			// An older or partial definition keeps the live level.
+			a.Memory = before.Memory
+		}
+		target.Agents[k] = a
 		if st.Linked[k] && (a.Template != before.Template || !reflect.DeepEqual(old.Templates[before.Template], target.Templates[a.Template])) {
 			p.problem("%s: change or detach the linked template in Agents before replacing its definition", k)
 		}
@@ -264,6 +260,19 @@ func (s *Server) planCandidate(ctx context.Context, pid string, uid int64, st *s
 				p.Warnings = append(p.Warnings, k+": existing local app permission rules will apply")
 			}
 		}
+		if a.Memory != before.Memory && update.ID != 0 {
+			if s.agents == nil || !s.agents.memoryLevelCores.supports(CoreVersion) {
+				p.problem("%s: this Core has no memory levels", k)
+			} else {
+				block := savedMemory(cfg)
+				if block == nil {
+					block = &coreMemorySettings{}
+				}
+				// Overrides belonged to the previous level.
+				block.Level, block.Write, block.Read = a.Memory, nil, nil
+				setMemoryConfig(cfg, block)
+			}
+		}
 		if _, ok := cfg["directive"]; ok {
 			cfg["directive"] = a.Instructions
 		}
@@ -272,6 +281,15 @@ func (s *Server) planCandidate(ctx context.Context, pid string, uid int64, st *s
 			var memory *coreMemorySettings
 			if s.agents != nil {
 				memory = s.newAgentMemory(nil)
+			}
+			if memory != nil && a.Memory != "" {
+				memory.Level = a.Memory
+			} else if memory == nil && a.Memory != "" {
+				p.problem("%s: this Core has no memory levels", k)
+			}
+			if memory != nil {
+				a.Memory = memory.Level
+				target.Agents[k] = a
 			}
 			initial, err := s.initialAgentConfig(ctx, uid, pid, update.Config, false, memory, nil)
 			if err != nil {
@@ -307,7 +325,7 @@ func (s *Server) planCandidate(ctx context.Context, pid string, uid int64, st *s
 	if fields := systemKeysChanged(old, target); len(fields) > 0 {
 		p.change("update", "project", old, target, fields...)
 	}
-	p.Plan.Plan = systemDigest([]any{pid, uid, p.Base, p.Target, p.Updates})
+	p.Plan.Plan = systemDigest([]any{pid, uid, p.Base, st.Tests, p.Target, p.Updates})
 	return p
 }
 func systemAgentBindingMap(d spec.System) map[string]spec.Binding {

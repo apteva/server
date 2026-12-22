@@ -79,6 +79,8 @@ func TestEvaluationHealth(t *testing.T) {
 	degraded.Checks[0].Passed = false
 	regression := spec.EvaluationRun{ProjectID: pid, Policy: job.Policy}
 	verdict, e := s.evaluationResult(&regression, degraded)
+	regression.Results = append(regression.Results, verdict)
+	tallyEvaluation(&regression)
 	if e != nil || verdict.Passed || regression.Regressions != 1 || verdict.Comparison == nil || verdict.Comparison.ScoreDelta >= 0 {
 		t.Fatal(e, verdict)
 	}
@@ -96,7 +98,7 @@ func TestEvaluationHealth(t *testing.T) {
 	if next.Status != "passed" || next.Results[0].PreviousRevision != job.Revision || next.Results[0].Previous.ID != run.ID || next.Regressions != 0 {
 		t.Fatal(next)
 	}
-	changed, e := c.SaveScenario(ctx, pid, spec.ScenarioChange{Base: v.Revision, Name: "review", Document: strings.Replace(simulationCase, "contains: Verified", "contains: Missing", 1)})
+	changed, e := c.SaveScenario(ctx, pid, spec.ScenarioChange{Base: v.TestsVersion, Name: "review", Document: strings.Replace(simulationCase, "contains: Verified", "contains: Missing", 1)})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -125,7 +127,7 @@ func TestEvaluationSchedule(t *testing.T) {
 	s, pid, c, _ := simFixture(t)
 	ctx := t.Context()
 	st, _ := s.store.routingState(pid)
-	st.Doc.Evaluation = &spec.Evaluation{Schedule: "daily", Repetitions: 2}
+	st.Doc.Evaluations = map[string]spec.Evaluation{"default": {Name: "Default", Schedule: "daily", Repetitions: 2}}
 	v := applyOffice(t, c, pid, systemJSON(st.Doc))
 	h, e := c.Health(ctx, pid)
 	if e != nil || h.NextRun == "" || h.ApprovalRequired {
@@ -147,7 +149,7 @@ func TestEvaluationSchedule(t *testing.T) {
 	if job.Origin != "schedule" || job.Revision != v.Revision || job.Passed != 2 || job.Results[0].Run.ID == job.Results[1].Run.ID {
 		t.Fatal(job)
 	}
-	st.Doc.Evaluation.Mode = "simulated"
+	st.Doc.Evaluations["default"] = spec.Evaluation{Name: "Default", Schedule: "daily", Repetitions: 2, Mode: "simulated"}
 	v = applyOffice(t, c, pid, systemJSON(st.Doc))
 	due()
 	h, e = c.Health(ctx, pid)
@@ -168,7 +170,7 @@ func TestEvaluationSchedule(t *testing.T) {
 	if e != nil || len(h.History) != 1 || !h.ApprovalRequired {
 		t.Fatal(h, e)
 	}
-	st.Doc.Evaluation = nil
+	st.Doc.Evaluations = nil
 	applyOffice(t, c, pid, systemJSON(st.Doc))
 	h, e = c.Health(ctx, pid)
 	if e != nil || h.NextRun != "" {
@@ -269,7 +271,7 @@ func TestEvaluationMCPAndArchitect(t *testing.T) {
 	if s.architect(a, pid) {
 		t.Fatal("implicit architect")
 	}
-	st.Doc.Evaluation = &spec.Evaluation{Architects: []string{"manager"}}
+	st.Doc.EvaluationAccess = &spec.EvaluationAccess{Architects: []string{"manager"}}
 	st.Doc.Evolution = &spec.Evolution{Mode: "approval", AllowedChanges: []string{"instructions"}}
 	v := applyOffice(t, c, pid, systemJSON(st.Doc))
 	if !s.architect(a, pid) || s.architect(st.Rows["files"], pid) {
@@ -324,7 +326,7 @@ func TestEvaluationAppCaptureAndTrigger(t *testing.T) {
 bindings:
   capabilities:
     files: {type: app, name: storage}
-evaluation: {app_triggers: [files]}
+evaluation_access: {app_triggers: [files]}
 scenarios: ` + systemJSON(st.Doc.Scenarios)
 	v := applyOffice(t, c, pid, doc)
 	agent := st.Rows["files"].ID
@@ -368,7 +370,7 @@ scenarios: ` + systemJSON(st.Doc.Scenarios)
 	if r := awaitSim(t, c, pid, test.ID); !r.Passed || len(r.Tools) != 1 {
 		t.Fatal(r)
 	}
-	if _, e = c.SaveScenario(ctx, pid, spec.ScenarioChange{CreateOnly: true, Name: "review", Base: v.Revision, Document: systemJSON(draft.Scenario)}); e == nil {
+	if _, e = c.SaveScenario(ctx, pid, spec.ScenarioChange{CreateOnly: true, Name: "review", Base: v.TestsVersion, Document: systemJSON(draft.Scenario)}); e == nil {
 		t.Fatal("overwrote a scenario")
 	}
 	exec("UPDATE agent_event_executions SET source_install_id=999 WHERE core_execution_id='ex'")
@@ -392,7 +394,8 @@ func TestEvaluationRepairBlockedDelegation(t *testing.T) {
 		t.Fatal("initial baseline")
 	}
 	st, _ := s.store.routingState(pid)
-	st.Doc.Evaluation = &spec.Evaluation{Architects: []string{"manager"}, Repetitions: 2}
+	st.Doc.EvaluationAccess = &spec.EvaluationAccess{Architects: []string{"manager"}}
+	st.Doc.Evaluations = map[string]spec.Evaluation{"default": {Name: "Default", Repetitions: 2}}
 	st.Doc.Evolution = &spec.Evolution{Mode: "approval", AllowedChanges: []string{"communication", "instructions"}}
 	fixed := systemJSON(st.Doc)
 	m := st.Doc.Agents["manager"]
@@ -422,14 +425,9 @@ func TestEvaluationRepairBlockedDelegation(t *testing.T) {
 		}
 		return w.Body.String()
 	}
-	if !strings.Contains(action(other, true), "isError") {
+	// New instructions need the real model, and only a person may pay for that.
+	if !strings.Contains(action(other, true), "isError") || !strings.Contains(action(other, false), "isError") {
 		t.Fatal("architect requested model charges")
-	}
-	if out := action(other, false); !strings.Contains(out, "testing") {
-		t.Fatal(out)
-	}
-	if q := awaitProposal(t, s, c, pid, other.ID); q.Status != "failed" {
-		t.Fatal(q)
 	}
 	q, e := c.Propose(ctx, pid, spec.ProposalInput{Base: v.Revision, Reason: "Restore manager delegation", Document: fixed, EvaluationID: job.ID})
 	if e != nil {

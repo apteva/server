@@ -35,7 +35,7 @@ func simFixture(t *testing.T) (*Server, string, spec.Client, spec.ScenarioList) 
 	if e != nil {
 		t.Fatal(e)
 	}
-	change := spec.ScenarioChange{Name: "review", Base: current.Revision, Document: simulationCase}
+	change := spec.ScenarioChange{Name: "review", Base: current.TestsVersion, Document: simulationCase}
 	list, e := c.SaveScenario(t.Context(), pid, change)
 	if e != nil {
 		t.Fatal(e)
@@ -89,7 +89,7 @@ func TestSimulationLifecycle(t *testing.T) {
 	if _, e = s.store.simulation("other", v.ID); e == nil {
 		t.Fatal("cross-project read")
 	}
-	change := spec.ScenarioChange{Name: "review", Base: v.Revision, Document: strings.Replace(simulationCase, "contains: Verified", "contains: Missing", 1)}
+	change := spec.ScenarioChange{Name: "review", Base: v.TestsVersion, Document: strings.Replace(simulationCase, "contains: Verified", "contains: Missing", 1)}
 	updated, e := c.SaveScenario(ctx, pid, change)
 	if e != nil {
 		t.Fatal(e)
@@ -106,7 +106,8 @@ func TestSimulationLifecycle(t *testing.T) {
 	if e != nil || delta.ScoreDelta != -20 || len(delta.Regressions) != 1 || delta.SameScenario {
 		t.Fatal(delta, e)
 	}
-	req.Revision = list.Revision
+	// An earlier team runs with the tests it is given, or with the current ones.
+	req.Revision, req.Document = list.Revision, simulationCase
 	old, e := c.Simulate(ctx, pid, req)
 	if e != nil || !awaitSim(t, c, pid, old.ID).Passed {
 		t.Fatal("historical test failed", e)
@@ -228,8 +229,13 @@ func TestSimulationHelperScopeAndCancellation(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	for i := range maxParallelRuns - 1 {
+		if _, e = s.store.dbExec("INSERT INTO system_simulations(id,project_id,status,report)VALUES(?,?,'running','{}')", string(rune('a'+i)), pid); e != nil {
+			t.Fatal(e)
+		}
+	}
 	if _, e = c.Simulate(t.Context(), pid, spec.SimulationRequest{Scenario: "review"}); e == nil {
-		t.Fatal("duplicate concurrent worker")
+		t.Fatal("too many concurrent runs")
 	}
 	if _, e = c.CancelSimulation(t.Context(), pid, r.id); e != nil {
 		t.Fatal(e)
@@ -248,15 +254,17 @@ func TestSimulationMockScope(t *testing.T) {
 	a := st.Doc.Agents["files"]
 	a.Capabilities = []string{"storage"}
 	st.Doc.Agents["files"] = a
-	sim := &simulationRun{st: st, mode: "simulated", c: spec.Scenario{Mocks: map[string]spec.ToolMock{"storage_get": {Returns: "$fixtures.storage", Match: map[string]any{"path": "/test"}}}, Fixtures: map[string]any{"storage": "verified"}}}
-	input := map[string]any{"path": "/test"}
-	if _, e = sim.mock("manager", "storage_get", "", false, input); e == nil {
+	sim := &simulationRun{st: st, mode: "scripted", c: spec.Scenario{Mocks: map[string]spec.ToolMock{"storage_get": {Returns: "verified", Match: map[string]any{"path": "/test"}}}}}
+	if sim.scriptedTool("manager", "storage_get") || !sim.scriptedTool("files", "storage_get") || sim.scriptedTool("files", "storage_list") {
+		t.Fatal("tool scope")
+	}
+	if _, e = sim.mock("manager", "storage_get", "", false, map[string]any{"path": "/test"}); e == nil {
 		t.Fatal("undeclared tool")
 	}
-	if _, e = sim.mock("files", "storage_get", "", false, nil); e == nil {
+	if _, ok := sim.answer("storage_get", nil); ok {
 		t.Fatal("argument mismatch")
 	}
-	if v, e := sim.mock("files", "storage_get", "", false, input); e != nil || v != "verified" {
-		t.Fatal(v, e)
+	if v, ok := sim.answer("storage_get", map[string]any{"path": "/test"}); !ok || v.Returns != "verified" {
+		t.Fatal(v)
 	}
 }

@@ -72,6 +72,9 @@ func (s *Server) handleSimulations(w http.ResponseWriter, r *http.Request, pid s
 		if len(parts) == 4 && parts[3] == "cancel" && verb == "POST" {
 			name = "system_simulation_cancel"
 		}
+		if len(parts) == 4 && parts[3] == "judge" && verb == "POST" {
+			name = "system_simulation_judge"
+		}
 		if len(parts) == 4 && parts[3] == "compare" && verb == "GET" {
 			name = "system_simulation_compare"
 		}
@@ -111,11 +114,11 @@ func (s *Server) simulationAction(pid string, uid int64, name string, a simulati
 		var st *systemState
 		var e error
 		if name == "system_scenario_create" {
-			if st, e := s.store.routingState(pid); e != nil || (st.Doc.Quality != nil || st.Doc.Evolution != nil || st.Doc.Evaluation != nil || len(st.Doc.Evaluations) > 0 || st.Doc.EvaluationAccess != nil) && s.effectiveRoleOnProject(uid, pid) != ProjectOwner {
+			if st, e := s.store.routingState(pid); e != nil || (st.Doc.Quality != nil || st.Doc.Evolution != nil || len(st.Doc.Evaluations) > 0 || st.Doc.EvaluationAccess != nil) && s.effectiveRoleOnProject(uid, pid) != ProjectOwner {
 				return nil, deniedRoute()
 			}
-			if !scenarioKey.MatchString(a.Name) || a.Base <= 0 {
-				return nil, invalidRoute("supply scenario name and base revision")
+			if !scenarioKey.MatchString(a.Name) || a.Base < 0 {
+				return nil, invalidRoute("supply scenario name and base tests version")
 			}
 			tx, err := s.store.dbBegin()
 			if err != nil {
@@ -126,7 +129,7 @@ func (s *Server) simulationAction(pid string, uid int64, name string, a simulati
 			if e != nil {
 				return nil, e
 			}
-			if st.Revision != a.Base {
+			if st.Tests != a.Base {
 				return nil, conflictRoute()
 			}
 			c, err := st.Doc.ParseScenario([]byte(a.Document))
@@ -168,9 +171,9 @@ func (s *Server) simulationAction(pid string, uid int64, name string, a simulati
 		if st.Doc.Scenarios == nil {
 			st.Doc.Scenarios = map[string]spec.Scenario{}
 		}
-		return spec.ScenarioList{Revision: st.Revision, Scenarios: st.Doc.Scenarios}, nil
+		return spec.ScenarioList{Revision: st.Revision, TestsVersion: st.Tests, Scenarios: st.Doc.Scenarios}, nil
 	case "system_simulations_list":
-		rows, e := s.store.dbQuery("SELECT json_remove(report,'$.trace','$.tools','$.checks','$.answer') FROM system_simulations WHERE project_id=? ORDER BY rowid DESC LIMIT 50", pid)
+		rows, e := s.store.dbQuery("SELECT json_remove(report,'$.trace','$.tools','$.checks','$.answer','$.tool_versions') FROM system_simulations WHERE project_id=? ORDER BY rowid DESC LIMIT 50", pid)
 		if e != nil {
 			return nil, e
 		}
@@ -195,7 +198,12 @@ func (s *Server) simulationAction(pid string, uid int64, name string, a simulati
 	}
 	switch name {
 	case "system_simulation_get":
+		if x.Status != "running" {
+			x.Outdated = s.outdatedTools(uid, x)
+		}
 		return x, nil
+	case "system_simulation_judge":
+		return s.rejudge(pid, uid, x)
 	case "system_simulation_trace":
 		return x.Trace, nil
 	case "system_simulation_cancel":
@@ -220,7 +228,8 @@ func compareTrials(b, x spec.SimulationRun) spec.Comparison {
 	if b.Quality != nil && x.Quality != nil && out.SameScenario {
 		delta := x.Quality.Score - b.Quality.Score
 		out.QualityDelta = &delta
-		if delta < 0 {
+		// Marks of the same answer vary by a few points between reviews.
+		if delta < -qualityNoise {
 			out.Regressions = append(out.Regressions, "Quality score decreased")
 		}
 	}
@@ -249,9 +258,9 @@ func (st *Store) simulation(pid, id string) (x spec.SimulationRun, e error) {
 	return
 }
 func (s *Server) startSimulation(pid string, uid int64, st *systemState, in spec.SimulationRequest) (any, error) {
-	return s.startTrial(pid, uid, st, in, "", "", "", 0, nil)
+	return s.startTrial(pid, uid, st, in, "", "", "", 0, trialOptions{})
 }
-func (s *Server) startTrial(pid string, uid int64, st *systemState, in spec.SimulationRequest, proposalID, evaluationID, side string, repetition int, review *reviewPlan) (any, error) {
+func (s *Server) startTrial(pid string, uid int64, st *systemState, in spec.SimulationRequest, proposalID, evaluationID, side string, repetition int, opts trialOptions) (any, error) {
 	if s.environments == nil {
 		return nil, routeError{503, "environment runtime unavailable"}
 	}
@@ -287,7 +296,7 @@ func (s *Server) startTrial(pid string, uid int64, st *systemState, in spec.Simu
 		}
 	case "scripted":
 		if len(c.Script) == 0 || c.Judge != "" {
-			return nil, invalidRoute("scripted mode needs a script and deterministic expectations")
+			return nil, invalidRoute("a routing check needs scripted steps and no judge notes")
 		}
 	case "simulated", "sandbox":
 		if !in.AllowModels {
@@ -299,12 +308,28 @@ func (s *Server) startTrial(pid string, uid int64, st *systemState, in spec.Simu
 	if in.Mode != "sandbox" && (len(c.Seeds) > 0 || c.Snapshot != "") {
 		return nil, invalidRoute("app seeds and snapshots require sandbox mode")
 	}
-	if in.Mode == "sandbox" && len(c.Mocks) > 0 {
-		return nil, invalidRoute("use simulated mode for tool mocks")
+	if in.Mode == "sandbox" {
+		if e := sandboxMocks(st.Doc, c); e != nil {
+			return nil, e
+		}
+	}
+	review, memory := opts.review, opts.memory
+	if in.Mode == "simulated" || in.Mode == "sandbox" {
+		if review == nil {
+			review = evaluationReview(st.Doc, spec.Evaluation{Mode: in.Mode}, c)
+		}
+		if memory == nil {
+			var e error
+			if memory, e = s.freezeMemory(pid, in.Memory); e != nil {
+				return nil, e
+			}
+		}
+	} else if in.Memory != "" && in.Memory != spec.MemoryNone {
+		return nil, invalidRoute("a routing check never runs an agent, so memory does not apply")
 	}
 	start := time.Now().UTC()
 	id := rand.Text()
-	r := &simulationRun{review: review, s: s, id: id, pid: pid, uid: uid, st: st, c: c, mode: in.Mode, start: start, subs: map[string][]string{}, allowed: map[string][]string{}}
+	r := &simulationRun{review: review, memory: memory, s: s, id: id, pid: pid, uid: uid, st: st, c: c, mode: in.Mode, start: start, subs: map[string][]string{}, allowed: map[string][]string{}}
 	rows := st.Rows
 	if e := r.scope(in.Agent); e != nil {
 		return nil, e
@@ -315,7 +340,10 @@ func (s *Server) startTrial(pid string, uid int64, st *systemState, in spec.Simu
 	}
 	r.ctx, r.cancel = context.WithTimeout(context.Background(), timeout)
 	now := start.Format(time.RFC3339Nano)
-	initial := spec.SimulationRun{EvaluationID: evaluationID, ProposalID: proposalID, Side: side, Repetition: repetition, ID: id, ProjectID: pid, Revision: st.Revision, Scenario: in.Scenario, Mode: in.Mode, Agent: in.Agent, Status: "running", StartedAt: now, UpdatedAt: now, Fingerprint: review.digest(c, in.Agent, in.Mode)}
+	initial := spec.SimulationRun{TestsVersion: st.Tests, EvaluationID: evaluationID, ProposalID: proposalID, Side: side, Repetition: repetition, ID: id, ProjectID: pid, Revision: st.Revision, Scenario: in.Scenario, Mode: in.Mode, Agent: in.Agent, Status: "running", StartedAt: now, UpdatedAt: now, Fingerprint: review.digest(c, in.Agent, in.Mode)}
+	if memory != nil {
+		initial.Memory = &spec.RunMemory{Mode: memory.mode}
+	}
 	r.report = initial
 	r.report.Participants = map[string]int64{}
 	r.report.Checks = []spec.Check{}
@@ -331,10 +359,10 @@ func (s *Server) startTrial(pid string, uid int64, st *systemState, in spec.Simu
 		}
 	}
 	s.simulations.Store(id, r)
-	res, e := s.store.dbExec("INSERT OR IGNORE INTO system_simulations(id,project_id,status,report) SELECT ?,?,'running',? WHERE NOT EXISTS(SELECT 1 FROM system_evaluations WHERE project_id=? AND status='running' AND id<>?)", id, pid, systemJSON(initial), pid, evaluationID)
+	res, e := s.store.dbExec("INSERT OR IGNORE INTO system_simulations(id,project_id,status,report) SELECT ?,?,'running',? WHERE NOT EXISTS(SELECT 1 FROM system_evaluations WHERE project_id=? AND status='running' AND id<>?) AND (SELECT COUNT(*) FROM system_simulations WHERE project_id=? AND status='running')<?", id, pid, systemJSON(initial), pid, evaluationID, pid, maxParallelRuns)
 	if e == nil {
 		if n, _ := res.RowsAffected(); n == 0 {
-			e = routeError{409, "a simulation is already running in this project"}
+			e = errSimulationBusy
 		}
 	}
 	if e != nil {

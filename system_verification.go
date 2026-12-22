@@ -6,8 +6,10 @@ import (
 	"errors"
 	spec "github.com/apteva/app-sdk/agentsystem"
 	"log"
+	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -27,7 +29,14 @@ func (s *Server) verifyProposal(q *spec.Proposal, uid int64, allowModels bool) e
 	if st.Revision != q.Base {
 		return errSystemConflict
 	}
+	if e = s.rebaseTests(q, uid, st); e != nil {
+		return e
+	}
 	suite, e := verificationSuite(st.Doc, q)
+	if e != nil {
+		return e
+	}
+	memory, e := s.freezeMemory(q.ProjectID, q.Policy.Verification.Memory)
 	if e != nil {
 		return e
 	}
@@ -41,7 +50,10 @@ func (s *Server) verifyProposal(q *spec.Proposal, uid int64, allowModels bool) e
 		cancel()
 		return errSystemConflict
 	}
-	q.Comparisons = nil
+	q.Comparisons, q.Summary, q.PlannedTrials = nil, nil, 0
+	for _, test := range suite {
+		q.PlannedTrials += test.repetitions
+	}
 	q.Error = ""
 	q.ActiveRun = ""
 	proposalEvent(q, "testing", uid, "Testing the base and candidate")
@@ -60,17 +72,46 @@ func (s *Server) verifyProposal(q *spec.Proposal, uid int64, allowModels bool) e
 	go func(copy spec.Proposal) {
 		defer s.proposalJobs.Delete(copy.ID)
 		defer cancel()
-		s.verifyTrials(ctx, &copy, uid, st.Doc, suite, allowModels)
+		s.verifyTrials(ctx, &copy, uid, st.Doc, suite, memory, allowModels)
 	}(worker)
 	return nil
 }
-func (s *Server) trial(ctx context.Context, q *spec.Proposal, uid int64, d spec.System, mode, key, side string, i int, allow bool, review *reviewPlan) (spec.SimulationRun, error) {
-	defer func() { q.ActiveRun = "" }()
-	return s.runTrial(ctx, q.ProjectID, uid, q.Base, d, mode, key, q.ID, "", side, i, allow, review, func(id string) error { q.ActiveRun = id; return s.saveProposal(q) })
+
+// rebaseTests brings a draft up to the current tests. Saving a scenario does
+// not outdate a proposal, but its evidence must come from the current suite.
+func (s *Server) rebaseTests(q *spec.Proposal, uid int64, st *systemState) error {
+	if q.TestsVersion == st.Tests {
+		return nil
+	}
+	if slices.Contains(q.Categories, "evaluations") {
+		return routeError{409, "The tests changed since this proposal. Propose the evaluation change again."}
+	}
+	suite := suiteOf(st.Doc)
+	suite.Scenarios = maps.Clone(suite.Scenarios)
+	for _, key := range q.NewScenarios {
+		if _, taken := suite.Scenarios[key]; taken {
+			return routeError{409, "A test named " + key + " was saved meanwhile. Propose the team plan again."}
+		}
+		if suite.Scenarios == nil {
+			suite.Scenarios = map[string]spec.Scenario{}
+		}
+		suite.Scenarios[key] = q.Candidate.Scenarios[key]
+	}
+	d := *q.Candidate
+	suite.apply(&d)
+	if e := d.Validate(); e != nil {
+		return invalidRoute(e.Error())
+	}
+	p := s.planCandidate(context.Background(), q.ProjectID, uid, st, d, true)
+	if len(p.Problems) > 0 {
+		return invalidRoute(strings.Join(p.Problems, "\n"))
+	}
+	q.Candidate, q.Changes, q.Digest, q.TestsVersion = &p.Target, p.Changes, proposalDigest(p), st.Tests
+	return nil
 }
 
-// All batch work runs through the same single-flight simulation path.
-func (s *Server) runTrial(ctx context.Context, pid string, uid int64, revision int, d spec.System, mode, key, proposal, evaluation, side string, i int, allow bool, review *reviewPlan, started func(string) error) (spec.SimulationRun, error) {
+// All batch work runs through the same limited simulation path.
+func (s *Server) runTrial(ctx context.Context, pid string, uid int64, revision, tests int, d spec.System, mode, key, proposal, evaluation, side string, i int, allow bool, opts trialOptions, started func(string) error) (spec.SimulationRun, error) {
 	var zero spec.SimulationRun
 	if ctx.Err() != nil {
 		return zero, ctx.Err()
@@ -79,12 +120,24 @@ func (s *Server) runTrial(ctx context.Context, pid string, uid int64, revision i
 		return zero, deniedRoute()
 	}
 	// Scope selection mutates its local state. Never reuse that state for another repetition.
-	st := &systemState{Revision: revision}
+	st := &systemState{Revision: revision, Tests: tests}
 	if e := json.Unmarshal([]byte(systemJSON(d)), &st.Doc); e != nil {
 		return zero, e
 	}
 	input := spec.SimulationRequest{Scenario: key, Mode: mode, AllowModels: allow}
-	v, e := s.startTrial(pid, uid, st, input, proposal, evaluation, side, i, review)
+	v, e := s.startTrial(pid, uid, st, input, proposal, evaluation, side, i, opts)
+	// A manual run can hold a slot. A batch waits for it.
+	for errors.Is(e, errSimulationBusy) {
+		select {
+		case <-ctx.Done():
+			return zero, ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+		st = &systemState{Revision: revision, Tests: tests}
+		if e = json.Unmarshal([]byte(systemJSON(d)), &st.Doc); e == nil {
+			v, e = s.startTrial(pid, uid, st, input, proposal, evaluation, side, i, opts)
+		}
+	}
 	if e != nil {
 		return zero, e
 	}
@@ -129,45 +182,15 @@ func (s *Server) runTrial(ctx context.Context, pid string, uid int64, revision i
 func trialResult(r spec.SimulationRun) spec.TrialResult {
 	a, _ := time.Parse(time.RFC3339Nano, r.StartedAt)
 	b, _ := time.Parse(time.RFC3339Nano, r.UpdatedAt)
-	return spec.TrialResult{ID: r.ID, Status: r.Status, Quality: r.Quality, Score: r.Score, Tokens: r.Tokens, CostUSD: r.CostUSD, DurationMS: b.Sub(a).Milliseconds()}
-}
-func evaluateTrial(v spec.Verification, b, c spec.SimulationRun) spec.Trial {
-	pair := spec.Trial{Scenario: c.Scenario, Repetition: c.Repetition, Baseline: trialResult(b), Candidate: trialResult(c), Comparison: compareTrials(b, c)}
-	for _, x := range []spec.SimulationRun{b, c} {
-		if x.Status != "passed" && x.Status != "failed" {
-			pair.Error = "Simulation did not finish normally"
-			return pair
+	out := spec.TrialResult{ID: r.ID, Status: r.Status, Quality: r.Quality, Score: r.Score, Tokens: r.Tokens, CostUSD: r.CostUSD, CostUnknown: r.CostUnknown, JudgeError: r.JudgeError, DurationMS: b.Sub(a).Milliseconds()}
+	for _, c := range r.Checks {
+		if c.Critical && !c.Passed {
+			out.Critical = append(out.Critical, c.Name)
 		}
 	}
-	if !pair.Comparison.SameScenario || b.Scenario != c.Scenario {
-		pair.Error = "Scenario mismatch"
-		return pair
-	}
-	pair = checkCandidate(v, c, pair)
-	if !pair.Passed {
-		return pair
-	}
-	if !v.AllowRegressions && (pair.Comparison.ScoreDelta < 0 || len(pair.Comparison.Regressions) > 0) {
-		pair.Passed = false
-		pair.Error = "Regression detected"
-		return pair
-	}
-	pair.Passed = true
-	return pair
+	return out
 }
-func checkCandidate(v spec.Verification, c spec.SimulationRun, pair spec.Trial) spec.Trial {
-	if c.Status != "passed" && c.Status != "failed" {
-		pair.Error = "Simulation did not finish normally"
-		return pair
-	}
-	if problems := trialProblems(c, *v.MinimumScore); len(problems) > 0 {
-		pair.Error = problems[0]
-		return pair
-	}
-	pair.Passed = true
-	return pair
-}
-func (s *Server) verifyTrials(ctx context.Context, q *spec.Proposal, uid int64, base spec.System, suite []verificationTest, allow bool) {
+func (s *Server) verifyTrials(ctx context.Context, q *spec.Proposal, uid int64, base spec.System, suite []verificationTest, memory *frozenMemory, allow bool) {
 	finish := func(status, reason string) {
 		if status != "verified" {
 			q.Error = reason
@@ -195,69 +218,91 @@ func (s *Server) verifyTrials(ctx context.Context, q *spec.Proposal, uid int64, 
 		}
 		finish("failed", proposalProblem(e).Error())
 	}
-	passed := true
+	// Parallel runs share the proposal record. Every save is under this lock.
+	var mu sync.Mutex
+	save := func(id string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		q.ActiveRun = id
+		return s.saveProposal(q)
+	}
 	exercised := map[string]bool{}
 	definitions := base.EvaluationDefinitions()
 	for _, test := range suite {
 		key := test.key
-		for i := 1; i <= test.repetitions; i++ {
-			candidateOnly := slices.Contains(q.NewScenarios, key)
-			var b spec.SimulationRun
+		candidateOnly := slices.Contains(q.NewScenarios, key)
+		c, ok := base.Scenarios[key]
+		if !ok {
+			c = q.Candidate.Scenarios[key]
+		}
+		opts := trialOptions{review: test.review, memory: memory}
+		pairs := make([]*spec.Trial, test.repetitions)
+		e := eachRun(ctx, test.repetitions, batchWidth(test.mode, *q.Candidate, c), func(ctx context.Context, i int) error {
+			var b *spec.SimulationRun
+			reused := false
 			if !candidateOnly {
-				var e error
-				b, e = s.trial(ctx, q, uid, base, test.mode, key, "baseline", i, allow, test.review)
-				if e != nil {
-					fail(e)
-					return
+				var x spec.SimulationRun
+				if test.mode != "scripted" {
+					x, reused = s.reusableBaseline(uid, q.ProjectID, q.Base, i, test.review.digest(c, "", test.mode), memory)
 				}
-				if b.Status != "passed" && b.Status != "failed" {
-					fail(invalidRoute("Baseline " + b.Status + ": " + b.Error))
-					return
+				if !reused {
+					var e error
+					if x, e = s.runTrial(ctx, q.ProjectID, uid, q.Base, q.TestsVersion, base, test.mode, key, q.ID, "", "baseline", i, allow, opts, save); e != nil {
+						return e
+					}
 				}
+				if x.Status == "cancelled" {
+					return context.Canceled
+				}
+				b = &x
 			}
-			c, e := s.trial(ctx, q, uid, *q.Candidate, test.mode, key, "candidate", i, allow, test.review)
+			x, e := s.runTrial(ctx, q.ProjectID, uid, q.Base, q.TestsVersion, *q.Candidate, test.mode, key, q.ID, "", "candidate", i, allow, opts, save)
 			if e != nil {
-				fail(e)
-				return
+				return e
 			}
-			for _, x := range c.Trace {
-				if scope := base.Scenarios[key].Scope; scope != nil {
-					if _, sub := scope.Substitutes[x.From]; sub {
+			if x.Status == "cancelled" {
+				return context.Canceled
+			}
+			pair := pairTrial(definitions, test.evaluations, b, x)
+			pair.ReusedBaseline = reused
+			mu.Lock()
+			defer mu.Unlock()
+			for _, x := range x.Trace {
+				if c.Scope != nil {
+					if _, sub := c.Scope.Substitutes[x.From]; sub {
 						continue
 					}
 				}
-				if c.Participants[x.From] != 0 {
-					exercised[x.From] = true
-				}
+				exercised[x.From] = true
 			}
-			var pair spec.Trial
-			if candidateOnly {
-				pair = checkCandidate(*q.Policy.Verification, c, spec.Trial{Scenario: key, Repetition: i, CandidateOnly: true, Candidate: trialResult(c)})
-			} else {
-				pair = evaluateTrial(*q.Policy.Verification, b, c)
+			pairs[i-1] = &pair
+			return nil
+		})
+		for _, pair := range pairs {
+			if pair != nil {
+				q.Comparisons = append(q.Comparisons, *pair)
 			}
-			pair.Mode = test.mode
-			pair.Evaluations = test.evaluations
-			for _, id := range test.evaluations {
-				if problems := evaluationProblems(definitions[id].WithDefaults(), c); len(problems) > 0 {
-					pair.Passed = false
-					pair.Error = strings.TrimSpace(pair.Error + " " + id + ": " + strings.Join(problems, ", "))
-				}
-			}
-			q.Comparisons = append(q.Comparisons, pair)
-			passed = passed && pair.Passed
-			if c.Status != "passed" && c.Status != "failed" {
-				fail(invalidRoute("Candidate " + c.Status + ": " + c.Error))
-				return
-			}
+		}
+		q.Summary = summarizeTrials(*q.Policy.Verification, definitions, q.Comparisons)
+		q.ActiveRun = ""
+		if e != nil {
+			fail(e)
+			return
 		}
 	}
 	if ctx.Err() != nil {
 		fail(ctx.Err())
 		return
 	}
-	if !passed {
-		finish("failed", "Verification requirements were not met")
+	if !summariesPassed(q.Summary) {
+		reason := "Verification requirements were not met"
+		for _, x := range q.Summary {
+			if !x.Passed {
+				reason += ". " + x.Scenario + ": " + x.Problems[0]
+				break
+			}
+		}
+		finish("failed", reason)
 		return
 	}
 	// Do not automatically ship untested behavioral changes, for example

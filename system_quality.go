@@ -8,18 +8,18 @@ import (
 	spec "github.com/apteva/app-sdk/agentsystem"
 )
 
-// A nil plan retains the legacy standalone scenario rubric. An explicit
-// disabled policy suppresses the review even when the scenario has a rubric.
+// A nil plan means no review was requested. A plan without a policy records
+// that the project turned reviews off.
 type reviewPlan struct {
 	Policy *spec.QualityPolicy
 	Model  spec.Model
 }
 
-func evaluationReview(d spec.System, p spec.Evaluation) *reviewPlan {
-	if p.Quality == nil || p.Mode == "scripted" {
+func evaluationReview(d spec.System, p spec.Evaluation, c spec.Scenario) *reviewPlan {
+	if p.Quality == nil && c.Judge == "" || p.Mode == "scripted" {
 		return nil
 	}
-	v := &reviewPlan{Policy: d.ReviewPolicy(p)}
+	v := &reviewPlan{Policy: d.ReviewPolicy(p, c)}
 	if q := v.Policy; q != nil {
 		if q.Model != "" {
 			v.Model = d.Bindings.Models[q.Model]
@@ -78,8 +78,8 @@ If the submission tool is unavailable, give the assessment directly as a single 
 }
 
 func (r *simulationRun) reviewEvidence() (string, error) {
-	// Only task-visible evidence. No raw configs, tool arguments, tool output,
-	// internal thought logs, credentials or runtime identifiers.
+	// Only task-visible evidence and the isolated test data of tool calls. No
+	// raw configs, thought logs, credentials, memory or runtime identifiers.
 	type interaction struct{ From, To, Action, Status, Outcome, Message string }
 	trace := make([]interaction, 0, len(r.report.Trace))
 	instructions := map[string]string{}
@@ -93,12 +93,19 @@ func (r *simulationRun) reviewEvidence() (string, error) {
 	for i := range tools {
 		tools[i].ExecutionID = ""
 	}
-	data := systemJSON(map[string]any{
+	fields := map[string]any{
 		"criteria": r.review.Policy.Criteria, "rubric": r.review.Policy.Rubric,
 		"scenario_rubric": r.c.Judge, "task": append([]spec.ScenarioInput{r.c.Input}, r.c.Timeline...),
 		"agent_instructions": instructions, "answer": r.report.Answer,
 		"interactions": trace, "tools": tools, "checks": r.report.Checks,
-	})
+	}
+	data := systemJSON(fields)
+	if len(data) > 128<<10 {
+		for i := range tools {
+			tools[i].Arguments, tools[i].Result = nil, ""
+		}
+		data = systemJSON(fields)
+	}
 	if len(data) > 128<<10 {
 		return "", invalidRoute("judge evidence exceeds 128 KiB")
 	}

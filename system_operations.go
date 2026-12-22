@@ -170,7 +170,7 @@ func systemHTTPRoute(method, op string) (systemRoute, bool) {
 			return systemRoute{evaluationOps, false}, true
 		case "simulations/evidence":
 			return systemRoute{simulationOps, true}, true
-		case "simulations/cancel":
+		case "simulations/cancel", "simulations/judge":
 			return systemRoute{simulationOps, false}, true
 		case "proposals/test", "proposals/cancel":
 			return systemRoute{proposalOps, false}, true

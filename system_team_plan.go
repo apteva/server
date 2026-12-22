@@ -40,7 +40,7 @@ func prepareTeamPlan(base, target spec.System, q *spec.Proposal, mode string) er
 		}
 	}
 	v := q.Policy.Verification
-	if (base.Evolution != nil && base.Evolution.Verification != nil || len(base.Scenarios) > 0) && v.Mode != mode {
+	if (base.Evolution != nil && base.Evolution.Verification != nil || len(base.Scenarios) > 0) && v.Mode != mode && v.Mode != "scripted" {
 		return invalidRoute("the current suite requires verification mode " + v.Mode)
 	}
 	v.Mode = mode
@@ -54,6 +54,17 @@ func prepareTeamPlan(base, target spec.System, q *spec.Proposal, mode string) er
 	q.Warnings = append(q.Warnings, "Owner approval required. New scenarios have no baseline. Newly created agents stay stopped.")
 	_, err := verificationSuite(base, q)
 	return err
+}
+
+// scenarioMode moves a scenario to the model mode its data needs.
+func scenarioMode(d spec.System, c spec.Scenario, mode string) string {
+	if mode == "simulated" && (len(c.Seeds) > 0 || c.Snapshot != "") {
+		return "sandbox"
+	}
+	if mode == "sandbox" && len(c.Mocks) > 0 && sandboxMocks(d, c) != nil {
+		return "simulated"
+	}
+	return mode
 }
 
 // Resolve the suite once for both planning and execution. Preserve the
@@ -84,9 +95,7 @@ func verificationSuite(base spec.System, q *spec.Proposal) ([]verificationTest, 
 	if len(keys) == 0 && len(v.Evaluations) == 0 {
 		return nil, invalidRoute("save at least one scenario on the base revision first")
 	}
-	if len(keys)*v.Repetitions > 200 {
-		return nil, invalidRoute("select at most 200 trial pairs")
-	}
+	modes := map[string]string{}
 	for _, key := range keys {
 		c, ok := base.Scenarios[key]
 		if !ok && q.TeamPlan && slices.Contains(q.NewScenarios, key) {
@@ -96,11 +105,12 @@ func verificationSuite(base spec.System, q *spec.Proposal) ([]verificationTest, 
 			return nil, invalidRoute("verification scenario is missing")
 		}
 		if v.Mode == "scripted" && (len(c.Script) == 0 || c.Judge != "") {
-			return nil, invalidRoute("scripted verification needs scripts and deterministic checks for " + key)
+			return nil, invalidRoute("routing checks need scripted steps and deterministic checks for " + key)
 		}
-		if v.Mode != "sandbox" && (len(c.Seeds) > 0 || c.Snapshot != "") || v.Mode == "sandbox" && len(c.Mocks) > 0 {
-			return nil, invalidRoute("incompatible fixtures for " + key + " in " + v.Mode + " mode")
+		if v.Mode == "scripted" && (len(c.Seeds) > 0 || c.Snapshot != "") {
+			return nil, invalidRoute("test data of " + key + " needs sandbox verification")
 		}
+		modes[key] = scenarioMode(base, c, v.Mode)
 	}
 	var suite []verificationTest
 	// One trial pair can satisfy several gates. Never repeat a paid call for the same case.
@@ -125,7 +135,7 @@ func verificationSuite(base spec.System, q *spec.Proposal) ([]verificationTest, 
 		}
 	}
 	for _, k := range keys {
-		add(k, v.Mode, v.Repetitions, "")
+		add(k, modes[k], v.RunsPerScenario(modes[k]), "")
 	}
 	ids := slices.Clone(v.Evaluations)
 	if q.EvaluationID != "" {
@@ -150,20 +160,31 @@ func verificationSuite(base spec.System, q *spec.Proposal) ([]verificationTest, 
 			return nil, err
 		}
 		for _, k := range selected {
-			add(k, p.Mode, max(p.Repetitions, v.Repetitions), id)
-			if err := suite[positions[index{k, p.Mode}]].addReview(evaluationReview(base, p)); err != nil {
+			c, ok := base.Scenarios[k]
+			if !ok {
+				c = q.Candidate.Scenarios[k]
+			}
+			reps := v.RunsPerScenario(p.Mode)
+			if p.Repetitions > reps {
+				reps = p.Repetitions
+			}
+			add(k, p.Mode, reps, id)
+			if p.Quality == nil {
+				// Judge notes alone use the project defaults, added below.
+				continue
+			}
+			if err := suite[positions[index{k, p.Mode}]].addReview(evaluationReview(base, p, c)); err != nil {
 				return nil, err
 			}
 		}
 	}
-	for _, test := range suite {
-		if test.review == nil || base.Scenarios[test.key].Judge == "" {
-			continue
+	for i := range suite {
+		c, ok := base.Scenarios[suite[i].key]
+		if !ok {
+			c = q.Candidate.Scenarios[suite[i].key]
 		}
-		for _, id := range test.evaluations {
-			if base.EvaluationDefinitions()[id].Quality == nil {
-				return nil, invalidRoute("choose the same review mode for overlapping evaluations of " + test.key)
-			}
+		if suite[i].review == nil && c.Judge != "" {
+			suite[i].review = evaluationReview(base, spec.Evaluation{Mode: suite[i].mode}, c)
 		}
 	}
 	if total == 0 || total > 200 {

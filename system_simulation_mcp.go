@@ -13,8 +13,8 @@ func simulationTools() []toolDef {
 	var tools []toolDef
 	for _, item := range []struct{ name, desc, required, optional string }{
 		{"scenarios_list", "List test scenarios for this project and their revision.", "", "revision"},
-		{"scenario_create", "Save a reviewed scenario. Use input and optional timeline for external stimuli (message, app_event, integration_event, webhook, schedule, activation, api, agent_message, approval or failure). Specify an agent or interface for each input. Use source and topic for subscribed events. Script is optional for model runs. Use one-based after_input on script steps and observed checks. Use the current revision as base.", "name document base", ""},
-		{"simulate", "Run a project scenario in an isolated environment. Default scripted. Only set allow_models for simulated or sandbox with explicit spending approval.", "scenario", "mode agent revision allow_models document"},
+		{"scenario_create", "Save a reviewed scenario. Use input and optional timeline for external stimuli (message, app_event, integration_event, webhook, schedule, activation, api, agent_message, approval or failure). Specify an agent or interface for each input. Use source and topic for subscribed events. Script is optional for model runs. Use one-based after_input on script steps and observed checks. Use the current tests_version as base.", "name document base", ""},
+		{"simulate", "Run a project scenario in an isolated environment. Scripted (default) only checks message routing and never runs a model. Use simulated or sandbox to test behavior, with allow_models and explicit spending approval. Memory is none or copy.", "scenario", "mode agent revision allow_models document memory"},
 		{"simulations_list", "List recent runs for this project.", "", ""},
 		{"simulation_get", "Inspect test status, score, metrics, checks, trace and tool calls.", "id", ""},
 		{"simulation_trace", "Inspect private simulation interactions and correlated telemetry.", "id", ""},
@@ -64,7 +64,8 @@ func (r *simulationRun) configure(a *Agent, alias string, cfg map[string]any) er
 		servers = append(servers, map[string]any{"name": name, "transport": "http", "url": url, "tool_loading": map[string]any{"default": "always"}})
 	}
 	r.callers.Store(a.ID, alias)
-	add(systemMCPName, addQueryParam("http://127.0.0.1:"+r.s.port+systemMCPPath, "mcp_token", r.s.systemToken(a)))
+	endpoint := addQueryParam("http://127.0.0.1:"+r.s.port+systemMCPPath, "mcp_token", r.s.systemToken(a))
+	add(systemMCPName, endpoint)
 	if alias == judgeAlias {
 		cfg["mcp_servers"] = servers
 		return nil
@@ -72,6 +73,19 @@ func (r *simulationRun) configure(a *Agent, alias string, cfg map[string]any) er
 	def := r.st.Doc.Resolve(alias)
 	if def.Reasoning != nil {
 		cfg["reasoning"] = def.Reasoning.Effort
+	}
+	if block := r.s.simulatedMemorySettings(def.Memory); block != nil {
+		setMemoryConfig(cfg, block)
+	}
+	if e := r.seedMemory(a.ID, alias); e != nil {
+		return e
+	}
+	for _, sv := range r.serversFor(alias) {
+		server := map[string]any{"name": sv.name, "transport": "http", "url": addQueryParam(endpoint, simulatedCapabilityParam, sv.capability)}
+		if sv.loading != nil {
+			server["tool_loading"] = sv.loading
+		}
+		servers = append(servers, server)
 	}
 	grants := systemUpdate{Permissions: map[int64]spec.PermissionSet{}}
 	for _, app := range r.allowed[alias] {
@@ -104,54 +118,23 @@ func (r *simulationRun) configure(a *Agent, alias string, cfg map[string]any) er
 	cfg["mcp_servers"] = servers
 	return nil
 }
-func (r *simulationRun) canMock(alias, name string) bool {
-	m, ok := r.c.Mocks[name]
-	if !ok || strings.HasPrefix(name, "system_") {
+
+// tools are the simulation's own additions to the native system tools. App and
+// connection tools live on their own simulated servers.
+func (r *simulationRun) tools() []toolDef {
+	return []toolDef{{Name: "system_approval", Description: "Ask the user to approve the use of a tool before you call it. Name the tool.", InputSchema: toolSchema{Type: "object", Properties: map[string]toolParam{"tool": {Type: "string"}}, Required: []string{"tool"}}}}
+}
+
+func (r *simulationRun) callApproval(w http.ResponseWriter, b []byte, rpc systemRPC, id int64) bool {
+	if rpc.Params.Name != "system_approval" {
 		return false
 	}
-	cap := m.Capability
-	if cap == "" {
-		cap, _, _ = strings.Cut(name, "_")
+	var in struct{ Tool string }
+	if json.Unmarshal(rpc.Params.Arguments, &in) != nil || in.Tool == "" {
+		writePlatformGatewayToolError(w, b, deniedRoute())
+		return true
 	}
-	return slices.Contains(r.st.Doc.Agents[alias].Capabilities, cap)
-}
-func (r *simulationRun) tools(id int64) []toolDef {
-	key, _ := r.callers.Load(id)
-	out := []toolDef{{Name: "system_approval", Description: "Record a simulated request for approval before a tool. Never grants actual approval.", InputSchema: toolSchema{Type: "object", Properties: map[string]toolParam{"tool": {Type: "string"}}, Required: []string{"tool"}}}}
-	for name, m := range r.c.Mocks {
-		if r.canMock(key.(string), name) {
-			desc := m.Description
-			if desc == "" {
-				desc = "Simulated " + name
-			}
-			out = append(out, toolDef{Name: name, Description: desc, InputSchema: toolSchema{Type: "object", Properties: map[string]toolParam{"input": {Type: "string", Description: "JSON arguments"}}}})
-		}
-	}
-	return out
-}
-func (r *simulationRun) callMock(w http.ResponseWriter, b []byte, rpc systemRPC, id int64) bool {
-	name := rpc.Params.Name
-	approval := name == "system_approval"
-	if !approval && strings.HasPrefix(name, "system_") {
-		return false
-	}
-	if approval {
-		var in struct{ Tool string }
-		if json.Unmarshal(rpc.Params.Arguments, &in) != nil || in.Tool == "" {
-			writePlatformGatewayToolError(w, b, deniedRoute())
-			return true
-		}
-		name = in.Tool
-	}
-	var args map[string]any
-	if !approval && len(rpc.Params.Arguments) > 0 {
-		var params struct{ Input string }
-		if json.Unmarshal(rpc.Params.Arguments, &params) != nil || params.Input != "" && json.Unmarshal([]byte(params.Input), &args) != nil {
-			writePlatformGatewayToolError(w, b, invalidRoute("invalid JSON input"))
-			return true
-		}
-	}
-	result, e := r.mock(r.st.alias(id), name, "", approval, args)
+	result, e := r.mock(r.st.alias(id), in.Tool, "", true, nil)
 	if e != nil {
 		writePlatformGatewayToolError(w, b, e)
 	} else {
@@ -159,15 +142,32 @@ func (r *simulationRun) callMock(w http.ResponseWriter, b []byte, rpc systemRPC,
 	}
 	return true
 }
+
+// scriptedTool authorizes a routing check step by the capability in the name.
+func (r *simulationRun) scriptedTool(alias, name string) bool {
+	m, ok := r.c.Mocks[name]
+	if !ok || strings.HasPrefix(name, "system_") {
+		return false
+	}
+	return slices.ContainsFunc(r.st.Doc.Agents[alias].Capabilities, func(k string) bool {
+		return m.Capability == k || m.Capability == "" && strings.HasPrefix(name, k+"_")
+	})
+}
 func (r *simulationRun) mock(alias, name, execution string, approval bool, args map[string]any) (any, error) {
 	r.fixtureMu.Lock()
 	defer r.fixtureMu.Unlock()
-	m := r.c.Mocks[name]
-	if !approval && !r.canMock(alias, name) {
-		return nil, invalidRoute("missing or unauthorized tool fixture: " + name)
-	}
-	if !approval && len(m.Match) > 0 && !assertionMatches(args, m.Match, false) {
-		return nil, invalidRoute("tool arguments do not match the scenario")
+	var m spec.ToolResponse
+	if !approval {
+		if r.mode == "scripted" && !r.scriptedTool(alias, name) {
+			return nil, invalidRoute("missing or unauthorized tool fixture: " + name)
+		}
+		var found bool
+		if m, found = r.answer(name, args); !found {
+			if r.mode != "scripted" && !slices.Contains(r.unmocked, name+" has no response for these arguments") {
+				r.unmocked = append(r.unmocked, name+" has no response for these arguments")
+			}
+			return nil, invalidRoute("no mock response of " + name + " matches these arguments")
+		}
 	}
 	value := m.Returns
 	if s, ok := value.(string); ok && strings.HasPrefix(s, "$fixtures.") {
@@ -196,6 +196,9 @@ func (r *simulationRun) mock(alias, name, execution string, approval bool, args 
 		if err := r.s.store.InsertTelemetry(events); err != nil {
 			return nil, err
 		}
+	}
+	if r.mode == "scripted" && !approval {
+		r.calls = append(r.calls, simulatedCall{agent: alias, name: name, args: args, result: truncateText(systemJSON(value), maxReportedValue)})
 	}
 	if m.Fail != "" {
 		if r.mode == "scripted" {

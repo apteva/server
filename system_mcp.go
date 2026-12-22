@@ -47,8 +47,8 @@ func runtimeTools(helper bool) []toolDef {
 		return toolDef{Name: "system_" + name, Description: desc, InputSchema: toolSchema{Type: "object", Properties: args, Required: required}}
 	}
 	list := []toolDef{
-		tool("relationships", "Inspect routes, agent keys, revision, available templates and effective specialist policy. This needs no approval even on first use. Use system_propose to suggest a teammate. Project defaults apply unless the agent has an override.", map[string]toolParam{}),
-		tool("history", "Inspect scoped interactions or expand a trace to diagnose pending requests, failures and tool calls.", map[string]toolParam{"trace_id": str("Trace to expand."), "before": str("Next cursor from the last page.")}),
+		tool("relationships", "Inspect routes, agent keys, revision, available templates and effective specialist policy. "+noApprovalNeeded+". Use system_propose to suggest a teammate. Project defaults apply unless the agent has an override.", map[string]toolParam{}),
+		tool("history", "Inspect scoped interactions or expand a trace to diagnose pending requests, failures and tool calls. "+noApprovalNeeded+".", map[string]toolParam{"trace_id": str("Trace to expand."), "before": str("Next cursor from the last page.")}),
 	}
 	for i := range list {
 		list[i].Annotations = map[string]any{"readOnlyHint": true}
@@ -57,7 +57,7 @@ func runtimeTools(helper bool) []toolDef {
 		"send":     "Send a one-way message to a permitted agent.",
 		"request":  "Ask a permitted agent for an asynchronous answer. Wait for a system reply event.",
 		"delegate": "Delegate work to a permitted agent. Wait for its reply before reporting completion.",
-		"reply":    "Return one answer to the original requester of a received request, delegation or input. Use its interaction ID as parent_id. This reply needs no approval, including in Learn and Cautious modes. Other actions still require their usual permissions.",
+		"reply":    "Return one answer to the original requester of a received request, delegation or input. Use its interaction ID as parent_id. " + noApprovalNeeded + " for the answer itself.",
 		"publish":  "Send one message to a group. Requires send permission to every other group member.",
 		"receive":  "In a project conversation, deliver an operator request to exactly one agent or named interface. Check system_history with the returned trace_id for its reply.",
 	}
@@ -131,6 +131,14 @@ func (s *Server) handleSystemMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	if capability := r.URL.Query().Get(simulatedCapabilityParam); capability != "" && (rpc.Method == "tools/list" || rpc.Method == "tools/call") {
+		if sim == nil || sim.isReviewer(a.ID) {
+			writePlatformGatewayToolError(w, body, deniedRoute())
+			return
+		}
+		sim.serveTools(w, body, rpc, a.ID, capability)
+		return
+	}
 	var result any
 	switch rpc.Method {
 	case "initialize":
@@ -148,7 +156,7 @@ func (s *Server) handleSystemMCP(w http.ResponseWriter, r *http.Request) {
 		role := s.systemAudienceFor(a, a.ProjectID, sim)
 		list := slices.Clone(systemCatalogs[role].list)
 		if sim != nil {
-			list = append(list, sim.tools(a.ID)...)
+			list = append(list, sim.tools()...)
 		}
 		result = map[string]any{"tools": list}
 	case "tools/call":
@@ -167,7 +175,7 @@ func (s *Server) handleSystemMCP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			pid = sim.pid
-			if sim.callMock(w, body, rpc, a.ID) {
+			if sim.callApproval(w, body, rpc, a.ID) {
 				return
 			}
 		}

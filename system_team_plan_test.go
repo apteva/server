@@ -11,6 +11,7 @@ func TestTeamPlanHelperFirstDeployment(t *testing.T) {
 	s, pid, c := systemFixture(t)
 	s.environments = NewEnvironmentManager(t.TempDir())
 	s.environments.server = s
+	useTeamCore(t, s, pid)
 	ctx := t.Context()
 	base, err := c.Export(ctx, pid)
 	if err != nil {
@@ -39,11 +40,14 @@ func TestTeamPlanHelperFirstDeployment(t *testing.T) {
 	if !q.TeamPlan || q.Automatic || len(q.NewScenarios) != 1 {
 		t.Fatal(q)
 	}
-	action := func() any { return map[string]any{"id": q.ID, "version": q.Version} }
+	action := func() map[string]any { return map[string]any{"id": q.ID, "version": q.Version} }
+	paid := action()
+	paid["allow_models"] = true
 	call("system_proposal_apply", action(), true)
-	call("system_proposal_test", action(), false)
+	call("system_proposal_test", action(), true)
+	call("system_proposal_test", paid, false)
 	q = awaitProposal(t, s, c, pid, q.ID)
-	if q.Status != "verified" || len(q.Comparisons) != 1 || !q.Comparisons[0].CandidateOnly || q.Comparisons[0].Baseline.ID != "" || q.Comparisons[0].Candidate.Score != 100 {
+	if q.Status != "verified" || len(q.Comparisons) != 3 || !q.Comparisons[0].CandidateOnly || q.Comparisons[0].Baseline.ID != "" || q.Comparisons[0].Candidate.Score != 100 {
 		t.Fatal(q)
 	}
 	call("system_proposal_apply", action(), false)
@@ -95,9 +99,18 @@ func TestTeamPlanCannotWeakenExistingSuite(t *testing.T) {
 	if _, e = c.ApplyProposal(ctx, pid, q.ID, spec.ProposalAction{Version: q.Version}); e == nil {
 		t.Fatal("failed team deployed")
 	}
+	// A plan may ask for stronger tests than the project, never for weaker ones.
 	in.PlanMode = "simulated"
+	if q, e = c.Propose(ctx, pid, in); e != nil || !q.RequiresModels {
+		t.Fatal(q, e)
+	}
+	d.Evolution = &spec.Evolution{Mode: "approval", Verification: &spec.Verification{Mode: "simulated"}}
+	delete(d.Scenarios, "extra")
+	in.Base = applyOffice(t, c, pid, systemJSON(d)).Revision
+	d.Description = "Third version"
+	in.PlanMode, in.Document = "scripted", systemJSON(d)
 	if _, e = c.Propose(ctx, pid, in); e == nil {
-		t.Fatal("mode override")
+		t.Fatal("weaker mode accepted")
 	}
 }
 func TestTeamPlanHelperInstructions(t *testing.T) {

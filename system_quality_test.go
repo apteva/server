@@ -19,8 +19,8 @@ func TestQualityPolicyDefaultsAndLimits(t *testing.T) {
 	off := false
 	d := spec.System{Quality: &spec.QualityPolicy{Model: "review", Criteria: []string{"correctness", "relevance"}, Rubric: "Respect the limit"}, Bindings: &spec.Bindings{Models: map[string]spec.Model{"review": {Provider: "local", Model: "reviewer"}}}, Evaluations: map[string]spec.Evaluation{"old": {Mode: "simulated"}, "new": {Mode: "simulated"}, "off": {Mode: "sandbox", Quality: &spec.QualityPolicy{Enabled: &off}}, "script": {Mode: "scripted"}}}
 	defaultNewReviews(spec.System{Evaluations: map[string]spec.Evaluation{"old": {}}}, &d)
-	q := evaluationReview(d, d.Evaluations["new"])
-	if q.Model.Model != "reviewer" || *q.Policy.MinimumScore != 80 || q.Policy.Rubric != "Respect the limit" || evaluationReview(d, d.Evaluations["old"]) != nil || evaluationReview(d, d.Evaluations["script"]) != nil || evaluationReview(d, d.Evaluations["off"]).Policy != nil {
+	q := evaluationReview(d, d.Evaluations["new"], spec.Scenario{})
+	if q.Model.Model != "reviewer" || *q.Policy.MinimumScore != 80 || q.Policy.Rubric != "Respect the limit" || evaluationReview(d, d.Evaluations["old"], spec.Scenario{}) != nil || evaluationReview(d, d.Evaluations["script"], spec.Scenario{}) != nil || evaluationReview(d, d.Evaluations["off"], spec.Scenario{}).Policy != nil {
 		t.Fatal(q, d.Evaluations)
 	}
 	if q.digest("case") == (*reviewPlan)(nil).digest("case") {
@@ -49,17 +49,24 @@ func TestQualityPolicyDefaultsAndLimits(t *testing.T) {
 		t.Fatal(x)
 	}
 	var report spec.EvaluationRun
-	recordScores(&report, x)
-	report.Completed++
 	y := x
 	y.Quality = weak
-	recordScores(&report, y)
+	for _, run := range []spec.SimulationRun{x, y} {
+		report.Results = append(report.Results, spec.EvaluationResult{Scenario: run.Scenario, Run: trialResult(run)})
+	}
+	tallyEvaluation(&report)
 	if len(trialProblems(y, 0)) == 0 || *report.MeanQuality != 79.75 || *report.MeanScore != 100 || report.Judged != 2 {
 		t.Fatal(report)
 	}
 	delta := compareTrials(x, y)
-	if len(delta.Regressions) != 1 || *delta.QualityDelta != -0.5 {
-		t.Fatal(delta)
+	if len(delta.Regressions) != 0 || *delta.QualityDelta != -0.5 {
+		t.Fatal("noise reported as a regression", delta)
+	}
+	poor := *weak
+	poor.Score = 60
+	y.Quality = &poor
+	if len(compareTrials(x, y).Regressions) != 1 {
+		t.Fatal("missed a real drop")
 	}
 	x.Checks = []spec.Check{{Critical: true}}
 	if len(trialProblems(x, 0)) == 0 {
@@ -156,7 +163,7 @@ func TestQualityEnvironmentReview(t *testing.T) {
 	c := st.Doc.Scenarios["review"]
 	c.Judge = "Check the price"
 	c.Expect = c.Expect[3:4] // deterministic no-delete check passes
-	r := &simulationRun{s: s, pid: pid, uid: 1, id: "review", st: st, mode: "simulated", ctx: ctx, start: time.Now(), review: evaluationReview(st.Doc, p), c: c, report: spec.SimulationRun{Inputs: []spec.InputReceipt{{Number: 1}}, Answer: "APPROVED"}}
+	r := &simulationRun{s: s, pid: pid, uid: 1, id: "review", st: st, mode: "simulated", ctx: ctx, start: time.Now(), review: evaluationReview(st.Doc, p, c), c: c, report: spec.SimulationRun{Inputs: []spec.InputReceipt{{Number: 1}}, Answer: "APPROVED"}}
 	if err := r.createEnvironment(); err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +188,7 @@ func TestQualityReviewTool(t *testing.T) {
 	p := spec.Evaluation{Mode: "simulated", Quality: &spec.QualityPolicy{Criteria: criteria}}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	r := &simulationRun{s: s, pid: pid, uid: 1, id: "review-only", st: st, ctx: ctx, mode: "simulated", start: time.Now(), review: evaluationReview(st.Doc, p)}
+	r := &simulationRun{s: s, pid: pid, uid: 1, id: "review-only", st: st, ctx: ctx, mode: "simulated", start: time.Now(), review: evaluationReview(st.Doc, p, spec.Scenario{})}
 	if err := r.createEnvironment(); err != nil {
 		t.Fatal(err)
 	}

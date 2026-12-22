@@ -694,8 +694,9 @@ func TestInteractionReplyGuidanceIsScopedToRequests(t *testing.T) {
 	}
 	for _, helper := range []bool{false, true} {
 		for _, def := range append(runtimeTools(helper), proposalTools(helper)...) {
-			exempt := def.Name == "system_reply" || def.Name == "system_relationships" || def.Name == "system_propose" || def.Name == "system_proposal_get"
-			if strings.Contains(def.Description, "no approval") != exempt {
+			// Reading the project, saving a draft and answering are pre-approved.
+			exempt := def.Annotations["readOnlyHint"] == true || def.Name == "system_reply" || def.Name == "system_propose"
+			if strings.Contains(def.Description, noApprovalNeeded) != exempt {
 				t.Fatal(def.Name)
 			}
 			if def.Name == "system_propose" && (def.Annotations["readOnlyHint"] == true || !strings.Contains(def.Description, "does not verify or deploy")) {

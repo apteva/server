@@ -25,7 +25,7 @@ func (s *Store) migrateProjectSystems() error {
  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
  revision INTEGER NOT NULL, definition TEXT NOT NULL, author INTEGER NOT NULL,
  reason TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
- PRIMARY KEY(project_id,revision));` + interactionSchema + proposalSchema + evaluationSchema)
+ PRIMARY KEY(project_id,revision));` + interactionSchema + testsSchema + proposalSchema + evaluationSchema)
 	if err == nil {
 		return s.migrateEvaluationSchedules()
 	}
@@ -38,6 +38,9 @@ type systemState struct {
 	Rows     map[string]*Agent
 	Warnings []string
 	Linked   map[string]bool
+	// Tests is the version of the scenarios and evaluations merged into Doc.
+	Tests                 int
+	savedTeam, savedTests string
 }
 
 var systemKeyChars = regexp.MustCompile("[^a-z0-9_-]+")
@@ -101,6 +104,7 @@ func (st *systemState) readAgent(tx *sql.Tx, id string, row *Agent) error {
 	priorModel := a.Model
 	a.Model = ""
 	a.Reasoning = nil
+	a.Memory = ""
 	a.Capabilities = nil
 	a.Permissions = nil
 	if strings.TrimSpace(a.Instructions) == "" {
@@ -182,6 +186,9 @@ func (st *systemState) readAgent(tx *sql.Tx, id string, row *Agent) error {
 	if row.Config != "" && json.Unmarshal([]byte(row.Config), &cfg) != nil {
 		return fmt.Errorf("%s: invalid stored settings", id)
 	}
+	if block := savedMemory(cfg); block != nil {
+		a.Memory = block.Level
+	}
 	for _, server := range mcpMaps(cfg["mcp_servers"]) {
 		if server["name"] == systemMCPName || appInstallIDFromMCPConfig(server) != 0 {
 			continue
@@ -241,11 +248,11 @@ func checkpointSystem(tx *sql.Tx, pid string, uid int64, reason string) (*system
 		if err = json.Unmarshal([]byte(last), d); err != nil {
 			return nil, err
 		}
-		// Reading a legacy revision alone must not invalidate pending proposals.
-		if strings.Contains(last, `"entry"`) {
-			last = systemJSON(d)
-		}
 	}
+	if err = st.loadTests(tx.QueryRow(latestTests, pid)); err != nil {
+		return nil, err
+	}
+	st.remember()
 	d.Kind = "System"
 	d.APIVersion = spec.Version
 	d.Name = name
@@ -316,7 +323,7 @@ func checkpointSystem(tx *sql.Tx, pid string, uid int64, reason string) (*system
 		d.Bindings = nil
 	}
 	pruneSystemRefs(d)
-	if systemJSON(d) != last {
+	if st.teamChanged() {
 		if err = st.save(tx, pid, uid, reason); err != nil {
 			return nil, err
 		}
@@ -328,9 +335,6 @@ func pruneSystemRefs(d *spec.System) {
 	absent := func(k string) bool { _, ok := d.Agents[k]; return !ok }
 	if d.EvaluationAccess != nil {
 		d.EvaluationAccess.Architects = slices.DeleteFunc(d.EvaluationAccess.Architects, absent)
-	}
-	if d.Evaluation != nil {
-		d.Evaluation.Architects = slices.DeleteFunc(d.Evaluation.Architects, absent)
 	}
 	for k, x := range d.Interfaces {
 		if absent(x.Agent) {
@@ -350,12 +354,6 @@ func pruneSystemRefs(d *spec.System) {
 			}
 		}
 	}
-}
-
-func (st *systemState) save(tx *sql.Tx, pid string, uid int64, reason string) error {
-	st.Revision++
-	_, err := tx.Exec("INSERT INTO system_revisions(project_id,revision,definition,author,reason) VALUES(?,?,?,?,?)", pid, st.Revision, systemJSON(st.Doc), uid, reason)
-	return err
 }
 
 func (s *Store) systemCheckpoint(pid string, uid int64, reason string) (*systemState, error) {

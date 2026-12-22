@@ -241,7 +241,7 @@ func (r *simulationRun) observed(o spec.Observation) (string, bool, string) {
 		} else if x.Failed && o.Action == "failed_tool" {
 			action = "failed_tool"
 		}
-		if o.Action == action && (o.Tool == "" || strings.TrimPrefix(x.Name, "approval:") == o.Tool) && matches(x.Agent, x.Time) {
+		if o.Action == action && (o.Tool == "" || r.sameTool(strings.TrimPrefix(x.Name, "approval:"), &spec.ToolCheck{Tool: o.Tool})) && matches(x.Agent, x.Time) {
 			return label, true, ""
 		}
 	}

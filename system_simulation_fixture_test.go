@@ -42,7 +42,7 @@ func TestSimulationFixture(t *testing.T) {
 			t.Fatal("invalid fixture accepted")
 		}
 	}
-	if _, err := c.SaveScenario(ctx, p, spec.ScenarioChange{Name: "cannot-save", Base: list.Revision, Document: fixtureScenario}); err == nil {
+	if _, err := c.SaveScenario(ctx, p, spec.ScenarioChange{Name: "cannot-save", Base: list.TestsVersion, Document: fixtureScenario}); err == nil {
 		t.Fatal("driver saved as replayable scenario")
 	}
 	st, err := s.store.routingState(p)

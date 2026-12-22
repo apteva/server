@@ -45,6 +45,13 @@ type simulationRun struct {
 	bus             *AppEventBus
 	consumed        map[string]bool
 	approvals       map[string]int
+	memory          *frozenMemory
+	servers         map[string]*simulatedServer
+	// Tool state below is written by request handlers under fixtureMu.
+	calls     []simulatedCall
+	unmocked  []string
+	mockNames map[string]string
+	answered  map[string]int
 }
 
 func (a interactionActor) routing(s *Server, pid string) (*systemState, error) {
@@ -125,7 +132,8 @@ func (r *simulationRun) createEnvironment() error {
 			}
 			for _, binding := range systemAgentBindings(r.st.Doc, a) {
 				if binding.Type != "app" {
-					return invalidRoute("sandbox accepts app bindings only")
+					// Served from the scenario's mocks, see prepareTools.
+					continue
 				}
 				install, e := r.s.resolveSystemBinding(r.uid, r.pid, binding)
 				if e != nil {
@@ -213,15 +221,16 @@ func (r *simulationRun) Deliver(ctx context.Context, a *Agent, id, thread, messa
 	}
 	return (coreInteractionTransport{r.s}).Deliver(ctx, a, id, thread, message)
 }
-func (r *simulationRun) persist() {
+func (r *simulationRun) persist() bool {
 	r.report.UpdatedAt = systemNow()
 	if _, e := r.s.store.dbExec("UPDATE system_simulations SET status=?,report=? WHERE id=? AND project_id=?", r.report.Status, systemJSON(r.report), r.id, r.pid); e != nil {
 		log.Printf("simulation %s persistence failed: %v", r.id, e)
-		return
+		return false
 	}
 	if r.s.appBus != nil {
 		r.s.appBus.Publish("apteva-server", r.pid, 0, spec.SimulationTopic, json.RawMessage(systemJSON(map[string]any{"id": r.id, "status": r.report.Status, "turns": r.report.Turns})))
 	}
+	return true
 }
 func (r *simulationRun) run() {
 	defer r.s.simulations.Delete(r.id)
@@ -237,7 +246,9 @@ func (r *simulationRun) run() {
 		if r.env != nil {
 			r.s.environments.Destroy(r.env.ID)
 		}
-		r.persist()
+		if r.persist() {
+			r.dropMessages()
+		}
 	}()
 	r.persist()
 	e := r.execute()
@@ -283,6 +294,7 @@ func (r *simulationRun) execute() error {
 		// External participants are never attached to the environment or its cleanup.
 		return r.playInputs()
 	}
+	r.prepareTools()
 	var keys []string
 	for k := range r.st.Doc.Agents {
 		keys = append(keys, k)

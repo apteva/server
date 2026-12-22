@@ -140,7 +140,7 @@ func (s *Server) captureScenario(ctx context.Context, pid string, uid int64, in 
 }
 
 func (s *Server) draftFromHistory(pid string, st *systemState, in spec.CaptureRequest, history []spec.Interaction) (out spec.CapturedScenario, e error) {
-	out.Base = st.Revision
+	out.Base = st.Tests
 	warn := func(msg string) {
 		if !slices.Contains(out.Warnings, msg) {
 			out.Warnings = append(out.Warnings, msg)

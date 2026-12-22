@@ -168,7 +168,7 @@ func systemTools() []toolDef {
 			params["document"] = toolParam{Type: "string", Description: "Full YAML or JSON document."}
 			required = []string{"document"}
 		}
-		tools = append(tools, toolDef{Name: item.name, Description: item.desc, InputSchema: toolSchema{Type: "object", Properties: params, Required: required}, Annotations: map[string]any{"readOnlyHint": true}})
+		tools = append(tools, toolDef{Name: item.name, Description: item.desc + " " + noApprovalNeeded + ".", InputSchema: toolSchema{Type: "object", Properties: params, Required: required}, Annotations: map[string]any{"readOnlyHint": true}})
 	}
 	return tools
 }

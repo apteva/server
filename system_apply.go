@@ -40,7 +40,7 @@ func (s *Server) applySystem(ctx context.Context, pid string, uid int64, prior *
 	if err != nil {
 		return nil, err
 	}
-	if current.Revision != prior.Revision {
+	if current.Revision != prior.Revision || current.Tests != prior.Tests {
 		return nil, errSystemConflict
 	}
 	// Verify all inputs including local settings that never appear in a document.
@@ -205,6 +205,9 @@ func (s *Server) syncSystemDisk(row *Agent, a spec.Agent, u systemUpdate) (func(
 		if u.ReplaceBindings {
 			saved["mcp_servers"] = next["mcp_servers"]
 		}
+		if systemJSON(next["memory"]) != systemJSON(prev["memory"]) {
+			setMemoryConfig(saved, savedMemory(next))
+		}
 		for _, field := range []string{"default_provider", "model_override", "reasoning"} {
 			if systemJSON(next[field]) != systemJSON(prev[field]) {
 				if v, ok := next[field]; ok {
@@ -244,6 +247,9 @@ func (s *Store) systemVersion(pid string, n int) (*systemState, error) {
 	if err := json.Unmarshal([]byte(raw), &st.Doc); err != nil {
 		return nil, err
 	}
+	if err := st.loadTests(s.dbQueryRow(latestTests, pid)); err != nil {
+		return nil, err
+	}
 	return st, nil
 }
 
@@ -259,5 +265,5 @@ func (s *systemState) agentIDs() map[string]int64 {
 
 func (s *systemState) snapshot() spec.Snapshot {
 	yaml, _ := s.Doc.YAML()
-	return spec.Snapshot{AgentIDs: s.agentIDs(), Revision: s.Revision, Definition: s.Doc, YAML: yaml, Warnings: s.Warnings}
+	return spec.Snapshot{AgentIDs: s.agentIDs(), Revision: s.Revision, TestsVersion: s.Tests, Definition: s.Doc, YAML: yaml, Warnings: s.Warnings}
 }

@@ -6,9 +6,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	spec "github.com/apteva/app-sdk/agentsystem"
 	"log"
+	"slices"
+	"sync"
 	"time"
 )
 
@@ -115,7 +116,7 @@ func (s *Server) health(pid string, uid int64, summary bool) (h spec.SystemHealt
 	if e != nil {
 		return h, e
 	}
-	h.Revision = st.Revision
+	h.Revision, h.TestsVersion = st.Revision, st.Tests
 	h.Policy = st.Doc.EvaluationPolicy()
 	h.CanDecide = s.effectiveRoleOnProject(uid, pid) == ProjectOwner
 	h.History = []spec.EvaluationRun{}
@@ -153,7 +154,7 @@ func (s *Server) health(pid string, uid int64, summary bool) (h spec.SystemHealt
 	query := `WITH ranked AS (SELECT rowid, row_number() OVER (PARTITION BY coalesce(json_extract(report,'$.key'),'default') ORDER BY rowid DESC) AS position FROM system_evaluations WHERE project_id=?)
  SELECT json_remove(report,'$.results') FROM system_evaluations WHERE rowid IN (SELECT rowid FROM ranked WHERE position<=50) ORDER BY rowid DESC`
 	if summary {
-		query = `SELECT json_remove(report,'$.results') FROM system_evaluations WHERE project_id=? AND status IN ('passed','failed') ORDER BY rowid DESC LIMIT 1`
+		query = `SELECT json_remove(report,'$.results') FROM system_evaluations WHERE project_id=? AND status IN ('passed','failed','not_judged') ORDER BY rowid DESC LIMIT 1`
 	}
 	rows, e := s.store.dbQuery(query, pid)
 	if e != nil {
@@ -173,7 +174,7 @@ func (s *Server) health(pid string, uid int64, summary bool) (h spec.SystemHealt
 		if !summary {
 			h.History = append(h.History, v)
 		}
-		if h.Latest == nil && v.Revision == h.Revision && (v.Status == "passed" || v.Status == "failed") {
+		if h.Latest == nil && v.Revision == h.Revision && v.TestsVersion == h.TestsVersion && (finished(v.Status) || v.Status == spec.StatusNotJudged) {
 			h.Latest = &v
 			h.Policy = v.Policy
 			if summary {
@@ -217,9 +218,9 @@ func evaluationSuite(d spec.System, p spec.Evaluation) ([]string, error) {
 			return nil, invalidRoute(err.Error())
 		}
 		if p.Mode == "scripted" && (len(c.Script) == 0 || c.Judge != "") {
-			return nil, invalidRoute("scripted checks need a script and deterministic expectations for " + key)
+			return nil, invalidRoute("routing checks need a script and deterministic expectations for " + key)
 		}
-		if p.Mode != "sandbox" && (len(c.Seeds) > 0 || c.Snapshot != "") || p.Mode == "sandbox" && len(c.Mocks) > 0 {
+		if p.Mode != "sandbox" && (len(c.Seeds) > 0 || c.Snapshot != "") || p.Mode == "sandbox" && sandboxMocks(d, c) != nil {
 			return nil, invalidRoute("scenario fixtures incompatible with evaluation mode: " + key)
 		}
 	}
@@ -252,13 +253,21 @@ func (s *Server) startEvaluation(pid string, uid int64, in spec.EvaluationReques
 		return r, e
 	}
 	now := systemNow()
-	r = spec.EvaluationRun{Key: evaluationKey(in.Key), ID: rand.Text(), ProjectID: pid, Revision: in.Base, Policy: p, Origin: origin, InstallID: install, Author: uid, Status: "running", StartedAt: now, UpdatedAt: now, Total: len(suite) * p.Repetitions}
+	r = spec.EvaluationRun{TestsVersion: st.Tests, Key: evaluationKey(in.Key), ID: rand.Text(), ProjectID: pid, Revision: in.Base, Policy: p, Origin: origin, InstallID: install, Author: uid, Status: "running", StartedAt: now, UpdatedAt: now, Total: len(suite) * p.Repetitions}
 	// Only compare complete runs with identical scenario content and scoring rules.
 	cases := make(map[string]spec.Scenario, len(suite))
 	for _, k := range suite {
 		cases[k] = st.Doc.Scenarios[k]
 	}
-	r.SuiteDigest = evaluationReview(st.Doc, p).digest(cases, p.Mode, p.Repetitions, p.Thresholds)
+	reviews := []any{}
+	for _, k := range suite {
+		reviews = append(reviews, evaluationReview(st.Doc, p, cases[k]))
+	}
+	r.SuiteDigest = systemDigest([]any{cases, p.Mode, p.Repetitions, p.Thresholds, p.Memory, p.PassRate, reviews})
+	memory, e := s.freezeMemory(pid, p.Memory)
+	if e != nil {
+		return r, e
+	}
 	var raw string
 	e = s.store.dbQueryRow(`SELECT json_remove(report,'$.results') FROM system_evaluations
  WHERE project_id=? AND status IN ('passed','failed') AND json_extract(report,'$.key')=?
@@ -308,7 +317,7 @@ func (s *Server) startEvaluation(pid string, uid int64, in spec.EvaluationReques
 	go func(job spec.EvaluationRun) {
 		defer cancel()
 		defer s.evaluationJobs.Delete(job.ID)
-		s.evaluateSuite(ctx, &job, st.Doc, suite, in.AllowModels)
+		s.evaluateSuite(ctx, &job, st.Doc, suite, memory, in.AllowModels)
 	}(r)
 	return r, nil
 }
@@ -331,14 +340,15 @@ func evaluationProblems(p spec.Evaluation, x spec.SimulationRun) []string {
 func (s *Server) evaluationResult(r *spec.EvaluationRun, x spec.SimulationRun) (spec.EvaluationResult, error) {
 	v := spec.EvaluationResult{Scenario: x.Scenario, Repetition: x.Repetition, Run: trialResult(x), Fingerprint: x.Fingerprint, Problems: evaluationProblems(r.Policy, x)}
 	v.Passed = len(v.Problems) == 0
+	v.NotJudged = x.Status == spec.StatusNotJudged
 	// Match by scenario content, mode and repetition, including across revisions.
 	var id string
 	e := s.store.dbQueryRow(`SELECT json_extract(t.value,'$.run.id') FROM system_evaluations e,json_each(e.report,'$.results') t
  WHERE e.project_id=? AND COALESCE(json_extract(e.report,'$.key'),'default')=?
  AND json_extract(e.report,'$.policy.thresholds')=json(?)
- AND e.status IN ('passed','failed') AND json_extract(t.value,'$.scenario')=?
+ AND e.status IN ('passed','failed') AND e.id<>? AND json_extract(t.value,'$.scenario')=?
  AND json_extract(t.value,'$.fingerprint')=? AND json_extract(t.value,'$.repetition')=?
- AND json_extract(t.value,'$.run.status') IN ('passed','failed') ORDER BY e.rowid DESC LIMIT 1`, r.ProjectID, evaluationKey(r.Key), systemJSON(r.Policy.Thresholds), x.Scenario, x.Fingerprint, x.Repetition).Scan(&id)
+ AND json_extract(t.value,'$.run.status') IN ('passed','failed') ORDER BY e.rowid DESC LIMIT 1`, r.ProjectID, evaluationKey(r.Key), systemJSON(r.Policy.Thresholds), r.ID, x.Scenario, x.Fingerprint, x.Repetition).Scan(&id)
 	if errors.Is(e, sql.ErrNoRows) {
 		return v, nil
 	}
@@ -354,12 +364,9 @@ func (s *Server) evaluationResult(r *spec.EvaluationRun, x spec.SimulationRun) (
 	v.PreviousRevision = old.Revision
 	delta := compareTrials(old, x)
 	v.Comparison = &delta
-	if delta.ScoreDelta < 0 || len(delta.Regressions) > 0 || len(evaluationProblems(r.Policy, old)) == 0 && !v.Passed {
-		r.Regressions++
-	}
 	return v, nil
 }
-func (s *Server) evaluateSuite(ctx context.Context, r *spec.EvaluationRun, d spec.System, suite []string, allow bool) {
+func (s *Server) evaluateSuite(ctx context.Context, r *spec.EvaluationRun, d spec.System, suite []string, memory *frozenMemory, allow bool) {
 	finish := func(status, reason string) {
 		r.Status = status
 		r.Error = reason
@@ -373,52 +380,56 @@ func (s *Server) evaluateSuite(ctx context.Context, r *spec.EvaluationRun, d spe
 			finish("failed", "evaluation runtime failure")
 		}
 	}()
+	errRevoked := errors.New("Schedule changed or access revoked")
+	var mu sync.Mutex
 	for _, key := range suite {
-		for i := 1; i <= r.Policy.Repetitions; i++ {
+		opts := trialOptions{review: evaluationReview(d, r.Policy, d.Scenarios[key]), memory: memory}
+		first := len(r.Results)
+		e := eachRun(ctx, r.Policy.Repetitions, batchWidth(r.Policy.Mode, d, d.Scenarios[key]), func(ctx context.Context, i int) error {
 			if r.Origin == "schedule" {
 				var ok int
 				if e := s.store.dbQueryRow(`SELECT 1 FROM system_evaluation_schedules WHERE project_id=? AND evaluation_key=? AND owner=? AND (? OR consent_revision=?) AND (SELECT max(revision) FROM system_revisions WHERE project_id=?)=?`, r.ProjectID, r.Key, r.Author, r.Policy.Mode == "scripted", r.Revision, r.ProjectID, r.Revision).Scan(&ok); e != nil || s.effectiveRoleOnProject(r.Author, r.ProjectID) != ProjectOwner {
-					finish("cancelled", "Schedule changed or access revoked")
-					return
+					return errRevoked
 				}
 			}
-			x, e := s.runTrial(ctx, r.ProjectID, r.Author, r.Revision, d, r.Policy.Mode, key, "", r.ID, "", i, allow, evaluationReview(d, r.Policy), func(id string) error { r.ActiveRun = id; return s.saveEvaluation(r) })
-			r.ActiveRun = ""
-			if ctx.Err() != nil || x.Status == "cancelled" {
-				finish("cancelled", "Evaluation cancelled")
-				return
-			}
+			x, e := s.runTrial(ctx, r.ProjectID, r.Author, r.Revision, r.TestsVersion, d, r.Policy.Mode, key, "", r.ID, "", i, allow, opts, func(id string) error {
+				mu.Lock()
+				defer mu.Unlock()
+				r.ActiveRun = id
+				return s.saveEvaluation(r)
+			})
 			if e != nil {
-				finish("failed", proposalProblem(e).Error())
-				return
+				return e
 			}
+			if x.Status == "cancelled" {
+				return context.Canceled
+			}
+			mu.Lock()
+			defer mu.Unlock()
 			v, e := s.evaluationResult(r, x)
 			if e != nil {
-				finish("failed", "Could not compare simulation results")
-				return
+				return errors.New("Could not compare simulation results")
 			}
-			recordScores(r, x)
-			n := float64(r.Completed)
-			r.MeanDurationMS = (r.MeanDurationMS*n + float64(v.Run.DurationMS)) / (n + 1)
-			r.MeanCostUSD = (r.MeanCostUSD*n + v.Run.CostUSD) / (n + 1)
+			r.ActiveRun = ""
 			r.Results = append(r.Results, v)
-			r.Completed++
-			r.Tokens += x.Tokens
-			if v.Passed {
-				r.Passed++
-			}
-			r.Reliability = float64(r.Passed) * 100 / float64(r.Completed)
-			if e = s.saveEvaluation(r); e != nil {
-				finish("failed", "Could not persist trial")
-				return
-			}
+			slices.SortFunc(r.Results[first:], func(a, b spec.EvaluationResult) int { return a.Repetition - b.Repetition })
+			tallyEvaluation(r)
+			return s.saveEvaluation(r)
+		})
+		switch {
+		case e == nil:
+		case errors.Is(e, errRevoked):
+			finish("cancelled", e.Error())
+			return
+		case ctx.Err() != nil || errors.Is(e, context.Canceled):
+			finish("cancelled", "Evaluation cancelled")
+			return
+		default:
+			finish("failed", proposalProblem(e).Error())
+			return
 		}
 	}
-	if r.Passed < r.Total {
-		finish("failed", fmt.Sprintf("%d of %d runs failed", r.Total-r.Passed, r.Total))
-		return
-	}
-	finish("passed", "")
+	finish(evaluationVerdict(r))
 }
 func (s *Server) cancelEvaluation(pid, id string) (spec.EvaluationRun, error) {
 	r, e := s.store.evaluation(pid, id)
@@ -477,22 +488,11 @@ func (s *Server) dispatchEvaluations(ctx context.Context, now time.Time) {
 	}
 }
 
-func recordScores(r *spec.EvaluationRun, x spec.SimulationRun) {
-	if r.MeanScore == nil {
-		r.MeanScore = new(float64)
-	}
-	*r.MeanScore += (float64(x.Score) - *r.MeanScore) / float64(r.Completed+1)
-	if q := x.Quality; q != nil {
-		if r.MeanQuality == nil {
-			r.MeanQuality = new(float64)
-		}
-		r.Judged++
-		*r.MeanQuality += (q.Score - *r.MeanQuality) / float64(r.Judged)
-	}
-}
-
 func trialProblems(x spec.SimulationRun, min int) []string {
 	var problems []string
+	if x.Status == spec.StatusNotJudged {
+		return []string{"Not judged: " + x.JudgeError}
+	}
 	if x.Status != "passed" && x.Status != "failed" {
 		reason := "Simulation " + x.Status
 		if x.Error != "" {

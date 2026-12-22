@@ -245,6 +245,7 @@ type Server struct {
 	proposalJobs        sync.Map
 	evaluationJobs      sync.Map
 	simulations         sync.Map
+	toolVersions        sync.Map // cached fingerprints of live tool definitions
 	interactionDelivery interactionTransport
 
 	// liveTelemetryHook is an optional callback invoked for every

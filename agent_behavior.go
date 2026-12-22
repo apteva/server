@@ -19,8 +19,9 @@ import (
 // to copy the rules into its workers: Core gives every worker main's section
 // and keeps it current. Version 6 exempts the native reply to the original
 // requester from approval. Version 7 also exempts scoped project inspection
-// and draft-only proposals, including on reattached agents.
-const behaviorVersion = 7
+// and draft-only proposals, including on reattached agents. Version 8 moves
+// those exemptions to a mark on the tools themselves.
+const behaviorVersion = 8
 const behaviorStart = "<!-- apteva:behavior:v1:start -->"
 const behaviorEnd = "<!-- apteva:behavior:end -->"
 
