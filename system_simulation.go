@@ -420,7 +420,7 @@ func (r *simulationRun) wait(next *spec.ScenarioInput) error {
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	relay := NewAgentEventLifecycleService(r.s)
-	last := time.Time{}
+	last, idle := time.Time{}, time.Time{}
 	for {
 		select {
 		case <-r.ctx.Done():
@@ -438,7 +438,7 @@ func (r *simulationRun) wait(next *spec.ScenarioInput) error {
 		if e := r.budget(); e != nil {
 			return e
 		}
-		done := true
+		done, settled := true, true
 		for _, x := range r.report.Trace {
 			if x.Status == "unknown" || x.Status == "failed" {
 				return nil
@@ -448,13 +448,22 @@ func (r *simulationRun) wait(next *spec.ScenarioInput) error {
 					return e
 				}
 			} else if x.RecipientID > 0 && x.Lifecycle != sdk.AgentEventSettled && x.Lifecycle != sdk.AgentEventError {
-				done = false
+				done, settled = false, false
 			}
 			if x.Status == "delivering" || x.Status == "pending" {
 				done = false
 			}
 		}
 		if done || next != nil && next.Kind == "approval" && r.pendingApproval(*next, false) {
+			return nil
+		}
+		// Every agent is idle and one waits for a decision that no input gives.
+		// More time cannot change the result, so score what happened.
+		if !settled || len(r.unanswered()) == 0 {
+			idle = time.Time{}
+		} else if idle.IsZero() {
+			idle = time.Now()
+		} else if time.Since(idle) > 3*time.Second {
 			return nil
 		}
 		if time.Since(last) > time.Second {

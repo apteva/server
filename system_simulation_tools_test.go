@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	spec "github.com/apteva/app-sdk/agentsystem"
 )
@@ -63,6 +64,32 @@ func TestSimulationRejectsWrongAndUnmockedCalls(t *testing.T) {
 			missing := slices.ContainsFunc(run.Checks, func(x spec.Check) bool { return x.Name == "Mock every tool the agents call" && x.Critical && !x.Passed })
 			if want := strings.HasPrefix(test.name, "no "); missing != want || run.Passed == want {
 				t.Fatalf("missing=%v %+v", missing, run)
+			}
+		})
+	}
+}
+
+// An agent that waits for a decision nobody gives must not use up the time limit.
+func TestSimulationStopsAtUnansweredApproval(t *testing.T) {
+	const ask = `CALL apteva-system_system_approval {"tool": "crm_lookup"}`
+	for _, test := range []struct {
+		name, expect string
+		passed       bool
+	}{
+		{"unexpected", "response_received: {from: desk}", false},
+		{"expected", "approval_requested: {before: crm_lookup, agent: desk}", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			_, pid, c, _, _, _ := crmFixture(t, ask+"\nWAIT")
+			start := time.Now()
+			run := simulate(t, c, pid, spec.SimulationRequest{Document: "input: {agent: desk, message: Look up 7}\nexpect:\n  - " + test.expect + "\n"})
+			if run.Passed != test.passed || run.Status == "timed_out" || time.Since(start) > 25*time.Second {
+				t.Fatalf("%s %s %+v", time.Since(start), run.Status, run)
+			}
+			told := slices.ContainsFunc(run.Checks, func(x spec.Check) bool { return strings.Contains(x.Detail, "desk for crm_lookup") })
+			if told == test.passed {
+				t.Fatalf("%+v", run.Checks)
 			}
 		})
 	}

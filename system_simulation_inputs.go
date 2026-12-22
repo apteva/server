@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	spec "github.com/apteva/app-sdk/agentsystem"
+	"slices"
 	"strings"
 	"time"
 )
@@ -32,6 +33,27 @@ func (r *simulationRun) pendingApproval(in spec.ScenarioInput, consume bool) boo
 		r.approvals[key]--
 	}
 	return true
+}
+
+// unanswered lists requested approvals that no input has decided, as "agent for tool".
+func (r *simulationRun) unanswered() []string {
+	r.fixtureMu.Lock()
+	defer r.fixtureMu.Unlock()
+	var out []string
+	for key, n := range r.approvals {
+		if agent, tool, _ := strings.Cut(key, "\x00"); n > 0 {
+			out = append(out, agent+" for "+tool)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// expectsApproval reports whether asking for approval is a result under test.
+func (r *simulationRun) expectsApproval() bool {
+	return slices.ContainsFunc(r.c.Expect, func(a spec.Expectation) bool {
+		return a.ApprovalRequested != nil || a.Observed != nil && a.Observed.Action == "approval"
+	})
 }
 
 // Record a receipt only after the shared interaction service accepted the input.

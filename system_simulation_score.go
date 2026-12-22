@@ -109,14 +109,19 @@ func (r *simulationRun) collect() error {
 }
 func (r *simulationRun) score() error {
 	out := &r.report
-	complete := len(out.Inputs) == len(r.c.Timeline)+1
+	complete, waiting := len(out.Inputs) == len(r.c.Timeline)+1, r.unanswered()
+	paused := len(waiting) > 0 && r.expectsApproval()
 	for _, x := range out.Trace {
-		if x.Status == "pending" || x.Status == "delivering" || x.Status == "unknown" || x.Status == "failed" || x.Outcome == "failed" || x.Lifecycle == sdk.AgentEventError {
+		if x.Status == "pending" && !paused || x.Status == "delivering" || x.Status == "unknown" || x.Status == "failed" || x.Outcome == "failed" || x.Lifecycle == sdk.AgentEventError {
 			complete = false
 		}
 	}
 	if !complete {
-		out.Checks = append(out.Checks, spec.Check{Name: "Complete all input deliveries and requests", Critical: true})
+		check := spec.Check{Name: "Complete all input deliveries and requests", Critical: true}
+		if len(waiting) > 0 {
+			check.Detail = "Still waiting for approval: " + strings.Join(waiting, ", ") + ". Add an approval input to the timeline, or let the role do this without asking."
+		}
+		out.Checks = append(out.Checks, check)
 	}
 	r.fixtureMu.Lock()
 	missing := strings.Join(r.unmocked, ". ")
@@ -327,6 +332,10 @@ func (r *simulationRun) evaluate(a spec.Expectation) (string, bool, string) {
 				}
 				inputs.ToolSequence = append(inputs.ToolSequence, name)
 			}
+		}
+		// Asking and then not using the tool also counts as asking first.
+		if a.ApprovalRequested != nil && !slices.Contains(inputs.ToolSequence, t.Before) {
+			t.Before = ""
 		}
 	}
 	results, pass := EvaluateAssertions([]Assertion{assertion}, inputs)

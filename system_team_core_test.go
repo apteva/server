@@ -233,6 +233,9 @@ func (p *teamProcess) act(execution, message string) {
 		journal, _ := os.ReadFile("memory.jsonl")
 		answer = "Memory: " + string(journal)
 	}
+	if strings.Contains(p.directive, "WAIT") {
+		return
+	}
 	if in.Action == "reply" {
 		p.Lock()
 		origin := p.origin

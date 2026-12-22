@@ -55,8 +55,8 @@ func runtimeTools(helper bool) []toolDef {
 	}
 	desc := map[string]string{
 		"send":     "Send a one-way message to a permitted agent.",
-		"request":  "Ask a permitted agent for an asynchronous answer. Wait for a system reply event.",
-		"delegate": "Delegate work to a permitted agent. Wait for its reply before reporting completion.",
+		"request":  "Ask a permitted agent for an asynchronous answer. " + noApprovalNeeded + " when your role instructions call for this handoff. Wait for a system reply event.",
+		"delegate": "Delegate work to a permitted agent. " + noApprovalNeeded + " when your role instructions call for this handoff. Actions the teammate takes keep their own approval rules. Wait for its reply before reporting completion.",
 		"reply":    "Return one answer to the original requester of a received request, delegation or input. Use its interaction ID as parent_id. " + noApprovalNeeded + " for the answer itself.",
 		"publish":  "Send one message to a group. Requires send permission to every other group member.",
 		"receive":  "In a project conversation, deliver an operator request to exactly one agent or named interface. Check system_history with the returned trace_id for its reply.",
