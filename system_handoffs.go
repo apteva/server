@@ -72,8 +72,8 @@ func (s *Server) followHandoffs(ctx context.Context) {
 		if err := s.followBudgets(ctx, scope, time.Now()); err != nil && ctx.Err() == nil {
 			log.Printf("[BUDGET] follow: %v", err)
 		}
-		if err := s.retryAnswers(ctx, scope); err != nil && ctx.Err() == nil {
-			log.Printf("[AGENT-EVENTS] retry answers: %v", err)
+		if err := s.followDeliveries(ctx, scope, time.Now()); err != nil && ctx.Err() == nil {
+			log.Printf("[AGENT-EVENTS] deliver: %v", err)
 		}
 	}
 }

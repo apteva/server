@@ -189,6 +189,8 @@ func (x interactionRow) workItem(result, waits string, now time.Time) spec.WorkI
 		v.Status, v.Result = spec.WorkCancelled, x.state.Reason
 	case x.Status == "failed" && x.Problem == "":
 		v.Status = spec.WorkFailed
+	case x.Status == "failed" && x.ExecutionID == "" && x.RecipientID > 0:
+		v.Status, v.Result = spec.WorkFailed, x.Problem // It never reached its agent.
 	case x.state.Waiting != "":
 		v.Status, v.Waiting, v.Until = spec.WorkWaiting, x.state.Waiting, x.state.Until
 	case waits != "":
@@ -404,8 +406,12 @@ func (s *Server) cancelWork(ctx context.Context, pid string, actor interactionAc
 		return err
 	}
 	for _, x := range stopped {
+		never := x.ExecutionID == "" && x.Problem == waitsForAgent
 		x.Status, x.Problem = spec.StatusCancelled, ""
 		s.notifyInteraction(pid, x.Interaction, false)
+		if never {
+			continue // It never got the work.
+		}
 		if x.RecipientID == 0 {
 			s.settleCard(x, "", "", 0)
 			s.settleQuestion(x)

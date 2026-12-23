@@ -330,6 +330,17 @@ func (s *Server) interact(ctx context.Context, pid string, actor interactionActo
 		}
 	}
 	digest := systemDigest([]any{in, recipients, ids})
+	if sender > 0 && runID == "" && in.Action != "reply" && in.To != spec.Owner {
+		var known bool
+		if err = s.store.dbQueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM system_interactions WHERE project_id=? AND source_key=?)", pid, owner+"-0").Scan(&known); err != nil {
+			return nil, err
+		}
+		if !known {
+			if err = s.limitMessages(ctx, pid, actor, st, in, trace, recipients); err != nil {
+				return nil, err
+			}
+		}
+	}
 	var result []spec.Interaction
 	for i, to := range recipients {
 		if err := ctx.Err(); err != nil {
@@ -411,7 +422,7 @@ func (s *Server) reserveInteraction(ctx context.Context, pid string, x *interact
 		// Only retry undelivered work. The exact same Core event ID protects
 		// against a lost receipt or a Server restart mid-delivery.
 		at, _ := time.Parse(time.RFC3339Nano, x.UpdatedAt)
-		canRetry := x.Status == "failed" && x.Problem != "" || x.Status == "unknown" || x.Status == "delivering" && time.Since(at) > 90*time.Second
+		canRetry := x.Status == "failed" && x.Problem != "" || x.Status == "unknown" || x.Status == "delivering" && (x.Problem == waitsForAgent || time.Since(at) > deliveryRetry)
 		if !canRetry || x.ExecutionID != "" {
 			return false, nil
 		}
@@ -478,9 +489,12 @@ func (s *Server) deliverInteraction(ctx context.Context, pid string, x *interact
 		receipt, e := transport.Deliver(ctx, target, x.ID, x.recipientThread, prompt)
 		switch {
 		case e != nil && strings.Contains(e.Error(), "agent is not running"):
-			status, problem = "failed", "Recipient is not running"
+			status, problem = "delivering", waitsForAgent
+			if x.SimulationID != "" {
+				status, problem = "failed", legacyNotRunning
+			}
 		case e != nil || receipt == nil || receipt.ExecutionID == "" || !receipt.Accepted && !receipt.Duplicate:
-			status, problem = "unknown", "No confirmed receipt. Retry with the same key."
+			status, problem = "unknown", unconfirmed
 		default:
 			execID = receipt.ExecutionID
 			if expectsReply {
@@ -507,7 +521,9 @@ func (s *Server) deliverInteraction(ctx context.Context, pid string, x *interact
 	if e != nil {
 		return e
 	}
-	if n > 0 && x.Action == "reply" && status == "delivered" {
+	// The work is done once its answer is kept, also if the one who asked is
+	// stopped and reads it later.
+	if n > 0 && x.Action == "reply" && (status == "delivered" || problem == waitsForAgent) {
 		if e = closeInteraction(tx, pid, x.Parent, x.Outcome); e != nil {
 			return e
 		}
