@@ -93,6 +93,7 @@ type storedFileReference struct {
 	installID   int64
 	revoked     bool
 	serverBlob  bool
+	system      bool // Belongs to a message, see system_files.go.
 	ownerUserID int64
 }
 
@@ -107,6 +108,10 @@ func (s *Server) loadFileReference(ref string) (*storedFileReference, error) {
 	if err == sql.ErrNoRows {
 		f.serverBlob = true
 		err = s.store.dbQueryRow(`SELECT source_install_id,owner_user_id,project_id,filename,mime_type,size,sha256,revoked FROM server_blobs WHERE id=?`, id).Scan(&f.installID, &f.ownerUserID, &f.ProjectID, &f.Filename, &f.MIMEType, &f.Size, &f.SHA256, &f.revoked)
+		if err == sql.ErrNoRows {
+			f.serverBlob, f.system = false, true
+			err = s.store.dbQueryRow(`SELECT project_id,filename,mime_type,size,sha256 FROM system_files WHERE id=?`, id).Scan(&f.ProjectID, &f.Filename, &f.MIMEType, &f.Size, &f.SHA256)
+		}
 		if err == sql.ErrNoRows {
 			return nil, fileProblem(404, "file_not_found", "file reference not found")
 		}
@@ -415,6 +420,9 @@ func (s *Server) authorizeFileRead(f *storedFileReference, caller fileCaller) er
 	if f.serverBlob {
 		return s.authorizeServerBlob(f, caller)
 	}
+	if f.system {
+		return s.authorizeSystemFile(f, caller)
+	}
 	if caller.installID != 0 && caller.installID != f.installID {
 		return fileProblem(403, "file_inaccessible", "file belongs to another app installation")
 	}
@@ -463,6 +471,13 @@ func (s *Server) authorizeFileRead(f *storedFileReference, caller fileCaller) er
 func (s *Server) readReferencedFile(ctx context.Context, f *storedFileReference, caller fileCaller) (map[string]any, error) {
 	if err := s.authorizeFileRead(f, caller); err != nil {
 		return nil, err
+	}
+	if f.system {
+		raw, err := s.store.systemFileData(ctx, f.id)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"_binary": true, "base64": base64.StdEncoding.EncodeToString(raw), "mimeType": f.MIMEType, "size": int64(len(raw)), "filename": f.Filename}, nil
 	}
 	if f.serverBlob {
 		var raw []byte

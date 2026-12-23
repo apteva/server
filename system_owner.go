@@ -55,6 +55,7 @@ func (s *Store) ownerRequests(ctx context.Context, pid, run string, agent int64)
  WHERE project_id=? AND recipient_id=0 AND action='request' AND (?=0 OR sender_id=?) AND `+answerable+`
  AND coalesce(json_extract(envelope,'$.simulation_id'),'')=?
  AND NOT EXISTS(SELECT 1 FROM system_interactions r WHERE r.parent_id=system_interactions.id AND r.action='reply')
+ AND (sender_id>0 OR json_extract(envelope,'$.install_id') IS NULL OR EXISTS(SELECT 1 FROM app_installs i WHERE i.id=json_extract(envelope,'$.install_id')))
  ORDER BY seq LIMIT 200`, pid, agent, agent, run)
 	if err != nil {
 		return nil, err
@@ -107,7 +108,7 @@ func (s *Server) answerOwner(ctx context.Context, pid string, actor interactionA
 		return none, err
 	}
 	reply := interactionRow{Interaction: spec.Interaction{SimulationID: x.SimulationID, ID: rand.Text(), TraceID: x.TraceID, Revision: st.Revision, Action: "reply",
-		From: spec.Owner, To: x.From, Parent: x.ID, RecipientID: x.SenderID, UserID: actor.user, Message: in.Message, Decision: in.Decision, Outcome: "completed", CreatedAt: systemNow()},
+		From: spec.Owner, To: x.From, Parent: x.ID, RecipientID: x.SenderID, UserID: actor.user, Message: in.Message, Decision: in.Decision, Choice: chosen(x.Choices, in.Message), InstallID: questionInstall(x), Outcome: "completed", CreatedAt: systemNow()},
 		senderThread: "main", recipientThread: x.senderThread, key: "answer-" + x.ID, digest: systemDigest(in)}
 	claimed, err := s.reserveInteraction(ctx, pid, &reply, reply.key)
 	if err != nil {
@@ -124,6 +125,7 @@ func (s *Server) answerOwner(ctx context.Context, pid string, actor interactionA
 			s.budgetAnswered(ctx, pid, actor.sim, budget, in.Message)
 		}
 	}
+	s.settleQuestion(x)
 	if viaCard {
 		return reply.Interaction, nil
 	}
@@ -144,48 +146,6 @@ func (s *Server) answerOwner(ctx context.Context, pid string, actor interactionA
 	}
 	s.settleCard(x, action, note, actor.user)
 	return reply.Interaction, nil
-}
-
-// retryAnswers delivers answers and notices to agents that were not running.
-func (s *Server) retryAnswers(ctx context.Context, scope handoffScope) error {
-	rows, err := s.store.dbQuery(`SELECT project_id,` + interactionColumns + ` FROM system_interactions
- WHERE status='failed' AND execution_id='' AND problem<>'' AND sender_id=0 AND recipient_id>0 AND action IN ('reply','notice')
- AND json_extract(envelope,'$.from') IN ('` + spec.Owner + `','` + systemSender + `') AND json_extract(envelope,'$.simulation_id') IS NULL ORDER BY seq LIMIT 200`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	var waiting []openHandoff
-	for rows.Next() {
-		var x openHandoff
-		if x.interactionRow, err = scanInteraction(projectRow{rows, &x.project}); err != nil {
-			return err
-		}
-		waiting = append(waiting, x)
-	}
-	if err = rows.Err(); err != nil {
-		return err
-	}
-	rows.Close()
-	for _, x := range waiting {
-		st, err := s.store.routingState(x.project)
-		if err != nil {
-			continue
-		}
-		agent := st.Rows[st.alias(x.RecipientID)]
-		if !scope.canWork(s, agent) {
-			continue
-		}
-		x.Revision = st.Revision
-		claimed, err := s.reserveInteraction(ctx, x.project, &x.interactionRow, x.key)
-		if err == nil && claimed {
-			err = s.deliverInteraction(ctx, x.project, &x.interactionRow, agent)
-		}
-		if err != nil {
-			log.Printf("[AGENT-EVENTS] retry %s: %v", x.ID, err)
-		}
-	}
-	return nil
 }
 
 func (s *Server) handleOwnerRequests(w http.ResponseWriter, r *http.Request, pid string, uid int64) {

@@ -222,6 +222,12 @@ func (r *simulationRun) evaluateWork(c *spec.WorkCheck) (string, bool, string) {
 	if c.Title != "" {
 		label += " \"" + c.Title + "\""
 	}
+	if c.Progress != "" {
+		label += " with progress \"" + c.Progress + "\""
+	}
+	if c.File != "" {
+		label += " with a file \"" + c.File + "\""
+	}
 	list, err := r.s.store.listWork(context.Background(), r.pid, workFilter{run: r.id, now: r.env.clock.Now()})
 	if err != nil {
 		return label, false, "Work is unavailable"
@@ -232,7 +238,17 @@ func (r *simulationRun) evaluateWork(c *spec.WorkCheck) (string, bool, string) {
 			continue
 		}
 		if w.Status == c.Status {
-			return label, true, ""
+			if !spec.HasFile(w.ResultFiles, c.File) {
+				seen = append(seen, "\""+w.Title+"\" has no such file")
+				continue
+			}
+			if c.Progress == "" || slices.ContainsFunc(w.Progress, func(p spec.Progress) bool {
+				return strings.Contains(strings.ToLower(p.Message), strings.ToLower(c.Progress))
+			}) {
+				return label, true, ""
+			}
+			seen = append(seen, "\""+w.Title+"\" has no such progress")
+			continue
 		}
 		seen = append(seen, "\""+w.Title+"\" is "+w.Status)
 	}

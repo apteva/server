@@ -85,6 +85,10 @@ func (s *Server) handleAppCallback(w http.ResponseWriter, r *http.Request) {
 	case "event-subscriptions":
 		s.handleCallbackEventSubscriptions(w, r, parts[1:])
 	case "system":
+		if rest == "system/owner" {
+			s.handleCallbackOwner(w, r)
+			return
+		}
 		s.handleCallbackSystem(w, r)
 	case "whoami":
 		if r.Method != http.MethodGet {
@@ -185,7 +189,7 @@ func (s *Server) handleCallbackPlatformInfo(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	writeJSON(w, map[string]any{
-		"system":                     sdk.SystemCapabilities{Version: 1, Threads: true, Delegation: true, ReplyEvents: true, ExchangeOwnership: true, DirectAgents: true},
+		"system":                     sdk.SystemCapabilities{Version: 1, Threads: true, Delegation: true, ReplyEvents: true, ExchangeOwnership: true, DirectAgents: true, OwnerRequests: true},
 		"async_result_notifications": sdk.AsyncResultCapabilities{Version: 1, Modes: []string{"once", "stream"}, Replay: true, ThreadCleanup: true},
 		"file_references":            sdk.FileReferencesVersion,
 		"file_reference_dispatch":    map[string]bool{"app_mcp": true, "integration_mcp": true, "integration_mcp_thread_header": true, "app_integration_callback": true, "server_blobs": true},

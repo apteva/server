@@ -208,6 +208,12 @@ func (s *Server) draftFromHistory(pid string, st *systemState, in spec.CaptureRe
 			if v.Message == "" {
 				return out, invalidRoute("missing message in recorded trace")
 			}
+			for _, f := range x.Files {
+				v.Files = append(v.Files, spec.ScenarioFile{Name: newAttachment("", "", captureText(f.Filename), "", nil).Filename})
+			}
+			if len(x.Files) > 0 {
+				warn("Files were recorded by name only. Add their text if the agents read it.")
+			}
 			pair := &spec.Pair{From: x.From, To: x.To}
 			check := spec.Expectation{}
 			switch x.Action {

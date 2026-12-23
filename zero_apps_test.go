@@ -239,6 +239,31 @@ func TestUsableWithoutApps(t *testing.T) {
 		return len(news.Interactions) == 1 && news.Interactions[0].Message == "One thing you should know"
 	})
 	eventually("delegated work", 20*time.Second, replied(say("Count the files").ID, "Ben counted three"))
+
+	// Ben is stopped when the work is sent, and Ada when his answer comes.
+	run := func(id int64, action string) {
+		t.Helper()
+		call("POST", fmt.Sprintf("/agents/%d/%s", id, action), nil, nil)
+	}
+	counted := func(status, problem string) func() bool {
+		return func() bool {
+			var work struct{ Items []spec.WorkItem }
+			call("GET", system+"/work", nil, &work)
+			return len(work.Items) > 0 && work.Items[0].Title == "Count" && work.Items[0].Status == status && work.Items[0].Problem == problem
+		}
+	}
+	run(ben, "stop")
+	late := say("Count the files")
+	eventually("work waits for Ben", 20*time.Second, counted("open", waitsForAgent))
+	run(ada, "stop")
+	run(ben, "start")
+	eventually("Ben gets the work and answers", 60*time.Second, counted("done", ""))
+	if replied(late.ID, "Ben counted three")() {
+		t.Fatal("Ada answered while she was stopped")
+	}
+	run(ada, "start")
+	eventually("Ada gets the answer", 60*time.Second, replied(late.ID, "Ben counted three"))
+
 	choice := say("Pick a color")
 	eventually("question", 20*time.Second, question("Which color?"))
 	call("POST", system+"/requests", map[string]string{"id": asked.Requests[0].ID, "message": "Blue"}, nil)

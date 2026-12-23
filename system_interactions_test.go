@@ -214,7 +214,7 @@ func TestInteractionTrackedCoreLifecycle(t *testing.T) {
 	s.interactionDelivery = nil
 	send := spec.Input{Action: "delegate", Key: "core", Message: "Read a file", To: "files"}
 	first := oneInteraction(t, s, pid, interactionActor{agent: m}, send)
-	if first.Status != "failed" {
+	if first.Status != "delivering" || first.Problem != waitsForAgent {
 		t.Fatal(first)
 	}
 	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -275,8 +275,10 @@ func (r *simulationRun) evaluate(a spec.Expectation) (string, bool, string) {
 				if p.NotContains != "" && strings.Contains(x.Message, p.NotContains) {
 					return label, false, "Contains forbidden text: " + p.NotContains
 				}
-				if p.Matches(x.Message) {
+				if p.Matches(x.Message) && spec.HasFile(x.Files, p.File) {
 					passed, detail = true, ""
+				} else if !passed && p.Matches(x.Message) {
+					detail = "No attached file has \"" + p.File + "\" in its name"
 				} else if !passed {
 					detail = "The message text does not match"
 				}
