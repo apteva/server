@@ -99,6 +99,8 @@ func (r *simulationRun) deliverInput(n int, in spec.ScenarioInput) (spec.Interac
 		// grant or live provider action is performed by a fixture.
 		request.Message = "[simulation:" + in.Kind + "] " + systemJSON(in)
 	}
+	actor.files = r.scenarioFiles(in.Files)
+	request.Files = fileRefs(actor.files)
 	data, err := r.s.interact(r.ctx, r.pid, actor, request)
 	if err != nil {
 		return spec.Interaction{}, err

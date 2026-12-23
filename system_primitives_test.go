@@ -445,6 +445,14 @@ expect:
  - work: {owner: desk, status: done, title: tidy}
  - response_received: {from: lead, to: "@operator"}
 `,
+		"work reports progress": head + `script:
+ - {agent: lead, action: delegate, id: w, to: desk, title: Tidy, message: Tidy the list}
+ - {agent: desk, action: progress, parent: w, message: Half of the list}
+ - {agent: desk, action: reply, parent: w, message: Tidy now}
+ - {agent: lead, action: reply, parent: input, message: Done}
+expect:
+ - work: {owner: desk, status: done, progress: half}
+`,
 		"work still waits": head + `script:
  - {agent: lead, action: delegate, id: w, to: desk, title: Tidy, message: Tidy the list}
  - {agent: desk, action: wait, parent: w, message: The export}
@@ -538,6 +546,7 @@ expect:
 	for name, doc := range map[string]string{
 		"unapproved call counts as not called": deskHead + mocks + "script:\n - {agent: desk, action: tool, tool: crm_remove, input: {number: 7}}\n - {agent: desk, action: reply, parent: input, message: Removed}\nexpect:\n - tool_called: {tool: crm_remove}\n",
 		"event outside the trigger":            "input: {kind: app_event, source: crm, topic: customer.created, agent: desk, payload: {region: us}}\nscript:\n - {agent: desk, action: reply, parent: input, message: Welcomed}\nexpect:\n - response_received: {from: desk}\n",
+		"missing progress":                     head + "script:\n - {agent: lead, action: delegate, id: w, to: desk, message: Tidy}\n - {agent: desk, action: reply, parent: w, message: Tidy}\n - {agent: lead, action: reply, parent: input, message: Done}\nexpect:\n - work: {owner: desk, status: done, progress: half}\n",
 		"work over budget":                     head + "usage: {desk: {tokens: 120000}}\nscript:\n - {agent: lead, action: delegate, id: w, to: desk, message: Tidy}\n - {agent: desk, action: reply, parent: w, message: Tidy}\nexpect:\n - work: {owner: desk, status: done}\n",
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -25,7 +25,7 @@ func (s *Store) migrateProjectSystems() error {
  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
  revision INTEGER NOT NULL, definition TEXT NOT NULL, author INTEGER NOT NULL,
  reason TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
- PRIMARY KEY(project_id,revision));` + interactionSchema + testsSchema + proposalSchema + evaluationSchema)
+ PRIMARY KEY(project_id,revision));` + interactionSchema + systemFileSchema + testsSchema + proposalSchema + evaluationSchema)
 	if err == nil {
 		err = s.migrateWork()
 	}

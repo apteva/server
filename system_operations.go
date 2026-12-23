@@ -167,7 +167,7 @@ func systemHTTPRoute(method, op string) (systemRoute, bool) {
 		return systemRoute{evaluationOps, true}, true
 	}
 	if len(parts) == 3 && method == "GET" {
-		f := map[string]systemFamily{"versions": definitionOps, "simulations": simulationOps, "evaluations": evaluationOps, "proposals": proposalOps}[parts[1]]
+		f := map[string]systemFamily{"files": interactionOps, "versions": definitionOps, "simulations": simulationOps, "evaluations": evaluationOps, "proposals": proposalOps}[parts[1]]
 		return systemRoute{f, false}, f != 0
 	}
 	if len(parts) == 4 && method == "POST" {

@@ -392,7 +392,7 @@ func (r *simulationRun) script(n int, ids, latest map[string]spec.Interaction) e
 			if e := r.tick(); e != nil {
 				return e
 			}
-		case "wait", "cancel", "accept":
+		case "wait", "cancel", "accept", "progress":
 			x, e := r.scriptWork(step, parent)
 			if e != nil {
 				return e
@@ -415,7 +415,8 @@ func (r *simulationRun) script(n int, ids, latest map[string]spec.Interaction) e
 				return e
 			}
 		default:
-			data, e := r.s.interact(r.ctx, r.pid, interactionActor{sim: r, agent: r.st.Rows[step.Agent]}, spec.Input{Action: step.Action, Parent: parent.ID, To: step.To, Group: step.Group, Message: step.Message, Outcome: step.Outcome, Title: step.Title, Due: step.Due, Key: fmt.Sprintf("step-%d", i)})
+			files := r.scenarioFiles(step.Files)
+			data, e := r.s.interact(r.ctx, r.pid, interactionActor{sim: r, agent: r.st.Rows[step.Agent], files: files}, spec.Input{Files: fileRefs(files), Action: step.Action, Parent: parent.ID, To: step.To, Group: step.Group, Message: step.Message, Outcome: step.Outcome, Title: step.Title, Due: step.Due, Key: fmt.Sprintf("step-%d", i)})
 			if e != nil {
 				// In a saved suite a denied handoff is a reproducible failure.
 				// Keep it as a critical check so a repair can be compared with

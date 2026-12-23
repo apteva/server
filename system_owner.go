@@ -55,6 +55,7 @@ func (s *Store) ownerRequests(ctx context.Context, pid, run string, agent int64)
  WHERE project_id=? AND recipient_id=0 AND action='request' AND (?=0 OR sender_id=?) AND `+answerable+`
  AND coalesce(json_extract(envelope,'$.simulation_id'),'')=?
  AND NOT EXISTS(SELECT 1 FROM system_interactions r WHERE r.parent_id=system_interactions.id AND r.action='reply')
+ AND (sender_id>0 OR json_extract(envelope,'$.install_id') IS NULL OR EXISTS(SELECT 1 FROM app_installs i WHERE i.id=json_extract(envelope,'$.install_id')))
  ORDER BY seq LIMIT 200`, pid, agent, agent, run)
 	if err != nil {
 		return nil, err
@@ -107,7 +108,7 @@ func (s *Server) answerOwner(ctx context.Context, pid string, actor interactionA
 		return none, err
 	}
 	reply := interactionRow{Interaction: spec.Interaction{SimulationID: x.SimulationID, ID: rand.Text(), TraceID: x.TraceID, Revision: st.Revision, Action: "reply",
-		From: spec.Owner, To: x.From, Parent: x.ID, RecipientID: x.SenderID, UserID: actor.user, Message: in.Message, Decision: in.Decision, Outcome: "completed", CreatedAt: systemNow()},
+		From: spec.Owner, To: x.From, Parent: x.ID, RecipientID: x.SenderID, UserID: actor.user, Message: in.Message, Decision: in.Decision, Choice: chosen(x.Choices, in.Message), InstallID: questionInstall(x), Outcome: "completed", CreatedAt: systemNow()},
 		senderThread: "main", recipientThread: x.senderThread, key: "answer-" + x.ID, digest: systemDigest(in)}
 	claimed, err := s.reserveInteraction(ctx, pid, &reply, reply.key)
 	if err != nil {
@@ -124,6 +125,7 @@ func (s *Server) answerOwner(ctx context.Context, pid string, actor interactionA
 			s.budgetAnswered(ctx, pid, actor.sim, budget, in.Message)
 		}
 	}
+	s.settleQuestion(x)
 	if viaCard {
 		return reply.Interaction, nil
 	}

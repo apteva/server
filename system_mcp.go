@@ -51,6 +51,9 @@ func runtimeTools(helper bool) []toolDef {
 		tool("work", "List work items: delegations and accepted work that you owe or asked for. "+noApprovalNeeded+".", map[string]toolParam{"all": {Type: "boolean", Description: "Include finished work. Default: open work only."}}),
 		tool("history", "Inspect scoped interactions or expand a trace to diagnose pending requests, failures and tool calls. "+noApprovalNeeded+".", map[string]toolParam{"trace_id": str("Trace to expand."), "before": str("Next cursor from the last page.")}),
 	}
+	if !helper {
+		list = append(list, tool("read_file", "Open a file that you received or that a tool returned: text in parts, or a picture. "+noApprovalNeeded+".", map[string]toolParam{"file": str("The blobref:// handle of the file."), "offset": {Type: "integer", Description: "next_offset of the last part."}}, "file"))
+	}
 	for i := range list {
 		list[i].Annotations = map[string]any{"readOnlyHint": true}
 	}
@@ -71,6 +74,7 @@ func runtimeTools(helper bool) []toolDef {
 		required := []string{"key", "message"}
 		if !helper {
 			args["parent_id"] = str("ID of the triggering input. Supply this to keep all related work in the same trace.")
+			args["files"] = toolParam{Type: "array", Items: &toolParam{Type: "string"}, Description: "blobref:// handles of files to attach. Naming a handle in the text gives no access to it."}
 		}
 		switch action {
 		case "receive":
@@ -102,13 +106,25 @@ func runtimeTools(helper bool) []toolDef {
 	update := map[string]toolParam{"id": str("Work item ID."), "action": str("cancel, or due to move the deadline"), "reason": str("Why it is cancelled."), "due": str("Deadline, RFC 3339.")}
 	text := "Cancel work or move its deadline."
 	if !helper {
-		update["action"] = str("wait or resume your own work, cancel or due for work you asked for, or accept.")
-		update["reason"] = str("What you wait for, why you cancel, or details of accepted work.")
+		update["action"] = str("wait, resume or progress for your own work, cancel or due for work you asked for, or accept.")
+		update["reason"] = str("What you wait for, what is done so far, why you cancel, or details of accepted work.")
 		update["until"] = str("When to wake you, RFC 3339. Only with wait.")
 		update["title"] = str("Name of work you accept.")
-		text = "Record that work waits, goes on, is cancelled or has a new deadline. Use accept with a title for longer work agreed in a conversation, then finish it with system_reply. Finish work with system_reply, not here. " + noApprovalNeeded + "."
+		update["done"] = toolParam{Type: "integer", Description: "Steps done. Only with progress."}
+		update["total"] = toolParam{Type: "integer", Description: "All steps. Only with progress."}
+		text = "Record that work waits, goes on, is cancelled or has a new deadline. Report progress on longer work at real milestones, not for every step. Use accept with a title for longer work agreed in a conversation, then finish it with system_reply. Finish work with system_reply, not here. " + noApprovalNeeded + "."
 	}
 	return append(list, tool("work_update", text, update, "action"))
+}
+
+// takesFiles names the tools whose arguments can hold the bytes of files that
+// only Core has.
+func takesFiles(tool string) bool {
+	switch tool {
+	case "system_send", "system_request", "system_delegate", "system_publish", "system_reply", systemReadTool:
+		return true
+	}
+	return false
 }
 
 type systemRPC struct {
@@ -136,7 +152,7 @@ func (s *Server) handleSystemMCP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid system capability", 403)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
+	r.Body = http.MaxBytesReader(w, r.Body, maxFilesCall)
 	if extractCallerThreadFromMCPRequest(r) != nil {
 		http.Error(w, "invalid caller context", 400)
 		return
@@ -149,6 +165,10 @@ func (s *Server) handleSystemMCP(w http.ResponseWriter, r *http.Request) {
 	var rpc systemRPC
 	if json.Unmarshal(body, &rpc) != nil {
 		http.Error(w, "invalid RPC", 400)
+		return
+	}
+	if len(body) > maxSystemCall && !takesFiles(rpc.Params.Name) {
+		http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -214,6 +234,9 @@ func (s *Server) handleSystemMCP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []byte, rpc systemRPC, pid string, actor interactionActor) {
 	var args struct {
 		spec.Input
+		Files   any    `json:"files"`
+		File    any    `json:"file"`
+		Offset  int    `json:"offset"`
 		Trace   string `json:"trace_id"`
 		Before  string `json:"before"`
 		Reason  string `json:"_reason"`
@@ -227,6 +250,7 @@ func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []
 	}
 	var e error
 	var result any
+	var content []map[string]any
 	var id int64
 	if actor.agent != nil {
 		id = actor.agent.ID
@@ -297,7 +321,15 @@ func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []
 			result, e = s.updateWork(r.Context(), pid, actor, update.WorkUpdate)
 		case "system_receive", "system_send", "system_request", "system_delegate", "system_publish", "system_reply":
 			args.Action = strings.TrimPrefix(rpc.Params.Name, "system_")
+			if args.Files != nil {
+				if actor.files, e = s.openFiles(r.Context(), pid, actor, args.Files); e != nil {
+					break
+				}
+				args.Input.Files = fileRefs(actor.files)
+			}
 			result, e = s.interact(r.Context(), pid, actor, args.Input)
+		case systemReadTool:
+			content, e = s.readFile(r.Context(), pid, actor, args.File, args.Offset)
 		default:
 			e = deniedRoute()
 		}
@@ -310,7 +342,10 @@ func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []
 		writePlatformGatewayToolError(w, body, e)
 		return
 	}
-	writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "result": map[string]any{"content": []map[string]string{{"type": "text", "text": systemJSON(result)}}}})
+	if content == nil {
+		content = []map[string]any{{"type": "text", "text": systemJSON(result)}}
+	}
+	writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "result": map[string]any{"content": content}})
 }
 
 // Use the Helper's trusted thread scope. It cannot supply an agent identity.

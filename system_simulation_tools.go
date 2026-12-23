@@ -223,7 +223,7 @@ func (r *simulationRun) serveTools(w http.ResponseWriter, body []byte, rpc syste
 		writePlatformGatewayToolError(w, body, err)
 		return
 	}
-	simulationToolResult(w, rpc, result)
+	simulationToolResult(w, rpc, fillFiles(result))
 }
 
 func (r *simulationRun) callSimulated(alias string, sv *simulatedServer, name string, args map[string]any) (any, error) {

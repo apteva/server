@@ -105,6 +105,10 @@ func (s *Server) handleSystemRuntime(w http.ResponseWriter, r *http.Request, pid
 		}{st.runtime(), st.agentIDs()})
 		return
 	}
+	if id, ok := strings.CutPrefix(op, filesPath); ok {
+		s.handleSystemFile(w, r, pid, id)
+		return
+	}
 	switch op {
 	case "system/news":
 		v, e := s.store.ownerNews(r.Context(), pid)
@@ -302,7 +306,12 @@ func (s *Store) interactionSteps(ctx context.Context, pid string, x spec.Interac
 func (s *Server) handleCallbackSystem(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	id, e := requireInstallID(r)
-	if e != nil || !installHasPermission(s, id, sdk.PermInstancesWrite) {
+	if e != nil {
+		http.Error(w, "app installation required", 403)
+		return
+	}
+	writer := installHasPermission(s, id, sdk.PermInstancesWrite)
+	if !writer && !installHasPermission(s, id, sdk.PermOwnerAsk) {
 		http.Error(w, "attached app with agent write permission required", 403)
 		return
 	}
@@ -331,6 +340,25 @@ func (s *Server) handleCallbackSystem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	deny := func() { http.Error(w, "destination or interaction unavailable", 403) }
+	if b.ID != "" {
+		if x, err := s.store.interaction(b.Project, b.ID); err == nil && isAppQuestion(x) {
+			if s.checkAppQuestion(b.Project, id, x) != nil {
+				deny()
+				return
+			}
+			v, err := s.appQuestionHistory(r.Context(), b.Project, x)
+			if err != nil {
+				writeRouteError(w, err)
+				return
+			}
+			writeJSON(w, v)
+			return
+		}
+	}
+	if !writer {
+		deny()
+		return
+	}
 	// Do not checkpoint a project on behalf of an unrelated installation.
 	var allowed int
 	if b.Project == "" || s.store.dbQueryRowContext(r.Context(), `SELECT 1 FROM app_installs i

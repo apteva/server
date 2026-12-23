@@ -34,6 +34,8 @@ type rowState struct {
 	Actions []string `json:"actions,omitempty"`
 	// Used marks an approval that already let one tool call through.
 	Used bool `json:"used,omitempty"`
+	// Progress holds the latest updates on open work, oldest first.
+	Progress []spec.Progress `json:"progress,omitempty"`
 }
 
 const (
@@ -113,6 +115,8 @@ func (s *Store) listWork(ctx context.Context, pid string, f workFilter) (spec.Wo
  coalesce((SELECT group_concat(json_extract(c.envelope,'$.to'),', ') FROM system_interactions c
   WHERE c.project_id=system_interactions.project_id AND c.trace_id=system_interactions.trace_id AND c.parent_id=system_interactions.id
   AND c.sender_id=system_interactions.recipient_id AND c.action IN ('request','delegate') AND c.status IN ('pending','delivering','unknown')),'')
+,
+ coalesce((SELECT json_extract(r.envelope,'$.files') FROM system_interactions r WHERE r.parent_id=system_interactions.id AND r.action='reply'),'')
  FROM system_interactions WHERE project_id=? AND ` + isWork + ` AND coalesce(json_extract(envelope,'$.simulation_id'),'')=?`
 	args := []any{pid, f.run}
 	if f.agent > 0 {
@@ -149,13 +153,19 @@ func (s *Store) listWork(ctx context.Context, pid string, f workFilter) (spec.Wo
 			out.Next = strconv.FormatInt(last, 10)
 			break
 		}
-		var result, waits string
-		x, err := scanInteraction(extraColumns{rows, []any{&result, &waits}})
+		var result, waits, files string
+		x, err := scanInteraction(extraColumns{rows, []any{&result, &waits, &files}})
 		if err != nil {
 			return out, err
 		}
 		last = x.seq
-		out.Items = append(out.Items, x.workItem(result, waits, f.now))
+		item := x.workItem(result, waits, f.now)
+		if files != "" && item.Status != spec.WorkCancelled {
+			if err = json.Unmarshal([]byte(files), &item.ResultFiles); err != nil {
+				return out, err
+			}
+		}
+		out.Items = append(out.Items, item)
 	}
 	return out, rows.Err()
 }
@@ -170,7 +180,7 @@ func (r extraColumns) Scan(dest ...any) error { return r.row.Scan(append(dest, r
 
 func (x interactionRow) workItem(result, waits string, now time.Time) spec.WorkItem {
 	v := spec.WorkItem{ID: x.ID, TraceID: x.TraceID, Parent: x.Parent, Title: x.workTitle(), Instructions: x.Message, Owner: x.To, OwnerID: x.RecipientID,
-		Requester: x.From, RequesterID: x.SenderID, InstallID: x.InstallID, Problem: x.Problem, Result: result, Due: x.state.Due,
+		Requester: x.From, RequesterID: x.SenderID, InstallID: x.InstallID, Problem: x.Problem, Result: result, Files: x.Files, Due: x.state.Due, Progress: x.state.Progress,
 		CreatedAt: x.CreatedAt, UpdatedAt: x.UpdatedAt}
 	switch {
 	case x.Status == "completed":
@@ -183,7 +193,7 @@ func (x interactionRow) workItem(result, waits string, now time.Time) spec.WorkI
 		v.Status, v.Waiting, v.Until = spec.WorkWaiting, x.state.Waiting, x.state.Until
 	case waits != "":
 		v.Status, v.Waiting = spec.WorkWaiting, "An answer from "+strings.ReplaceAll(waits, spec.Owner, "the owner")
-	case x.Lifecycle != "" || x.From == spec.Owner:
+	case x.Lifecycle != "" || x.From == spec.Owner || len(x.state.Progress) > 0:
 		v.Status = spec.WorkWorking
 	default:
 		v.Status = spec.WorkOpen
@@ -239,6 +249,9 @@ func (s *Server) updateWork(ctx context.Context, pid string, actor interactionAc
 	if in.Due, err = spec.Date(in.Due); err != nil {
 		return none, invalidRoute(err.Error())
 	}
+	if in.Action != "progress" && (in.Done != 0 || in.Total != 0) {
+		return none, invalidRoute("done and total belong to progress")
+	}
 	if in.Action == "accept" {
 		return s.acceptWork(ctx, pid, actor, in)
 	}
@@ -263,6 +276,18 @@ func (s *Server) updateWork(ctx context.Context, pid string, actor interactionAc
 			in.Reason, in.Until = "", ""
 		}
 		err = s.store.changeState(pid, x.ID, true, func(st *rowState) { st.Waiting, st.Until = in.Reason, in.Until })
+	case "progress":
+		if !owner && (actor.install == 0 || !requester) {
+			return none, routeError{403, "only the agent that does the work, or the app that created it, can report progress"}
+		}
+		if in.Reason == "" && in.Total == 0 || in.Total < 0 || in.Done < 0 || in.Done > in.Total {
+			return none, invalidRoute("say what is done, or count the steps with done and total")
+		}
+		update := spec.Progress{Message: in.Reason, Done: in.Done, Total: in.Total, CreatedAt: actor.now().Format(time.RFC3339)}
+		err = s.store.changeState(pid, x.ID, true, func(st *rowState) {
+			st.Progress = append(st.Progress, update)
+			st.Progress = st.Progress[max(0, len(st.Progress)-spec.MaxProgress):]
+		})
 	case "due":
 		if !requester {
 			return none, routeError{403, "only the requester can move the deadline"}
@@ -277,7 +302,7 @@ func (s *Server) updateWork(ctx context.Context, pid string, actor interactionAc
 		}
 		err = s.cancelWork(ctx, pid, actor, x, in.Reason)
 	default:
-		err = invalidRoute("choose accept, wait, resume, cancel or due")
+		err = invalidRoute("choose accept, wait, resume, progress, cancel or due")
 	}
 	if err != nil {
 		return none, err
@@ -383,6 +408,7 @@ func (s *Server) cancelWork(ctx context.Context, pid string, actor interactionAc
 		s.notifyInteraction(pid, x.Interaction, false)
 		if x.RecipientID == 0 {
 			s.settleCard(x, "", "", 0)
+			s.settleQuestion(x)
 			continue
 		}
 		if err := s.sendFollowUp(ctx, st, openHandoff{pid, x}, spec.ActionNotice, "cancel", x.RecipientID, x.recipientThread,

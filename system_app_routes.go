@@ -120,6 +120,9 @@ func (s *Server) appParticipant(r *http.Request, pid string, install, agent int6
 // Recheck both participants and thread generations on reads, replies and
 // queued notifications. A deleted thread ID may have been reused.
 func (s *Server) checkAppExchange(pid string, install int64, x interactionRow) error {
+	if isAppQuestion(x) {
+		return s.checkAppQuestion(pid, install, x)
+	}
 	meta, err := s.appMetadata(install)
 	if err != nil {
 		return err

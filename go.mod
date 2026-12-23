@@ -26,7 +26,7 @@ require (
 )
 
 require (
-	github.com/apteva/app-sdk v0.134.1-0.20261222162056-bfad85b5e4de
+	github.com/apteva/app-sdk v0.134.1-0.20261223055343-231ba2a845d9
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
