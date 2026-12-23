@@ -23,7 +23,7 @@ func (r *simulationRun) collect() error {
 	report.Trace = trace
 	report.Clock = r.env.clock.Now().UTC().Format(time.RFC3339Nano)
 	for i, x := range trace {
-		if x.Action == "reply" && (x.To == "@operator" || slices.ContainsFunc(report.Inputs, func(in spec.InputReceipt) bool { return in.Kind == "agent_message" && in.Interaction == x.Parent })) {
+		if x.Action == "reply" && (x.To == "@operator" || x.To == spec.Scheduler || slices.ContainsFunc(report.Inputs, func(in spec.InputReceipt) bool { return in.Kind == "agent_message" && in.Interaction == x.Parent })) {
 			report.Answer = x.Message
 		}
 		if x.ExecutionID != "" {

@@ -30,7 +30,7 @@ func (s *Store) migrateProjectSystems() error {
 		err = s.migrateWork()
 	}
 	if err == nil {
-		_, err = s.dbExec(policySchema + budgetSchema)
+		_, err = s.dbExec(policySchema + budgetSchema + timeTriggerSchema)
 	}
 	if err == nil {
 		return s.migrateEvaluationSchedules()

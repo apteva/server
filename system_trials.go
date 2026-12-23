@@ -342,7 +342,7 @@ func (s *Server) rejudge(pid string, uid int64, x spec.SimulationRun) (any, erro
 		return nil, routeError{503, "environment runtime unavailable"}
 	}
 	p, e := s.store.pendingReview(x.ID)
-	if errors.Is(e, sql.ErrNoRows) || e == nil && (p.Plan == nil || p.Plan.Policy == nil) || x.Status == "running" {
+	if errors.Is(e, sql.ErrNoRows) || e == nil && (p.Plan == nil || p.Plan.Policy == nil) || x.Status == "running" || x.Quality != nil && x.JudgeError == "" {
 		return nil, invalidRoute("this run has no failed review to repeat")
 	}
 	if e != nil {

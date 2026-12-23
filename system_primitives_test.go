@@ -409,6 +409,7 @@ agents:
         rules:
           - {effect: ask, permission: tool, resource: remove}
 triggers:
+  weekly: {agent: lead, title: Report, message: Prepare the report., schedule: {every: week, on: [monday], at: "09:00", timezone: Europe/Paris}}
   customer: {agent: desk, capability: crm, events: [customer.created], match: {region: eu}}
 capabilities: {crm: {}}
 bindings:
@@ -492,6 +493,20 @@ script:
  - {agent: desk, action: reply, parent: input, message: Kept, after_input: 2}
 expect:
  - no_tool_called: {tool: crm_remove}
+`,
+		"time trigger": `input: {kind: schedule, topic: weekly, agent: lead}
+clock: "2026-03-04T10:00:00Z"
+timeline:
+ - {kind: schedule, topic: weekly, agent: lead}
+ - {kind: schedule, topic: weekly, agent: lead}
+script:
+ - {agent: lead, action: reply, parent: input, message: First report, after_input: 2}
+ - {agent: lead, action: send, to: "@owner", message: Report is ready, after_input: 3}
+ - {agent: lead, action: reply, message: Second report, after_input: 3}
+expect:
+ - response_received: {from: lead, to: "@schedule", contains: Second}
+ - message_sent: {from: lead, to: "@owner", contains: ready}
+ - work: {owner: lead, status: done, title: Report}
 `,
 		"trigger": `input: {kind: app_event, source: crm, topic: customer.created, agent: desk, payload: {region: eu}}
 script:

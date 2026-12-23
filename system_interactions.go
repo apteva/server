@@ -62,7 +62,9 @@ type interactionActor struct {
 	thread                        string
 	senderEpoch                   int64
 	targetThread                  string
-	notify                        bool
+	// trigger is the time trigger that sends the message.
+	trigger string
+	notify  bool
 	// Set only by Server code, for requests that it makes for an agent.
 	state    rowState
 	approval *spec.Approval
@@ -185,6 +187,9 @@ func (s *Server) interact(ctx context.Context, pid string, actor interactionActo
 		}
 		if actor.install > 0 {
 			from = "@app"
+		}
+		if actor.trigger != "" {
+			from = spec.Scheduler
 		}
 	}
 	if in.Action != "receive" && (in.Interface != "" || in.Agent != "") || in.Action != "publish" && in.Group != "" {
@@ -315,7 +320,7 @@ func (s *Server) interact(ctx context.Context, pid string, actor interactionActo
 	for i, to := range recipients {
 		if agent := st.Rows[to]; agent != nil {
 			ids[i] = agent.ID
-		} else if (in.Action != "reply" || parent.SenderID != 0) && (in.Action != "request" || to != spec.Owner) {
+		} else if (in.Action != "reply" || parent.SenderID != 0) && (in.Action != "request" && in.Action != "send" || to != spec.Owner) {
 			return nil, deniedRoute()
 		}
 	}
@@ -325,7 +330,7 @@ func (s *Server) interact(ctx context.Context, pid string, actor interactionActo
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		x := interactionRow{Interaction: spec.Interaction{SimulationID: runID, ID: rand.Text(), TraceID: trace, Revision: st.Revision, Action: in.Action, From: from, To: to, Parent: in.Parent, SenderID: sender, UserID: actor.user, InstallID: actor.install, Message: in.Message, Outcome: in.Outcome, Title: in.Title, Due: in.Due, Choices: in.Choices, Approval: actor.approval, CreatedAt: systemNow()}, senderThread: actor.thread, recipientThread: thread, key: fmt.Sprintf("%s-%d", owner, i), digest: digest}
+		x := interactionRow{Interaction: spec.Interaction{SimulationID: runID, ID: rand.Text(), TraceID: trace, Revision: st.Revision, Action: in.Action, From: from, To: to, Parent: in.Parent, SenderID: sender, UserID: actor.user, InstallID: actor.install, Message: in.Message, Outcome: in.Outcome, Title: in.Title, Due: in.Due, Choices: in.Choices, Approval: actor.approval, Trigger: actor.trigger, CreatedAt: systemNow()}, senderThread: actor.thread, recipientThread: thread, key: fmt.Sprintf("%s-%d", owner, i), digest: digest}
 		x.state = actor.state
 		x.state.Work, x.state.Due = in.Action == "delegate" || in.Action == "receive" && in.Title != "", in.Due
 		target := st.Rows[to]
