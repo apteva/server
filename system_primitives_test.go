@@ -576,3 +576,67 @@ func TestPrimitivesSimulated(t *testing.T) {
 		})
 	}
 }
+
+func TestCompletedWorkNeedsItsData(t *testing.T) {
+	schema := "{type: object, required: [meters], properties: {meters: {type: number, minimum: 1}}}"
+	s, pid, c := systemFixture(t)
+	applyOffice(t, c, pid, officeTest)
+	// A new schema needs no restart of a running agent.
+	s.store.db.Exec("UPDATE agents SET status='running' WHERE project_id=?", pid)
+	applyOffice(t, c, pid, strings.Replace(officeTest, "proactivity: 0", "proactivity: 0\n    result: "+schema, 1))
+	st, e := s.store.systemCheckpoint(pid, 1, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	wire := &scriptedDelivery{}
+	s.interactionDelivery = wire
+	h := &handoffTest{T: t, s: s, pid: pid, manager: st.Rows["manager"], files: st.Rows["files"], wire: wire}
+	_, work := h.delegate("work")
+	if last := wire.calls[len(wire.calls)-1]; !strings.Contains(last, `"minimum":1`) {
+		t.Fatal(last)
+	}
+	reply := func(key, outcome, data string) (spec.Interaction, error) {
+		in := spec.Input{Action: "reply", Parent: work.ID, Key: key, Message: "Measured", Outcome: outcome}
+		if data != "" {
+			if e := json.Unmarshal([]byte(data), &in.Data); e != nil {
+				t.Fatal(e)
+			}
+		}
+		out, e := s.interact(t.Context(), pid, interactionActor{agent: h.files}, in)
+		if e != nil {
+			return spec.Interaction{}, e
+		}
+		return out[0], nil
+	}
+	calls := len(wire.calls)
+	for data, want := range map[string]string{"": "needs data", `{}`: "data.meters is required", `{"meters":"long"}`: "data.meters does not match", `{"meters":0}`: "data.meters does not match"} {
+		if _, e := reply("no", "completed", data); e == nil || !strings.Contains(e.Error(), want) || !strings.Contains(e.Error(), `"minimum":1`) {
+			t.Fatal(data, e)
+		}
+	}
+	if len(wire.calls) != calls || h.work(work.ID).Status != spec.WorkOpen {
+		t.Fatal("a refused answer left a trace", wire.calls)
+	}
+	x, e := reply("yes", "", `{"meters":12.5}`)
+	if e != nil || x.Data["meters"] != 12.5 {
+		t.Fatal(x, e)
+	}
+	if last := wire.calls[len(wire.calls)-1]; !strings.Contains(last, `"data":{"meters":12.5}`) {
+		t.Fatal("the requester did not get the data", last)
+	}
+	if w := h.work(work.ID); w.Status != spec.WorkDone || w.Data["meters"] != 12.5 {
+		t.Fatal(w)
+	}
+	if string(interactionEvent(pid, x).Data) == "" || strings.Contains(string(interactionEvent(pid, x).Data), "12.5") {
+		t.Fatal("the event shows the data")
+	}
+	// Failed work and answers to plain messages need none.
+	_, work = h.delegate("second")
+	if _, e = reply("failed", "failed", ""); e != nil {
+		t.Fatal(e)
+	}
+	work = oneInteraction(t, s, pid, interactionActor{user: 1}, spec.Input{Action: "receive", Agent: "files", Key: "plain", Message: "Hello"})
+	if _, e = reply("plain", "completed", ""); e != nil {
+		t.Fatal(e)
+	}
+}

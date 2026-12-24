@@ -83,6 +83,7 @@ func runtimeTools(helper bool) []toolDef {
 			args["title"], args["due"] = str("Set a short name to track the request as work."), str("Deadline of titled work, RFC 3339.")
 		case "reply":
 			args["outcome"] = str("completed or failed")
+			args["data"] = toolParam{Type: "object", Description: "Data of the result. Needed when the request came with a JSON schema."}
 			required = append(required, "parent_id")
 		case "delegate":
 			args["to"], args["title"], args["due"] = str("Recipient agent key."), str("Short name of the work."), str("Deadline, RFC 3339. Only if one is needed.")

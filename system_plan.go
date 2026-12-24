@@ -198,7 +198,7 @@ func (s *Server) planCandidate(ctx context.Context, pid string, uid int64, st *s
 			}
 			// Routes and proposal overrides are read from the project head on
 			// every request. Neither needs a Core rewrite or restart.
-			if !slices.ContainsFunc(fields, func(k string) bool { return k != "communication" && k != "creation" && k != "budget" }) {
+			if !slices.ContainsFunc(fields, func(k string) bool { return k != "communication" && k != "creation" && k != "budget" && k != "result" }) {
 				p.change(action, k, before, a, fields...)
 				continue
 			}

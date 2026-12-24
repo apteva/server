@@ -25,6 +25,21 @@ var captureSecrets = []*regexp.Regexp{
 	regexp.MustCompile(`[a-zA-Z0-9_+/=-]{32,}`),
 }
 
+func captureData(v any) any {
+	switch v := v.(type) {
+	case string:
+		return captureText(v)
+	case []any:
+		for i := range v {
+			v[i] = captureData(v[i])
+		}
+	case map[string]any:
+		for k := range v {
+			v[k] = captureData(v[k])
+		}
+	}
+	return v
+}
 func captureText(v string) string {
 	for _, re := range captureSecrets {
 		v = re.ReplaceAllString(v, "[redacted]")
@@ -205,6 +220,7 @@ func (s *Server) draftFromHistory(pid string, st *systemState, in spec.CaptureRe
 			key := fmt.Sprintf("step%d", i)
 			ids[x.ID] = key
 			v := spec.ScriptStep{ID: key, Parent: ids[x.Parent], Action: x.Action, Agent: x.From, To: x.To, Message: captureText(x.Message), Outcome: x.Outcome}
+			v.Data, _ = captureData(x.Data).(map[string]any)
 			if v.Message == "" {
 				return out, invalidRoute("missing message in recorded trace")
 			}

@@ -357,7 +357,7 @@ func (r *simulationRun) substitute(x spec.Interaction) (*spec.Interaction, error
 		return nil, invalidRoute("missing substitute reply for " + x.To)
 	}
 	r.subs[x.To] = replies[1:]
-	data, e := r.s.interact(r.ctx, r.pid, interactionActor{sim: r, agent: r.st.Rows[x.To]}, spec.Input{Action: "reply", Parent: x.ID, Message: replies[0], Key: "sub-" + x.ID})
+	data, e := r.s.interact(r.ctx, r.pid, interactionActor{sim: r, agent: r.st.Rows[x.To]}, spec.Input{Action: "reply", Parent: x.ID, Message: replies[0], Data: r.c.Scope.Substitutes[x.To].Data, Key: "sub-" + x.ID})
 	if e != nil {
 		return nil, e
 	}
@@ -416,7 +416,7 @@ func (r *simulationRun) script(n int, ids, latest map[string]spec.Interaction) e
 			}
 		default:
 			files := r.scenarioFiles(step.Files)
-			data, e := r.s.interact(r.ctx, r.pid, interactionActor{sim: r, agent: r.st.Rows[step.Agent], files: files}, spec.Input{Files: fileRefs(files), Action: step.Action, Parent: parent.ID, To: step.To, Group: step.Group, Message: step.Message, Outcome: step.Outcome, Title: step.Title, Due: step.Due, Key: fmt.Sprintf("step-%d", i)})
+			data, e := r.s.interact(r.ctx, r.pid, interactionActor{sim: r, agent: r.st.Rows[step.Agent], files: files}, spec.Input{Files: fileRefs(files), Action: step.Action, Parent: parent.ID, To: step.To, Group: step.Group, Message: step.Message, Outcome: step.Outcome, Data: step.Data, Title: step.Title, Due: step.Due, Key: fmt.Sprintf("step-%d", i)})
 			if e != nil {
 				// In a saved suite a denied handoff is a reproducible failure.
 				// Keep it as a critical check so a repair can be compared with

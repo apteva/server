@@ -102,6 +102,7 @@ func (s *Server) followDelivery(ctx context.Context, scope handoffScope, st *sys
 	if err != nil || !claimed {
 		return err
 	}
+	x.wants = wantedResult(st, x.interactionRow)
 	return s.deliverInteraction(ctx, x.project, &x.interactionRow, st.Rows[to])
 }
 

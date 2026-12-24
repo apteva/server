@@ -116,7 +116,8 @@ func (s *Store) listWork(ctx context.Context, pid string, f workFilter) (spec.Wo
   WHERE c.project_id=system_interactions.project_id AND c.trace_id=system_interactions.trace_id AND c.parent_id=system_interactions.id
   AND c.sender_id=system_interactions.recipient_id AND c.action IN ('request','delegate') AND c.status IN ('pending','delivering','unknown')),'')
 ,
- coalesce((SELECT json_extract(r.envelope,'$.files') FROM system_interactions r WHERE r.parent_id=system_interactions.id AND r.action='reply'),'')
+ coalesce((SELECT json_extract(r.envelope,'$.files') FROM system_interactions r WHERE r.parent_id=system_interactions.id AND r.action='reply'),''),
+ coalesce((SELECT json_extract(r.envelope,'$.data') FROM system_interactions r WHERE r.parent_id=system_interactions.id AND r.action='reply'),'')
  FROM system_interactions WHERE project_id=? AND ` + isWork + ` AND coalesce(json_extract(envelope,'$.simulation_id'),'')=?`
 	args := []any{pid, f.run}
 	if f.agent > 0 {
@@ -153,8 +154,8 @@ func (s *Store) listWork(ctx context.Context, pid string, f workFilter) (spec.Wo
 			out.Next = strconv.FormatInt(last, 10)
 			break
 		}
-		var result, waits, files string
-		x, err := scanInteraction(extraColumns{rows, []any{&result, &waits, &files}})
+		var result, waits, files, data string
+		x, err := scanInteraction(extraColumns{rows, []any{&result, &waits, &files, &data}})
 		if err != nil {
 			return out, err
 		}
@@ -162,6 +163,11 @@ func (s *Store) listWork(ctx context.Context, pid string, f workFilter) (spec.Wo
 		item := x.workItem(result, waits, f.now)
 		if files != "" && item.Status != spec.WorkCancelled {
 			if err = json.Unmarshal([]byte(files), &item.ResultFiles); err != nil {
+				return out, err
+			}
+		}
+		if data != "" && item.Status != spec.WorkCancelled {
+			if err = json.Unmarshal([]byte(data), &item.Data); err != nil {
 				return out, err
 			}
 		}
