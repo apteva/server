@@ -640,3 +640,45 @@ func TestCompletedWorkNeedsItsData(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestNewWorkWaitsOnceTheBudgetIsFull(t *testing.T) {
+	h, _, use, check := budgetFixture(t, "{tokens: 1000, period: day}")
+	ask := func(key string) spec.Interaction {
+		return oneInteraction(t, h.s, h.pid, interactionActor{user: 1}, spec.Input{Action: "receive", Agent: "files", Key: key, Message: "Read " + key})
+	}
+	first := ask("before")
+	question := oneInteraction(t, h.s, h.pid, interactionActor{user: 1}, spec.Input{Action: "receive", Agent: "manager", Key: "other", Message: "Total?"})
+	use(h.files.ID, 1050)
+	// The agent still finishes its turn, so it is not paused yet.
+	if v := check(); !v.Full || !v.Asked || len(v.Held) != 0 {
+		t.Fatal(v)
+	}
+	calls := len(h.wire.calls)
+	late := ask("after")
+	if late.Status != "delivering" || late.Problem != waitsForAgent || len(h.wire.calls) != calls {
+		t.Fatal("new work got through", late)
+	}
+	// It can end its open work, and other agents go on.
+	if x := oneInteraction(t, h.s, h.pid, interactionActor{agent: h.files}, spec.Input{Action: "reply", Parent: first.ID, Key: "done", Message: "Read"}); x.Outcome != "completed" {
+		t.Fatal(x)
+	}
+	if x := oneInteraction(t, h.s, h.pid, interactionActor{agent: h.manager}, spec.Input{Action: "reply", Parent: question.ID, Key: "total", Message: "42"}); x.Outcome != "completed" {
+		t.Fatal(x)
+	}
+	open, e := h.s.store.ownerRequests(t.Context(), h.pid, "", 0)
+	if e != nil || len(open) != 1 {
+		t.Fatal(open, e)
+	}
+	if _, e = h.s.answerOwner(t.Context(), h.pid, interactionActor{user: 1}, spec.Answer{ID: open[0].ID, Message: continueBudget}, false); e != nil {
+		t.Fatal(e)
+	}
+	if v := check(); v.Full || v.Extra != 1 {
+		t.Fatal(v)
+	}
+	if e = h.s.followDeliveries(t.Context(), h.scope, time.Now()); e != nil {
+		t.Fatal(e)
+	}
+	if !strings.Contains(h.wire.calls[len(h.wire.calls)-1], "Read after") {
+		t.Fatal("the work did not arrive", h.wire.calls)
+	}
+}

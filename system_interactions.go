@@ -526,8 +526,21 @@ func (s *Server) deliverInteraction(ctx context.Context, pid string, x *interact
 		if len(x.Files) > 0 {
 			prompt += "\nOpen a file with " + systemMCPName + "_" + systemReadTool + ", or pass its handle unchanged to another tool."
 		}
-		receipt, e := transport.Deliver(ctx, target, x.ID, x.recipientThread, prompt)
+		full := false
+		if x.Action != "reply" && x.From != systemSender && x.SimulationID == "" {
+			var e error
+			if full, e = s.store.budgetFull(pid, target.ID); e != nil {
+				return e
+			}
+		}
+		var receipt *sdk.AgentEventReceipt
+		var e error
+		if !full {
+			receipt, e = transport.Deliver(ctx, target, x.ID, x.recipientThread, prompt)
+		}
 		switch {
+		case full:
+			status, problem = "delivering", waitsForAgent
 		case e != nil && strings.Contains(e.Error(), "agent is not running"):
 			status, problem = "delivering", waitsForAgent
 			if x.SimulationID != "" {

@@ -42,6 +42,9 @@ type budgetState struct {
 	Extra  int    `json:"extra,omitempty"`
 	Warned bool   `json:"warned,omitempty"`
 	Asked  bool   `json:"asked,omitempty"`
+	// Full makes new messages wait. It is stored before the owner is asked,
+	// because the agents may still finish a turn before they pause.
+	Full bool `json:"full,omitempty"`
 	// Held lists the agents that this budget paused. Agents a person paused are
 	// not in it, so they never start again by themselves.
 	Held []int64 `json:"held,omitempty"`
@@ -91,6 +94,13 @@ func (s *Store) budgetStates(pid string) (map[int64]budgetState, error) {
 		out[id] = v
 	}
 	return out, rows.Err()
+}
+
+// budgetFull says whether new work for an agent has to wait for its own budget
+// or the one of the project.
+func (s *Store) budgetFull(pid string, agent int64) (full bool, err error) {
+	err = s.dbQueryRow("SELECT EXISTS(SELECT 1 FROM system_budgets WHERE project_id=? AND agent_id IN (0,?) AND json_extract(state,'$.full')=1)", pid, agent).Scan(&full)
+	return full, err
 }
 func (s *Store) saveBudget(pid string, agent int64, v budgetState) error {
 	_, err := s.dbExec("INSERT INTO system_budgets(project_id,agent_id,state) VALUES(?,?,?) ON CONFLICT(project_id,agent_id) DO UPDATE SET state=excluded.state", pid, agent, systemJSON(v))
@@ -199,6 +209,12 @@ func (s *Server) followBudget(ctx context.Context, scope handoffScope, pid strin
 			return err
 		}
 		v.Asked = false
+	}
+	if v.Full != (percent >= 100) {
+		v.Full = !v.Full
+		if err := s.store.saveBudget(pid, b.agent, v); err != nil {
+			return err
+		}
 	}
 	warnedNow := percent >= budgetWarning && !v.Warned
 	if warnedNow {
