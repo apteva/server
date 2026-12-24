@@ -581,8 +581,6 @@ func TestCompletedWorkNeedsItsData(t *testing.T) {
 	schema := "{type: object, required: [meters], properties: {meters: {type: number, minimum: 1}}}"
 	s, pid, c := systemFixture(t)
 	applyOffice(t, c, pid, officeTest)
-	// A new schema needs no restart of a running agent.
-	s.store.db.Exec("UPDATE agents SET status='running' WHERE project_id=?", pid)
 	applyOffice(t, c, pid, strings.Replace(officeTest, "proactivity: 0", "proactivity: 0\n    result: "+schema, 1))
 	st, e := s.store.systemCheckpoint(pid, 1, "")
 	if e != nil {
@@ -594,6 +592,21 @@ func TestCompletedWorkNeedsItsData(t *testing.T) {
 	_, work := h.delegate("work")
 	if last := wire.calls[len(wire.calls)-1]; !strings.Contains(last, `"minimum":1`) {
 		t.Fatal(last)
+	}
+	// The tool names the fields too, but only for the agent that promised them.
+	shown := func(a *Agent, sim *simulationRun) string {
+		list := s.showResult(slices.Clone(systemCatalogs[participantTools].list), a, sim)
+		return systemJSON(list[slices.IndexFunc(list, func(t toolDef) bool { return t.Name == "system_reply" })].InputSchema.Properties["data"])
+	}
+	run := &simulationRun{st: &systemState{Doc: st.Doc}}
+	run.callers.Store(int64(901), "files")
+	for name, x := range map[string]string{"live": shown(h.files, nil), "simulated": shown(&Agent{ID: 901}, run)} {
+		if !strings.Contains(x, `"properties":{"meters":{"minimum":1,"type":"number"}},"required":["meters"]`) {
+			t.Fatal(name, x)
+		}
+	}
+	if x := shown(h.manager, nil); strings.Contains(x, "meters") {
+		t.Fatal(x)
 	}
 	reply := func(key, outcome, data string) (spec.Interaction, error) {
 		in := spec.Input{Action: "reply", Parent: work.ID, Key: key, Message: "Measured", Outcome: outcome}

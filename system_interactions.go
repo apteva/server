@@ -157,7 +157,7 @@ func checkResult(schema map[string]any, parent interactionRow, in spec.Input) er
 		return nil
 	}
 	if in.Data == nil {
-		return invalidRoute("completed work needs data that fits this JSON schema: " + systemJSON(schema))
+		return invalidRoute("completed work needs data. Set the argument data to an object that fits this JSON schema: " + systemJSON(schema))
 	}
 	if err := validateDeviceSchemaValue(schema, in.Data, "data", 0); err != nil {
 		return invalidRoute(err.Error() + ". Correct the data and reply again. It must fit this JSON schema: " + systemJSON(schema))

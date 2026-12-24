@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -196,7 +197,7 @@ func (s *Server) handleSystemMCP(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		role := s.systemAudienceFor(a, a.ProjectID, sim)
-		list := slices.Clone(systemCatalogs[role].list)
+		list := s.showResult(slices.Clone(systemCatalogs[role].list), a, sim)
 		if sim != nil {
 			list = append(list, sim.tools()...)
 		}
@@ -230,6 +231,32 @@ func (s *Server) handleSystemMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "result": result})
+}
+
+// showResult puts the fields that an agent promised into its reply tool. A model
+// leaves out an object that the tool does not describe.
+func (s *Server) showResult(list []toolDef, a *Agent, sim *simulationRun) []toolDef {
+	var result map[string]any
+	if sim != nil {
+		// Its row does not exist yet while the agent starts.
+		if key, ok := sim.callers.Load(a.ID); ok {
+			result = sim.st.Doc.Resolve(key.(string)).Result
+		}
+	} else if st, err := s.store.routingState(a.ProjectID); err == nil {
+		result = st.Doc.Resolve(st.alias(a.ID)).Result
+	}
+	i := slices.IndexFunc(list, func(t toolDef) bool { return t.Name == "system_reply" })
+	if result == nil || i < 0 {
+		return list
+	}
+	args := maps.Clone(list[i].InputSchema.Properties)
+	data := args["data"]
+	data.Description = "Data of the result. Always set it when you complete work."
+	data.Properties, _ = result["properties"].(map[string]any)
+	data.Required, _ = result["required"].([]any)
+	args["data"] = data
+	list[i].InputSchema.Properties = args
+	return list
 }
 
 func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []byte, rpc systemRPC, pid string, actor interactionActor) {

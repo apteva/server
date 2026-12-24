@@ -19,6 +19,9 @@ type toolParam struct {
 	Type        string     `json:"type"`
 	Description string     `json:"description,omitempty"`
 	Items       *toolParam `json:"items,omitempty"`
+	// Properties and Required describe an object.
+	Properties map[string]any `json:"properties,omitempty"`
+	Required   []any          `json:"required,omitempty"`
 }
 type toolSchema struct {
 	Type       string               `json:"type"`
