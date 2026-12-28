@@ -58,3 +58,17 @@ func TestToolsNamePermittedTeammates(t *testing.T) {
 		t.Fatal(delegate)
 	}
 }
+
+func TestOnlySuccessfulReplyLetsAgentRest(t *testing.T) {
+	for _, role := range []systemAudience{participantTools, architectTools, sandboxTools} {
+		for _, def := range systemCatalogs[role].list {
+			quiet := def.Meta["io.apteva/wakeOnResult"] == "on_error"
+			if quiet != (def.Name == "system_reply") {
+				t.Fatal(role, def.Name, def.Meta)
+			}
+		}
+	}
+	if x := systemJSON(toolNamed(t, systemCatalogs[participantTools].list, "system_reply")); !strings.Contains(x, `"_meta":{"io.apteva/wakeOnResult":"on_error"}`) {
+		t.Fatal(x)
+	}
+}

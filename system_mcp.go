@@ -62,7 +62,7 @@ func runtimeTools(helper bool) []toolDef {
 		"send":     "Send a one-way message to a permitted agent, or to @owner. Write to @owner when a result or problem matters to the owner and nobody asked for it. Do not report routine steps, and answer a received message with system_reply instead.",
 		"request":  "Ask a permitted agent, or @owner, for an asynchronous answer. Ask @owner only for decisions, approvals or facts that nobody else can give, and ask before you report work as blocked. If a rule makes a tool wait for the owner, just call the tool: the Server holds the call and asks for you. " + noApprovalNeeded + " when your role instructions call for this handoff. Wait for a system reply event.",
 		"delegate": "Delegate work to a permitted agent. " + noApprovalNeeded + " when your role instructions call for this handoff. Actions the teammate takes keep their own approval rules. Wait for its reply before reporting completion.",
-		"reply":    "Return one answer to the original requester of a received request, delegation or input. Use its interaction ID as parent_id. " + noApprovalNeeded + " for the answer itself.",
+		"reply":    "Return one answer to the original requester of a received request, delegation or input. Use its interaction ID as parent_id. Finish all other work on it first: a successful reply does not wake you again, only a failed one does. Call pace in the same step to set how you wait. " + noApprovalNeeded + " for the answer itself.",
 		"publish":  "Send one message to a group. Requires send permission to every other group member.",
 		"receive":  "In a project conversation, deliver an operator request to exactly one agent or named interface. Check system_history with the returned trace_id for its reply.",
 	}
@@ -103,7 +103,12 @@ func runtimeTools(helper bool) []toolDef {
 			args["to"] = str("Recipient agent key.")
 			required = append(required, "to")
 		}
-		list = append(list, tool(action, desc[action], args, required...))
+		def := tool(action, desc[action], args, required...)
+		if action == "reply" {
+			// The receipt of a delivered answer asks for nothing.
+			def.Meta = map[string]any{"io.apteva/wakeOnResult": "on_error"}
+		}
+		list = append(list, def)
 	}
 	update := map[string]toolParam{"id": str("Work item ID."), "action": str("cancel, or due to move the deadline"), "reason": str("Why it is cancelled."), "due": str("Deadline, RFC 3339.")}
 	text := "Cancel work or move its deadline."

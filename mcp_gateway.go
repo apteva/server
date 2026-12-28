@@ -33,6 +33,7 @@ type toolDef struct {
 	Description string         `json:"description"`
 	InputSchema toolSchema     `json:"inputSchema"`
 	Annotations map[string]any `json:"annotations,omitempty"`
+	Meta        map[string]any `json:"_meta,omitempty"`
 }
 
 func gatewayToolDefinitions() []toolDef {
