@@ -150,6 +150,7 @@ func (s *Server) handleProjectSystem(w http.ResponseWriter, r *http.Request, pid
 		http.Error(w, strings.Join(plan.Problems, "\n"), 422)
 		return
 	}
+	plan.rest = input.Restore == 0
 	v, e := s.applySystem(r.Context(), pid, uid, st, plan, reason)
 	if e != nil {
 		fail(e)

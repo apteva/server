@@ -1,7 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -70,5 +73,98 @@ func TestOnlySuccessfulReplyLetsAgentRest(t *testing.T) {
 	}
 	if x := systemJSON(toolNamed(t, systemCatalogs[participantTools].list, "system_reply")); !strings.Contains(x, `"_meta":{"io.apteva/wakeOnResult":"on_error"}`) {
 		t.Fatal(x)
+	}
+}
+
+func TestAppliedAgentsWaitForTheirFirstMessage(t *testing.T) {
+	s, pid, c := systemFixture(t)
+	useTeamCore(t, s, pid)
+	applyOffice(t, c, pid, officeTest)
+	st, e := s.store.systemCheckpoint(pid, 1, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	pace := func(a *Agent) string {
+		if e := s.agents.Start(a, nil, s.port, nil, s.instanceSecret); e != nil {
+			t.Fatal(e)
+		}
+		raw, e := os.ReadFile(filepath.Join(s.agents.InstanceDir(a.ID), "config.json"))
+		var cfg map[string]any
+		if e != nil || json.Unmarshal(raw, &cfg) != nil {
+			t.Fatal(e, string(raw))
+		}
+		s.agents.Stop(a.ID)
+		return systemJSON(cfg[firstWait])
+	}
+	manager := st.Rows["manager"]
+	if x := pace(manager); x != `{"wait_for_events":true}` {
+		t.Fatal(x)
+	}
+	// What Core has saved since then wins at the next start.
+	if e = s.writeStoppedConfigAtomic(manager.ID, func(cfg map[string]any) error {
+		cfg[firstWait] = map[string]any{"sleep": "10m"}
+		return nil
+	}); e != nil {
+		t.Fatal(e)
+	}
+	if x := pace(manager); x != `{"sleep":"10m"}` {
+		t.Fatal(x)
+	}
+	// Any other agent still plans its own routine when it starts.
+	other, e := s.store.CreateAgent(1, "other", "Check the mail every hour.", "autonomous", "{}", pid)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if x := pace(other); x != "null" {
+		t.Fatal(x)
+	}
+}
+
+func TestImportedAndRestoredAgentsStillPlan(t *testing.T) {
+	s, pid, c := systemFixture(t)
+	v := applyOffice(t, c, pid, officeTest)
+	waits := func(pid, key string) bool {
+		t.Helper()
+		st, e := s.store.systemCheckpoint(pid, 1, "")
+		if e != nil || st.Rows[key] == nil {
+			t.Fatal(key, e)
+		}
+		return strings.Contains(st.Rows[key].Config, firstWait)
+	}
+	if !waits(pid, "files") {
+		t.Fatal("an applied agent plans its work")
+	}
+	st, e := s.store.systemCheckpoint(pid, 1, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = s.store.DeleteAgent(1, st.Rows["files"].ID); e != nil {
+		t.Fatal(e)
+	}
+	r := spec.Request{Restore: v.Revision}
+	plan, e := c.Diff(t.Context(), pid, r)
+	if e != nil || len(plan.Problems) > 0 {
+		t.Fatal(plan, e)
+	}
+	r.Base, r.Plan = plan.Base, plan.Plan
+	if _, e = c.Apply(t.Context(), pid, r); e != nil {
+		t.Fatal(e)
+	}
+	if waits(pid, "files") {
+		t.Fatal("a restored agent lost its routine")
+	}
+	copied, e := s.store.CreateProject(1, "Copy", "", "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	doc, e := spec.Parse([]byte(officeTest))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, p, e := s.applyPackage(t.Context(), copied.ID, 1, spec.Package{System: doc}, nil); e != nil {
+		t.Fatal(e, p)
+	}
+	if waits(copied.ID, "files") {
+		t.Fatal("an imported agent lost its routine")
 	}
 }

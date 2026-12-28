@@ -24,6 +24,10 @@ type systemUpdate struct {
 type systemPlan struct {
 	spec.Plan
 	proposal *spec.Proposal
+	// rest lets new agents wait for their first message instead of a first
+	// call to plan their work. Only an applied definition asks for it: its
+	// schedules are triggers. Other agents may keep a routine in their instructions.
+	rest     bool
 	Target   spec.System
 	Updates  []systemUpdate
 	Triggers []triggerChange

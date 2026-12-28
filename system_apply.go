@@ -84,6 +84,11 @@ func (s *Server) applySystem(ctx context.Context, pid string, uid int64, prior *
 			if err = json.Unmarshal([]byte(u.Config), &cfg); err != nil {
 				return nil, err
 			}
+			if p.rest {
+				cfg[firstWait] = map[string]any{"wait_for_events": true}
+				u.Config = systemJSON(cfg)
+				row.Config = u.Config
+			}
 			setup := &agentSetup{server: s, origin: origin, installs: u.Installs, grants: systemGrants(u), memory: savedMemory(cfg)}
 			rollback, e := insertAgent(tx, row, setup, true)
 			if e != nil {

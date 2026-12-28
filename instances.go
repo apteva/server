@@ -365,6 +365,20 @@ func managementGatewayConfig(inst *Agent, serverBin, serverPort string) map[stri
 	}
 }
 
+const firstWait = "main_pace"
+
+// restoreFirstWait hands Core how a new agent waits before it has decided that
+// itself. Core owns the timing from then on, so a saved one always wins.
+func restoreFirstWait(config map[string]any, instConfig string) {
+	if _, ok := config[firstWait]; ok || instConfig == "" {
+		return
+	}
+	var saved map[string]any
+	if json.Unmarshal([]byte(instConfig), &saved) == nil && saved[firstWait] != nil {
+		config[firstWait] = saved[firstWait]
+	}
+}
+
 // mergeServerOwnedMCPs is the single attachment path for fresh and adopted
 // cores. Replacing system entries by name keeps one current gateway URL even
 // when a saved config contains an older or duplicate entry.
@@ -655,6 +669,7 @@ func (im *AgentManager) Start(inst *Agent, providerEnv map[string]string, server
 	}
 
 	restoreAutomaticToolLoading(inst.ID, config, inst.Config)
+	restoreFirstWait(config, inst.Config)
 
 	// Core owns directive evolution; the server stores only the authored base
 	// and compiles private controls at this Core boundary.
