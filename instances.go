@@ -365,17 +365,22 @@ func managementGatewayConfig(inst *Agent, serverBin, serverPort string) map[stri
 	}
 }
 
-const firstWait = "main_pace"
+const (
+	firstWait     = "main_pace"
+	firstWaitTime = 24 * time.Hour
+)
 
 // restoreFirstWait hands Core how a new agent waits before it has decided that
-// itself. Core owns the timing from then on, so a saved one always wins.
-func restoreFirstWait(config map[string]any, instConfig string) {
+// itself. Core owns the timing from then on, so a saved one always wins. The
+// timer stays while messages come in. Without one, Core would wake the agent
+// 30 minutes after its first message to ask for a decision.
+func restoreFirstWait(config map[string]any, instConfig string, now time.Time) {
 	if _, ok := config[firstWait]; ok || instConfig == "" {
 		return
 	}
 	var saved map[string]any
 	if json.Unmarshal([]byte(instConfig), &saved) == nil && saved[firstWait] != nil {
-		config[firstWait] = saved[firstWait]
+		config[firstWait] = map[string]any{"sleep": "24h", "next_wake_at": now.Add(firstWaitTime).UTC().Format(time.RFC3339)}
 	}
 }
 
@@ -669,7 +674,7 @@ func (im *AgentManager) Start(inst *Agent, providerEnv map[string]string, server
 	}
 
 	restoreAutomaticToolLoading(inst.ID, config, inst.Config)
-	restoreFirstWait(config, inst.Config)
+	restoreFirstWait(config, inst.Config, time.Now())
 
 	// Core owns directive evolution; the server stores only the authored base
 	// and compiles private controls at this Core boundary.

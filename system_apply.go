@@ -85,7 +85,7 @@ func (s *Server) applySystem(ctx context.Context, pid string, uid int64, prior *
 				return nil, err
 			}
 			if p.rest {
-				cfg[firstWait] = map[string]any{"wait_for_events": true}
+				cfg[firstWait] = map[string]any{"sleep": "24h"}
 				u.Config = systemJSON(cfg)
 				row.Config = u.Config
 			}

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	spec "github.com/apteva/app-sdk/agentsystem"
 )
@@ -97,7 +98,11 @@ func TestAppliedAgentsWaitForTheirFirstMessage(t *testing.T) {
 		return systemJSON(cfg[firstWait])
 	}
 	manager := st.Rows["manager"]
-	if x := pace(manager); x != `{"wait_for_events":true}` {
+	var first struct {
+		Sleep string    `json:"sleep"`
+		Wake  time.Time `json:"next_wake_at"`
+	}
+	if x := pace(manager); json.Unmarshal([]byte(x), &first) != nil || first.Sleep != "24h" || time.Until(first.Wake) < 23*time.Hour || time.Until(first.Wake) > 24*time.Hour {
 		t.Fatal(x)
 	}
 	// What Core has saved since then wins at the next start.
