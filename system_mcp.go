@@ -197,7 +197,8 @@ func (s *Server) handleSystemMCP(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		role := s.systemAudienceFor(a, a.ProjectID, sim)
-		list := s.showResult(slices.Clone(systemCatalogs[role].list), a, sim)
+		doc, me := s.ownRole(a, sim)
+		list := showTeam(showResult(slices.Clone(systemCatalogs[role].list), doc, me), doc, me)
 		if sim != nil {
 			list = append(list, sim.tools()...)
 		}
@@ -233,18 +234,69 @@ func (s *Server) handleSystemMCP(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "result": result})
 }
 
-// showResult puts the fields that an agent promised into its reply tool. A model
-// leaves out an object that the tool does not describe.
-func (s *Server) showResult(list []toolDef, a *Agent, sim *simulationRun) []toolDef {
-	var result map[string]any
+// ownRole finds an agent in the definition that applies to it.
+func (s *Server) ownRole(a *Agent, sim *simulationRun) (spec.System, string) {
 	if sim != nil {
 		// Its row does not exist yet while the agent starts.
 		if key, ok := sim.callers.Load(a.ID); ok {
-			result = sim.st.Doc.Resolve(key.(string)).Result
+			return sim.st.Doc, key.(string)
 		}
 	} else if st, err := s.store.routingState(a.ProjectID); err == nil {
-		result = st.Doc.Resolve(st.alias(a.ID)).Result
+		return st.Doc, st.alias(a.ID)
 	}
+	return spec.System{}, ""
+}
+
+const shownTeammates = 20
+
+// showTeam names the permitted recipients in the tools that need one, so an
+// agent does not have to look them up. Core reads the tools once, when an agent
+// starts, and routes can change later. The names are therefore a hint and not
+// an enum: the Server still checks every call.
+func showTeam(list []toolDef, doc spec.System, me string) []toolDef {
+	team := map[string][]string{}
+	for _, edge := range doc.Relationships() {
+		if edge.From != me {
+			continue
+		}
+		mate := doc.Resolve(edge.To)
+		var about []string
+		if mate.Name != "" && mate.Name != edge.To {
+			about = append(about, strconv.Quote(mate.Name))
+		}
+		if len(mate.Capabilities) > 0 {
+			about = append(about, "uses "+strings.Join(mate.Capabilities, ", "))
+		}
+		text := edge.To
+		if len(about) > 0 {
+			text += " (" + strings.Join(about, "; ") + ")"
+		}
+		for _, action := range edge.Actions {
+			team[action] = append(team[action], text)
+		}
+	}
+	for i, t := range list {
+		names := team[strings.TrimPrefix(t.Name, "system_")]
+		to, ok := t.InputSchema.Properties["to"]
+		if !ok || len(names) == 0 {
+			continue
+		}
+		more := ""
+		if n := len(names) - shownTeammates; n > 0 {
+			names, more = names[:shownTeammates], fmt.Sprintf("; and %d more", n)
+		}
+		to.Description += " Permitted when you started: " + strings.Join(names, "; ") + more + ". Call system_relationships only if the agent you need is not listed."
+		args := maps.Clone(t.InputSchema.Properties)
+		args["to"] = to
+		list[i].InputSchema.Properties = args
+	}
+	return list
+}
+
+// showResult puts the fields that an agent promised into its reply tool. A model
+// leaves out an object that the tool does not describe.
+func showResult(list []toolDef, doc spec.System, me string) []toolDef {
+	result := doc.Resolve(me).Result
 	i := slices.IndexFunc(list, func(t toolDef) bool { return t.Name == "system_reply" })
 	if result == nil || i < 0 {
 		return list

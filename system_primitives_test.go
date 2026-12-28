@@ -595,7 +595,8 @@ func TestCompletedWorkNeedsItsData(t *testing.T) {
 	}
 	// The tool names the fields too, but only for the agent that promised them.
 	shown := func(a *Agent, sim *simulationRun) string {
-		list := s.showResult(slices.Clone(systemCatalogs[participantTools].list), a, sim)
+		doc, me := s.ownRole(a, sim)
+		list := showResult(slices.Clone(systemCatalogs[participantTools].list), doc, me)
 		return systemJSON(list[slices.IndexFunc(list, func(t toolDef) bool { return t.Name == "system_reply" })].InputSchema.Properties["data"])
 	}
 	run := &simulationRun{st: &systemState{Doc: st.Doc}}
