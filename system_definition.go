@@ -33,6 +33,9 @@ func (s *Store) migrateProjectSystems() error {
 		_, err = s.dbExec(policySchema + budgetSchema + timeTriggerSchema)
 	}
 	if err == nil {
+		err = s.migrateSchedules()
+	}
+	if err == nil {
 		return s.migrateEvaluationSchedules()
 	}
 	return err
@@ -87,9 +90,10 @@ func systemJSON(v any) string {
 }
 func systemDigest(v any) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(systemJSON(v)))) }
 
-func systemBinding(b spec.Binding, d *spec.System) string {
+// systemBinding names the capability behind an attachment of one agent.
+func systemBinding(b spec.Binding, d *spec.System, agent string) string {
 	for _, k := range slices.Sorted(maps.Keys(d.Bindings.Capabilities)) {
-		if d.Bindings.Capabilities[k] == b {
+		if own, _ := d.Binding(agent, k); own == b {
 			return k
 		}
 	}
@@ -193,7 +197,7 @@ func (st *systemState) readAgent(tx *sql.Tx, id string, row *Agent) error {
 		if pid == "" {
 			scope = "global"
 		}
-		k := systemBinding(spec.Binding{Type: "app", Name: name, Scope: scope}, d)
+		k := systemBinding(spec.Binding{Type: "app", Name: name, Scope: scope}, d, id)
 		bound[k] = true
 		if perm, e := systemPermissions(tx, row.ID, install); e != nil {
 			return e
@@ -240,7 +244,7 @@ func (st *systemState) readAgent(tx *sql.Tx, id string, row *Agent) error {
 		if pid == "" {
 			scope = "global"
 		}
-		k := systemBinding(spec.Binding{Type: "connection", Name: name, Service: service, Scope: scope}, d)
+		k := systemBinding(spec.Binding{Type: "connection", Name: name, Service: service, Scope: scope}, d, id)
 		bound[k] = true
 		if p, e := readToolPolicy(tx.QueryRow(selectToolPolicy, row.ID, policyConnection, connection)); e != nil {
 			return e
@@ -332,7 +336,7 @@ func checkpointSystem(tx *sql.Tx, pid string, uid int64, reason string) (*system
 		}
 	}
 	for _, a := range missing {
-		k := systemAlias(a.Name, func(k string) bool { return st.Rows[k] != nil })
+		k := systemAlias(a.Name, func(k string) bool { return st.Rows[k] != nil || takenByGroup(d, k) })
 		if _, err = tx.Exec("INSERT INTO system_refs(project_id,agent_id,alias) VALUES(?,?,?)", pid, a.ID, k); err != nil {
 			return nil, err
 		}
@@ -351,10 +355,11 @@ func checkpointSystem(tx *sql.Tx, pid string, uid int64, reason string) (*system
 	if err := st.readTriggers(tx, pid); err != nil {
 		return nil, err
 	}
-	if len(d.Bindings.Models)+len(d.Bindings.Capabilities) == 0 {
+	if len(d.Bindings.Models)+len(d.Bindings.Capabilities)+len(d.Bindings.People) == 0 {
 		d.Bindings = nil
 	}
 	pruneSystemRefs(d)
+	d.Settle()
 	if st.teamChanged() {
 		if err = st.save(tx, pid, uid, reason); err != nil {
 			return nil, err
@@ -363,8 +368,18 @@ func checkpointSystem(tx *sql.Tx, pid string, uid int64, reason string) (*system
 	return st, nil
 }
 
+// takenByGroup keeps names such as drone-7 for the agents of a group.
+func takenByGroup(d *spec.System, k string) bool {
+	if g, ok := d.Groups[k]; ok {
+		return g.Member != nil
+	}
+	i := strings.LastIndex(k, "-")
+	return i > 0 && d.Groups[k[:i]].Member != nil && spec.MemberName(k[:i], k) != k
+}
+
 func pruneSystemRefs(d *spec.System) {
 	absent := func(k string) bool { _, ok := d.Agents[k]; return !ok }
+	gone := func(k string) bool { _, ok := d.Groups[k]; return !ok && absent(k) && !d.IsPerson(k) }
 	if d.EvaluationAccess != nil {
 		d.EvaluationAccess.Architects = slices.DeleteFunc(d.EvaluationAccess.Architects, absent)
 	}
@@ -377,12 +392,22 @@ func pruneSystemRefs(d *spec.System) {
 		g.Agents = slices.DeleteFunc(g.Agents, absent)
 		d.Groups[k] = g
 	}
-	for _, set := range []map[string]spec.Agent{d.Agents, d.Templates} {
-		for _, a := range set {
+	members := map[string]spec.Agent{}
+	for k, g := range d.Groups {
+		if g.Member != nil {
+			members[k] = *g.Member
+		}
+	}
+	for _, set := range []map[string]spec.Agent{d.Agents, d.Templates, members} {
+		for k, a := range set {
 			if c := a.Communication; c != nil {
-				c.Send = slices.DeleteFunc(c.Send, absent)
-				c.Request = slices.DeleteFunc(c.Request, absent)
-				c.Delegate = slices.DeleteFunc(c.Delegate, absent)
+				c.Send = slices.DeleteFunc(c.Send, gone)
+				c.Request = slices.DeleteFunc(c.Request, gone)
+				c.Delegate = slices.DeleteFunc(c.Delegate, gone)
+			}
+			if a.SpendsFor != "" && absent(a.SpendsFor) {
+				a.SpendsFor = ""
+				set[k] = a
 			}
 		}
 	}

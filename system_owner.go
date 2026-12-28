@@ -17,20 +17,25 @@ import (
 	spec "github.com/apteva/app-sdk/agentsystem"
 )
 
-// Requests to the owner are ordinary requests without a recipient agent. The
+// Requests to the owner, or to another person of the system, are ordinary
+// requests without a recipient agent. The
 // ledger holds the question and the answer. The approval card in the inbox and
 // on the phone only shows them.
 
 func isOwnerRequest(x interactionRow) bool {
-	return x.Action == "request" && x.To == spec.Owner && x.RecipientID == 0
+	return x.Action == "request" && x.RecipientID == 0 && isPersonAddress(x.To)
 }
 
 // currentExchange is the one open exchange an agent handles on a thread. With
 // several, nothing says which of them a tool call belongs to.
 func (s *Store) currentExchange(pid string, actor interactionActor) string {
+	return s.openExchange(pid, actor.runID(), actor.agent.ID, actor.thread)
+}
+
+func (s *Store) openExchange(pid, run string, agent int64, thread string) string {
 	rows, err := s.dbQuery(`SELECT id FROM system_interactions WHERE project_id=? AND recipient_id=? AND recipient_thread=?
  AND action IN ('receive','request','delegate') AND status='pending' AND coalesce(json_extract(envelope,'$.simulation_id'),'')=? LIMIT 2`,
-		pid, actor.agent.ID, actor.thread, actor.runID())
+		pid, agent, thread, run)
 	if err != nil {
 		return ""
 	}
@@ -49,7 +54,7 @@ func (s *Store) currentExchange(pid string, actor interactionActor) string {
 	return id
 }
 
-// ownerRequests lists what still needs an answer of the owner.
+// ownerRequests lists what still needs an answer of a person.
 func (s *Store) ownerRequests(ctx context.Context, pid, run string, agent int64) ([]interactionRow, error) {
 	rows, err := s.dbQueryContext(ctx, `SELECT `+interactionColumns+` FROM system_interactions
  WHERE project_id=? AND recipient_id=0 AND action='request' AND (?=0 OR sender_id=?) AND `+answerable+`
@@ -72,8 +77,9 @@ func (s *Store) ownerRequests(ctx context.Context, pid, run string, agent int64)
 	return out, rows.Err()
 }
 
-// answerOwner records what the owner says and passes it to the agent. Only a
-// project owner can answer, so one answer never widens what a member may do.
+// answerOwner records what a person says and passes it to the agent. Only the
+// person who was asked and a project owner can answer, so one answer never
+// widens what a member may do.
 // viaCard means that the chat delivers the decision itself.
 func (s *Server) answerOwner(ctx context.Context, pid string, actor interactionActor, in spec.Answer, viaCard bool) (spec.Interaction, error) {
 	var none spec.Interaction
@@ -84,8 +90,12 @@ func (s *Server) answerOwner(ctx context.Context, pid string, actor interactionA
 	if err != nil {
 		return none, err
 	}
-	if actor.agent != nil || actor.user <= 0 || actor.sim == nil && s.effectiveRoleOnProject(actor.user, pid) != ProjectOwner {
-		return none, routeError{403, "only the project owner can answer"}
+	st, err := actor.routing(s, pid)
+	if err != nil {
+		return none, err
+	}
+	if actor.agent != nil || actor.user <= 0 || actor.sim == nil && s.effectiveRoleOnProject(actor.user, pid) != ProjectOwner && !slices.Contains(s.addresses(pid, st.Doc, actor.user), x.To) {
+		return none, routeError{403, "only " + strings.TrimPrefix(x.To, "@") + " or the project owner can answer"}
 	}
 	if x.Status == spec.StatusCancelled {
 		return none, routeError{409, "this request was cancelled"}
@@ -103,12 +113,8 @@ func (s *Server) answerOwner(ctx context.Context, pid string, actor interactionA
 	case in.Message == "":
 		in.Message = "Rejected."
 	}
-	st, err := actor.routing(s, pid)
-	if err != nil {
-		return none, err
-	}
 	reply := interactionRow{Interaction: spec.Interaction{SimulationID: x.SimulationID, ID: rand.Text(), TraceID: x.TraceID, Revision: st.Revision, Action: "reply",
-		From: spec.Owner, To: x.From, Parent: x.ID, RecipientID: x.SenderID, UserID: actor.user, Message: in.Message, Decision: in.Decision, Choice: chosen(x.Choices, in.Message), InstallID: questionInstall(x), Outcome: "completed", CreatedAt: systemNow()},
+		From: x.To, To: x.From, Conversation: x.Conversation, Urgent: x.Urgent, Parent: x.ID, RecipientID: x.SenderID, UserID: actor.user, Message: in.Message, Decision: in.Decision, Choice: chosen(x.Choices, in.Message), InstallID: questionInstall(x), Outcome: "completed", CreatedAt: systemNow()},
 		senderThread: "main", recipientThread: x.senderThread, key: "answer-" + x.ID, digest: systemDigest(in)}
 	claimed, err := s.reserveInteraction(ctx, pid, &reply, reply.key)
 	if err != nil {
@@ -163,13 +169,16 @@ func (s *Server) handleOwnerRequests(w http.ResponseWriter, r *http.Request, pid
 		return
 	}
 	rows, err := s.store.ownerRequests(r.Context(), pid, "", 0)
-	if err != nil {
+	own, e := s.ownAddresses(pid, uid)
+	if err = errors.Join(err, e); err != nil {
 		writeRouteError(w, err)
 		return
 	}
 	out := spec.Requests{Requests: []spec.Interaction{}}
 	for _, x := range rows {
-		out.Requests = append(out.Requests, x.Interaction)
+		if own == nil || slices.Contains(own, x.To) {
+			out.Requests = append(out.Requests, x.Interaction)
+		}
 	}
 	writeJSON(w, out)
 }

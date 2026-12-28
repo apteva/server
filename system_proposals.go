@@ -156,7 +156,7 @@ func (s *Server) creationCheck(st *systemState, parent string, child spec.Agent)
 	var installs []int64
 	for _, cap := range child.Capabilities {
 		a := st.Doc.Agents[parent]
-		b := systemAgentBindingMap(st.Doc)[cap]
+		b, _ := st.Doc.Binding(parent, cap)
 		if !slices.Contains(a.Capabilities, cap) || b.Type != "app" || systemJSON(a.Permissions[cap]) != systemJSON(child.Permissions[cap]) {
 			return deniedRoute()
 		}

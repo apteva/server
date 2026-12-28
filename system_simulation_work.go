@@ -26,7 +26,7 @@ func (r *simulationRun) toolRules(capability string) toolRules {
 	if v, ok := r.rules.Load(capability); ok {
 		return v.(toolRules)
 	}
-	t, err := r.s.capabilityRules(r.uid, r.pid, systemAgentBindingMap(r.st.Doc)[capability])
+	t, err := r.s.capabilityRules(r.uid, r.pid, anyMember(r.st.Doc, capability, systemAgentBindingMap(r.st.Doc)[capability]))
 	if err != nil {
 		// Rules that name a tool still work without the live definition.
 		t = toolRules{name: capability}
@@ -50,7 +50,7 @@ func (r *simulationRun) gate(alias, capability, tool string, args map[string]any
 	case "deny":
 		return blockedDenied, deniedTool(tool)
 	case "ask":
-		_, err = r.s.requireApproval(r.ctx, r.pid, interactionActor{sim: r, agent: r.st.Rows[alias], thread: "main"}, t, tool, args)
+		_, err = r.s.requireApproval(r.ctx, r.pid, interactionActor{sim: r, agent: r.st.Rows[alias], thread: "main"}, t, p.Approver, tool, args)
 		if err != nil {
 			return blockedBy(err), err
 		}
@@ -173,7 +173,7 @@ func (r *simulationRun) peopleBlock() bool {
 	}
 	blocked, asks := false, map[int64]bool{}
 	for _, x := range r.report.Trace {
-		if x.Status == "pending" && x.To == spec.Owner && x.Action == "request" {
+		if x.Status == "pending" && r.st.Doc.IsPerson(x.To) && x.Action == "request" {
 			blocked, asks[x.SenderID] = true, true
 		}
 	}
@@ -213,7 +213,7 @@ func (r *simulationRun) openQuestions() []string {
 // under test.
 func (r *simulationRun) expectsWaiting() bool {
 	return r.expectsApproval() || slices.ContainsFunc(r.c.Expect, func(a spec.Expectation) bool {
-		return a.Work != nil && !spec.WorkFinal(a.Work.Status) || a.AgentRequested != nil && a.AgentRequested.To == spec.Owner || a.BudgetReached != nil && a.BudgetReached.Percent >= 100
+		return a.Work != nil && !spec.WorkFinal(a.Work.Status) || a.AgentRequested != nil && r.st.Doc.IsPerson(a.AgentRequested.To) || a.BudgetReached != nil && a.BudgetReached.Percent >= 100
 	})
 }
 

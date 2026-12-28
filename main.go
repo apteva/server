@@ -246,6 +246,8 @@ type Server struct {
 	evaluationJobs      sync.Map
 	simulations         sync.Map
 	budgetMu            sync.Mutex
+	groupMu             sync.Mutex // Held while one agent of a group is chosen.
+	agentStarted        chan struct{} // Wakes the delivery of what waited for an agent.
 	toolVersions        sync.Map // cached fingerprints of live tool definitions
 	interactionDelivery interactionTransport
 
@@ -650,6 +652,7 @@ func main() {
 
 	s := &Server{
 		store:             store,
+		agentStarted:      make(chan struct{}, 1),
 		dbPath:            dbPath,
 		agents:            NewAgentManager(dataDir, coreCmd),
 		mcpManager:        NewMCPManager(),

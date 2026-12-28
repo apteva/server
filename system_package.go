@@ -104,6 +104,7 @@ func (s *Server) exportPackage(ctx context.Context, pid string, uid int64, sampl
 	out := &spec.PackageExport{Warnings: slices.Clone(st.Warnings)}
 	used, agentApps := map[string]bool{}, map[string][]string{}
 	if b := st.Doc.Bindings; b != nil {
+		b.People = nil // Accounts belong to this server.
 		for _, k := range slices.Sorted(maps.Keys(b.Capabilities)) {
 			switch v := b.Capabilities[k]; v.Type {
 			case "app":
@@ -116,7 +117,7 @@ func (s *Server) exportPackage(ctx context.Context, pid string, uid int64, sampl
 	keys := map[int64]string{}
 	for k, a := range st.Rows {
 		keys[a.ID] = k
-		for _, b := range systemAgentBindings(st.Doc, st.Doc.Agents[k]) {
+		for _, b := range systemAgentBindings(st.Doc, k, st.Doc.Agents[k]) {
 			if b.Type == "app" {
 				agentApps[k] = append(agentApps[k], b.Name)
 			}
@@ -569,7 +570,7 @@ func (s *Server) applyPackageDashboard(uid int64, pid string, pkg spec.Package, 
 	preset := ProjectPreset{ID: "package-" + presetSlug(pkg.System.Name), Layouts: d.Layouts, Connections: d.Setup}
 	for _, k := range slices.Sorted(maps.Keys(pkg.System.Agents)) {
 		a := ProjectPresetAgent{Key: k}
-		for _, b := range systemAgentBindings(pkg.System, pkg.System.Agents[k]) {
+		for _, b := range systemAgentBindings(pkg.System, k, pkg.System.Agents[k]) {
 			if b.Type == "app" {
 				a.Apps = append(a.Apps, b.Name)
 			}

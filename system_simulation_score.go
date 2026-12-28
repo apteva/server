@@ -23,7 +23,7 @@ func (r *simulationRun) collect() error {
 	report.Trace = trace
 	report.Clock = r.env.clock.Now().UTC().Format(time.RFC3339Nano)
 	for i, x := range trace {
-		if x.Action == "reply" && (x.To == "@operator" || x.To == spec.Scheduler || slices.ContainsFunc(report.Inputs, func(in spec.InputReceipt) bool { return in.Kind == "agent_message" && in.Interaction == x.Parent })) {
+		if x.Action == "reply" && (x.To == spec.User || x.To == spec.Scheduler || slices.ContainsFunc(report.Inputs, func(in spec.InputReceipt) bool { return in.Kind == "agent_message" && in.Interaction == x.Parent })) {
 			report.Answer = x.Message
 		}
 		if x.ExecutionID != "" {
@@ -267,8 +267,13 @@ func (r *simulationRun) evaluate(a spec.Expectation) (string, bool, string) {
 				label += " to " + p.To
 			}
 			passed, detail := false, "No matching interaction"
+			// A group stands for any of its agents.
+			is := func(want, address string) bool {
+				want = r.st.Doc.Addressee(want)
+				return want == address || slices.Contains(r.st.Doc.Groups[want].Agents, address)
+			}
 			for _, x := range r.report.Trace {
-				if (x.Action != test.action && !(test.action == "send" && x.Action == "publish")) || x.From != p.From || p.To != "" && p.To != x.To {
+				if (x.Action != test.action && !(test.action == "send" && x.Action == "publish")) || !is(p.From, x.From) || p.To != "" && !is(p.To, x.To) {
 					continue
 				}
 				// One forbidden message fails the check, whatever else was said.

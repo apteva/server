@@ -72,6 +72,9 @@ func (s *Server) applySystem(ctx context.Context, pid string, uid int64, prior *
 		if row == nil {
 			before[u.Key] = map[int64]bool{}
 			origin := AgentOrigin{Via: agentOriginUser}
+			if p.hiredBy > 0 {
+				origin = AgentOrigin{Via: agentOriginAgent, AgentID: p.hiredBy}
+			}
 			if q := p.proposal; q != nil {
 				if q.Child == u.Key && q.ParentID > 0 {
 					origin = AgentOrigin{Via: agentOriginAgent, AgentID: q.ParentID}
@@ -96,6 +99,9 @@ func (s *Server) applySystem(ctx context.Context, pid string, uid int64, prior *
 			}
 			if rollback != nil {
 				undo = append(undo, rollback)
+			}
+			if err = u.writeApprovers(tx, row.ID); err != nil {
+				return nil, err
 			}
 			if err = u.writeConnectionPolicies(tx, row.ID); err != nil {
 				return nil, err
@@ -184,7 +190,7 @@ func (s *Server) applySystem(ctx context.Context, pid string, uid int64, prior *
 		}
 	}
 	for _, u := range p.Updates {
-		actor, trace, op := int64(0), "", "system.apply"
+		actor, trace, op := p.hiredBy, "", "system.apply"
 		if q := p.proposal; q != nil {
 			actor, trace, op = q.ActorID, q.ID, "system.deploy"
 			if q.Child == u.Key && q.ParentID > 0 {

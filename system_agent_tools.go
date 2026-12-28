@@ -75,9 +75,9 @@ func (edit *agentToolChange) apply(d *spec.System) error {
 		}
 		for _, b := range edit.bindings {
 			if edit.action == "remove" {
-				a.Capabilities = slices.DeleteFunc(a.Capabilities, func(k string) bool { return d.Bindings.Capabilities[k] == b })
+				a.Capabilities = slices.DeleteFunc(a.Capabilities, func(k string) bool { own, _ := d.Binding(edit.key, k); return own == b })
 			} else {
-				k := systemBinding(b, d)
+				k := systemBinding(b, d, edit.key)
 				if !slices.Contains(a.Capabilities, k) {
 					a.Capabilities = append(a.Capabilities, k)
 				}
@@ -303,7 +303,7 @@ func (s *Server) agentToolProposal(st *systemState, pid string, actor *Agent, ta
 	if (directive == "") == (template == "") {
 		return in, nil, invalidRoute("provide either a directive or a project template_id")
 	}
-	edit.key = systemAlias(edit.name, func(k string) bool { _, ok := st.Doc.Agents[k]; return ok })
+	edit.key = systemAlias(edit.name, func(k string) bool { _, ok := st.Doc.Agents[k]; return ok || takenByGroup(&st.Doc, k) })
 	if actor.Kind == "platform_helper" {
 		// A standalone Helper create is one addition to the current definition.
 		// Never guess a parent or add an unrequested communication route.
@@ -318,7 +318,7 @@ func (s *Server) agentToolProposal(st *systemState, pid string, actor *Agent, ta
 		parent := st.alias(actor.ID)
 		var caps []string
 		for _, binding := range edit.bindings {
-			index := slices.IndexFunc(st.Doc.Agents[parent].Capabilities, func(k string) bool { return systemAgentBindingMap(st.Doc)[k] == binding })
+			index := slices.IndexFunc(st.Doc.Agents[parent].Capabilities, func(k string) bool { own, _ := st.Doc.Binding(parent, k); return own == binding })
 			if index < 0 {
 				return in, nil, deniedRoute()
 			}

@@ -27,6 +27,9 @@ func (s *Server) handleProjectSystem(w http.ResponseWriter, r *http.Request, pid
 	if route.owner {
 		need = ProjectOwner
 	}
+	if route.people {
+		need = ProjectViewer
+	}
 	uid, role, ok := s.requireProjectAccess(w, r, pid, need)
 	if !ok {
 		return

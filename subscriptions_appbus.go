@@ -251,6 +251,12 @@ func appSubscriptionMessage(ev AppEvent) string {
 // same authorization, same payload shape — the only difference is
 // the prefix tag.
 func (d *AppEventDispatcher) deliver(sub *Subscription, ev AppEvent) error {
+	// Events about messages must not become messages, or they never end.
+	if ev.App != "apteva-server" {
+		if sent, err := d.server.sendEvent(context.Background(), sub, ev.deliveryID, "app:"+ev.App+":"+ev.Topic, ev.Data); sent {
+			return err
+		}
+	}
 	inst, err := d.server.store.GetAgent(sub.UserID, sub.AgentID)
 	if err != nil {
 		return fmt.Errorf("instance %d not found: %w", sub.AgentID, err)

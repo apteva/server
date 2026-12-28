@@ -127,7 +127,7 @@ func TestInteractionOffice(t *testing.T) {
 		t.Fatal(rep, fake.calls)
 	}
 	final := oneInteraction(t, s, pid, managerActor, spec.Input{Action: "reply", Parent: start.ID, Key: "answer", Message: "Found three files"})
-	if final.To != "@operator" || len(fake.calls) != 3 {
+	if final.To != spec.User || len(fake.calls) != 3 {
 		t.Fatal(final)
 	}
 	h, e := c.Interactions(ctx, pid, start.TraceID, "")
@@ -697,7 +697,8 @@ func TestInteractionReplyGuidanceIsScopedToRequests(t *testing.T) {
 			// Reading the project, saving a draft, answering and handoffs that the
 			// role itself calls for are pre-approved.
 			handoff := def.Name == "system_request" || def.Name == "system_delegate"
-			exempt := handoff || def.Annotations["readOnlyHint"] == true || def.Name == "system_reply" || def.Name == "system_propose" || def.Name == "system_work_update" && !helper
+			added := def.Name == addAgentTool || def.Name == removeAgentTool // Offered only where the definition allows them.
+			exempt := handoff || added || def.Annotations["readOnlyHint"] == true || def.Name == "system_reply" || def.Name == "system_propose" || def.Name == "system_work_update" && !helper
 			if handoff && !strings.Contains(def.Description, noApprovalNeeded+" when your role instructions call for this handoff") {
 				t.Fatal("handoffs must stay limited to the role")
 			}

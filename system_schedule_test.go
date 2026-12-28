@@ -154,10 +154,6 @@ func TestTimeTriggerNowAndStatus(t *testing.T) {
 	if e != nil || len(v.Schedules) != 1 || v.Schedules[0].Agent != "files" || v.Schedules[0].NextAt != unixTime(h.row().next) || v.Schedules[0].LastAt != "" {
 		t.Fatal(v, e)
 	}
-	// No agent process runs in this test, so the route refuses instead of losing the message.
-	if _, e = h.c.RunTrigger(t.Context(), h.pid, spec.RunTrigger{Trigger: "weekly"}); e == nil || !strings.Contains(e.Error(), "start files first") {
-		t.Fatal(e)
-	}
 	if _, e = h.c.RunTrigger(t.Context(), h.pid, spec.RunTrigger{Trigger: "other"}); e == nil || !strings.Contains(e.Error(), "unknown time trigger") {
 		t.Fatal(e)
 	}
@@ -167,6 +163,9 @@ func TestTimeTriggerNowAndStatus(t *testing.T) {
 	}
 	if got := h.rows("receive"); len(got) != 2 || got[0].state.Work {
 		t.Fatalf("%+v", got)
+	}
+	if _, e = h.c.RunTrigger(t.Context(), h.pid, spec.RunTrigger{Trigger: "weekly"}); e != nil || len(h.rows("receive")) != 3 {
+		t.Fatal(e)
 	}
 	// An agent cannot pretend to be the schedule.
 	if _, e = h.s.interact(t.Context(), h.pid, interactionActor{agent: h.files}, spec.Input{Action: "send", To: spec.Scheduler, Key: "x", Message: "Hi"}); e == nil {
@@ -224,11 +223,11 @@ func TestOwnerGetsMessages(t *testing.T) {
 	oneInteraction(t, h.s, h.pid, interactionActor{user: 1}, spec.Input{Action: "receive", Agent: "manager", Key: "one", Message: "Mine"})
 	oneInteraction(t, h.s, h.pid, interactionActor{user: 2}, spec.Input{Action: "receive", Agent: "manager", Key: "two", Message: "Theirs"})
 	for agent, want := range map[int64]int{h.manager.ID: 2, h.files.ID: 0} {
-		if v, e := h.s.store.filteredInteractionHistory(t.Context(), h.pid, "", "", agent, 1); e != nil || len(v.Interactions) != want {
+		if v, e := h.s.store.filteredInteractionHistory(t.Context(), h.pid, "", "", agent, 1, ""); e != nil || len(v.Interactions) != want {
 			t.Fatal(agent, v, e)
 		}
 	}
-	if v, e := h.s.store.ownerNews(t.Context(), h.pid); e != nil || len(v.Interactions) != 1 || v.Interactions[0].ID != x.ID {
+	if v, e := h.s.store.ownerNews(t.Context(), h.pid, nil); e != nil || len(v.Interactions) != 1 || v.Interactions[0].ID != x.ID {
 		t.Fatal(v, e)
 	}
 }

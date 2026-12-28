@@ -120,7 +120,7 @@ func TestHandoffReminderNoticeAndLateReply(t *testing.T) {
 	h.check()
 	got := h.want(1, 1, work, "unanswered")
 	notice := h.rows("notice")[0]
-	if notice.To != "manager" || got.Problem == "" || !strings.Contains(notice.Message, work.ID) || !strings.Contains(notice.Message, "operator still waits") || !strings.Contains(notice.Message, ask.ID) {
+	if notice.To != "manager" || got.Problem == "" || !strings.Contains(notice.Message, work.ID) || !strings.Contains(notice.Message, "user still waits") || !strings.Contains(notice.Message, ask.ID) {
 		t.Fatal(got.Problem, notice.Message)
 	}
 	// The requester does not owe an answer to the notice, and a late reply counts.

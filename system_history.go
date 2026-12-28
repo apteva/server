@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -111,7 +112,12 @@ func (s *Server) handleSystemRuntime(w http.ResponseWriter, r *http.Request, pid
 	}
 	switch op {
 	case "system/news":
-		v, e := s.store.ownerNews(r.Context(), pid)
+		own, e := s.ownAddresses(pid, uid)
+		if e != nil {
+			writeRouteError(w, e)
+			return
+		}
+		v, e := s.store.ownerNews(r.Context(), pid, own)
 		if e != nil {
 			writeRouteError(w, e)
 			return
@@ -152,7 +158,7 @@ func (s *Server) handleSystemRuntime(w http.ResponseWriter, r *http.Request, pid
 				}
 				operator = uid
 			}
-			h, e := s.store.filteredInteractionHistory(r.Context(), pid, q.Get("trace_id"), q.Get("before"), agent, operator)
+			h, e := s.store.filteredInteractionHistory(r.Context(), pid, q.Get("trace_id"), q.Get("before"), agent, operator, q.Get("conversation"))
 			if e != nil {
 				writeRouteError(w, e)
 				return
@@ -176,13 +182,14 @@ func (s *Server) handleSystemRuntime(w http.ResponseWriter, r *http.Request, pid
 	http.Error(w, "unsupported runtime operation", 405)
 }
 
-// ownerNews is what agents told the owner while nobody waited for
-// it: messages, and answers to scheduled messages.
-func (s *Store) ownerNews(ctx context.Context, pid string) (spec.History, error) {
+// ownerNews is what agents told people while nobody waited for it: messages,
+// and answers to schedules and events. With addresses it is only for these.
+func (s *Store) ownerNews(ctx context.Context, pid string, addresses []string) (spec.History, error) {
 	out := spec.History{Interactions: []spec.Interaction{}}
 	rows, err := s.dbQueryContext(ctx, `SELECT `+interactionColumns+` FROM system_interactions WHERE project_id=? AND recipient_id=0
- AND (action='send' AND json_extract(envelope,'$.to')='`+spec.Owner+`' OR action='reply' AND json_extract(envelope,'$.to')='`+spec.Scheduler+`')
- AND json_extract(envelope,'$.simulation_id') IS NULL ORDER BY seq DESC LIMIT 20`, pid)
+ AND (action='send' AND (? OR json_extract(envelope,'$.to') IN (SELECT value FROM json_each(?)))
+  OR action='reply' AND ? AND json_extract(envelope,'$.to') IN ('`+spec.Scheduler+`','`+spec.Events+`'))
+ AND json_extract(envelope,'$.simulation_id') IS NULL ORDER BY seq DESC LIMIT 20`, pid, addresses == nil, systemJSON(append([]string{}, addresses...)), addresses == nil)
 	if err != nil {
 		return out, err
 	}
@@ -198,10 +205,13 @@ func (s *Store) ownerNews(ctx context.Context, pid string) (spec.History, error)
 }
 
 func (s *Store) interactionHistory(ctx context.Context, pid, trace, before string, agent int64) (spec.History, error) {
-	return s.filteredInteractionHistory(ctx, pid, trace, before, agent, 0)
+	return s.filteredInteractionHistory(ctx, pid, trace, before, agent, 0, "")
 }
 
-func (s *Store) filteredInteractionHistory(ctx context.Context, pid, trace, before string, agent, operator int64) (spec.History, error) {
+// formerUser is the sender of what a person entered, in older rows.
+const formerUser = "@operator"
+
+func (s *Store) filteredInteractionHistory(ctx context.Context, pid, trace, before string, agent, operator int64, conversation string) (spec.History, error) {
 	out := spec.History{Interactions: []spec.Interaction{}}
 	query := "SELECT " + interactionColumns + " FROM system_interactions WHERE project_id=? AND json_extract(envelope,'$.simulation_id') IS NULL"
 	args := []any{pid}
@@ -209,20 +219,24 @@ func (s *Store) filteredInteractionHistory(ctx context.Context, pid, trace, befo
 		query += " AND trace_id=?"
 		args = append(args, trace)
 	}
+	if conversation != "" {
+		query += " AND json_extract(envelope,'$.conversation')=?"
+		args = append(args, conversation)
+	}
 	if agent > 0 {
 		query += " AND (sender_id=? OR recipient_id=?)"
 		args = append(args, agent, agent)
 	}
 	// Scope the entire exchange to the authenticated operator's input, including
 	// replies and delegations whose sender is an agent. Never match by name.
-	// What the agent tells or asks the owner, and its scheduled work, belongs to
-	// the same conversation.
+	// What the agent tells or asks people, and the work of its triggers, belongs
+	// to the same conversation.
 	if operator > 0 {
-		query += ` AND (json_extract(envelope,'$.to') IN ('` + spec.Owner + `','` + spec.Scheduler + `')
-			OR json_extract(envelope,'$.from') IN ('` + spec.Owner + `','` + spec.Scheduler + `') OR EXISTS (SELECT 1 FROM system_interactions root
+		const others = "substr(%[1]s,1,1)='@' AND %[1]s NOT IN ('" + spec.User + "','" + formerUser + "','" + spec.App + "','" + systemSender + "')"
+		query += ` AND (` + fmt.Sprintf(others, "json_extract(envelope,'$.to')") + ` OR ` + fmt.Sprintf(others, "json_extract(envelope,'$.from')") + ` OR EXISTS (SELECT 1 FROM system_interactions root
 			WHERE root.project_id=system_interactions.project_id AND root.trace_id=system_interactions.trace_id
 			AND root.action='receive' AND root.recipient_id=? AND root.sender_id=0
-			AND json_extract(root.envelope,'$.from')='@operator' AND json_extract(root.envelope,'$.user_id')=?))`
+			AND json_extract(root.envelope,'$.from') IN ('` + spec.User + `','` + formerUser + `') AND json_extract(root.envelope,'$.user_id')=?))`
 		args = append(args, agent, operator)
 	}
 	if before != "" {

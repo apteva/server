@@ -68,7 +68,7 @@ func writeToolPolicy(tx *sql.Tx, agent int64, kind string, target int64, p spec.
 	if kind == policyApp && p.Default != "ask" {
 		p.Default = "" // The app enforces it.
 	}
-	if len(p.Rules) == 0 && (p.Default == "" || p.Default == "allow") {
+	if len(p.Rules) == 0 && p.Approver == "" && (p.Default == "" || p.Default == "allow") {
 		_, err := tx.Exec("DELETE FROM agent_tool_policies WHERE agent_id=? AND kind=? AND target_id=?", agent, kind, target)
 		return err
 	}
@@ -205,7 +205,7 @@ func (s *Server) gateTool(ctx context.Context, agentID int64, thread string, t t
 	if actor.sim != nil {
 		pid = actor.sim.pid
 	}
-	_, err = s.requireApproval(ctx, pid, actor, t, tool, args)
+	_, err = s.requireApproval(ctx, pid, actor, t, own.Approver, tool, args)
 	return err
 }
 
@@ -213,15 +213,25 @@ func deniedTool(tool string) error {
 	return routeError{403, "your permissions do not allow " + tool + ". Do not look for another way. Say that you cannot do this"}
 }
 
-// requireApproval passes a call that the owner approved, exactly once. Else it
+// requireApproval passes a call that the approver allowed, exactly once. That is
+// the owner, or the person whom the rule names. Else it
 // asks, or says how the question stands. It reports whether it asked now.
-func (s *Server) requireApproval(ctx context.Context, pid string, actor interactionActor, t toolRules, tool string, args map[string]any) (bool, error) {
+func (s *Server) requireApproval(ctx context.Context, pid string, actor interactionActor, t toolRules, approver, tool string, args map[string]any) (bool, error) {
 	reason, _ := args["_reason"].(string)
 	args = visibleArguments(args)
 	if actor.thread == "" {
 		actor.thread = "main"
 	}
-	prefix := "approval-" + systemDigest([]any{actor.runID(), actor.agent.ID, t.kind, t.id, t.name, tool, args})
+	if st, err := actor.routing(s, pid); err != nil || !st.Doc.IsPerson(approver) {
+		approver = spec.Owner
+	}
+	who := personName(approver)
+	scope := []any{actor.runID(), actor.agent.ID, t.kind, t.id, t.name, tool, args}
+	if isTalkThread(actor.thread) || strings.HasPrefix(actor.thread, "chat-") {
+		// What was approved for one customer says nothing about another.
+		scope = append(scope, actor.thread)
+	}
+	prefix := "approval-" + systemDigest(scope)
 	last, err := scanInteraction(s.store.dbQueryRow("SELECT "+interactionColumns+" FROM system_interactions WHERE project_id=? AND source_key>=? AND source_key<? ORDER BY seq DESC LIMIT 1", pid, prefix+"-", prefix+"."))
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, errors.New("approvals are unavailable")
@@ -233,7 +243,7 @@ func (s *Server) requireApproval(ctx context.Context, pid string, actor interact
 		switch {
 		case errors.Is(e, sql.ErrNoRows):
 			if last.Status != spec.StatusCancelled {
-				return false, routeError{409, "the owner has not decided about this call yet (request " + last.ID + "). Do not call it again and do not look for another way. End your turn. The decision will reach you"}
+				return false, routeError{409, who + " has not decided about this call yet (request " + last.ID + "). Do not call it again and do not look for another way. End your turn. The decision will reach you"}
 			}
 		case e != nil:
 			return false, errors.New("approvals are unavailable")
@@ -249,7 +259,7 @@ func (s *Server) requireApproval(ctx context.Context, pid string, actor interact
 					return false, nil
 				}
 			} else if reply.Decision == "reject" && age < rejectionValid {
-				return false, routeError{403, "the owner rejected this call: " + reply.Message + " Do not call it again and do not look for another way"}
+				return false, routeError{403, who + " rejected this call: " + reply.Message + " Do not call it again and do not look for another way"}
 			}
 		}
 	}
@@ -268,7 +278,7 @@ func (s *Server) requireApproval(ctx context.Context, pid string, actor interact
 		text += "\n\n" + string(shown)
 	}
 	actor.approval, actor.key = approval, key
-	asked, err := s.interact(ctx, pid, actor, spec.Input{Action: "request", To: spec.Owner, Parent: s.store.currentExchange(pid, actor), Message: text, Key: "approval"})
+	asked, err := s.interact(ctx, pid, actor, spec.Input{Action: "request", To: approver, Parent: s.store.currentExchange(pid, actor), Message: text, Key: "approval"})
 	if err != nil {
 		var problem routeError
 		if errors.As(err, &problem) {
@@ -276,7 +286,7 @@ func (s *Server) requireApproval(ctx context.Context, pid string, actor interact
 		}
 		return false, errors.New("approvals are unavailable")
 	}
-	return !asked[0].Duplicate, routeError{409, "this call needs the approval of the owner, who was asked now (request " + asked[0].ID + "). Nothing was changed. Do not call it again yet and do not look for another way. End your turn. The decision will reach you. If it is approved, call " + tool + " again with exactly the same arguments"}
+	return !asked[0].Duplicate, routeError{409, "this call needs the approval of " + who + ", who was asked now (request " + asked[0].ID + "). Nothing was changed. Do not call it again yet and do not look for another way. End your turn. The decision will reach you. If it is approved, call " + tool + " again with exactly the same arguments"}
 }
 
 // visibleArguments drops what the platform adds to a call. The rest is what

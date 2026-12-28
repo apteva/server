@@ -59,9 +59,9 @@ func runtimeTools(helper bool) []toolDef {
 		list[i].Annotations = map[string]any{"readOnlyHint": true}
 	}
 	desc := map[string]string{
-		"send":     "Send a one-way message to a permitted agent, or to @owner. Write to @owner when a result or problem matters to the owner and nobody asked for it. Do not report routine steps, and answer a received message with system_reply instead.",
+		"send":     "Send a one-way message to a permitted agent, to all of a group, or to @owner. Write to @owner when a result or problem matters to the owner and nobody asked for it. Do not report routine steps, and answer a received message with system_reply instead.",
 		"request":  "Ask a permitted agent, or @owner, for an asynchronous answer. Ask @owner only for decisions, approvals or facts that nobody else can give, and ask before you report work as blocked. If a rule makes a tool wait for the owner, just call the tool: the Server holds the call and asks for you. " + noApprovalNeeded + " when your role instructions call for this handoff. Wait for a system reply event.",
-		"delegate": "Delegate work to a permitted agent. " + noApprovalNeeded + " when your role instructions call for this handoff. Actions the teammate takes keep their own approval rules. Wait for its reply before reporting completion.",
+		"delegate": "Delegate work to a permitted agent. With the name of a group, one of it that is free gets the work. " + noApprovalNeeded + " when your role instructions call for this handoff. Actions the teammate takes keep their own approval rules. Wait for its reply before reporting completion.",
 		"reply":    "Return one answer to the original requester of a received request, delegation or input. Use its interaction ID as parent_id. Finish all other work on it first: a successful reply does not wake you again, only a failed one does. Call pace in the same step to set how you wait. " + noApprovalNeeded + " for the answer itself.",
 		"publish":  "Send one message to a group. Requires send permission to every other group member.",
 		"receive":  "In a project conversation, deliver an operator request to exactly one agent or named interface. Check system_history with the returned trace_id for its reply.",
@@ -76,6 +76,10 @@ func runtimeTools(helper bool) []toolDef {
 		if !helper {
 			args["parent_id"] = str("ID of the triggering input. Supply this to keep all related work in the same trace.")
 			args["files"] = toolParam{Type: "array", Items: &toolParam{Type: "string"}, Description: "blobref:// handles of files to attach. Naming a handle in the text gives no access to it."}
+		}
+		if action == "send" || action == "request" || action == "delegate" {
+			args["urgent"] = toolParam{Type: "boolean", Description: "Only for what cannot wait: it goes ahead of all other work. What you send because of an urgent message is urgent by itself."}
+			args["expires"] = str("Drop the message if it does not arrive within this time, such as 30m or 2h. You are told if it does.")
 		}
 		switch action {
 		case "receive":
@@ -121,7 +125,11 @@ func runtimeTools(helper bool) []toolDef {
 		update["total"] = toolParam{Type: "integer", Description: "All steps. Only with progress."}
 		text = "Record that work waits, goes on, is cancelled or has a new deadline. Report progress on longer work at real milestones, not for every step. Use accept with a title for longer work agreed in a conversation, then finish it with system_reply. Finish work with system_reply, not here. " + noApprovalNeeded + "."
 	}
-	return append(list, tool("work_update", text, update, "action"))
+	list = append(list, tool("work_update", text, update, "action"))
+	if !helper {
+		list = append(list, hireTools()...)
+	}
+	return list
 }
 
 // takesFiles names the tools whose arguments can hold the bytes of files that
@@ -203,7 +211,7 @@ func (s *Server) handleSystemMCP(w http.ResponseWriter, r *http.Request) {
 		}
 		role := s.systemAudienceFor(a, a.ProjectID, sim)
 		doc, me := s.ownRole(a, sim)
-		list := showTeam(showResult(slices.Clone(systemCatalogs[role].list), doc, me), doc, me)
+		list := showHire(showTeam(showResult(slices.Clone(systemCatalogs[role].list), doc, me), doc, me), doc, me, sim != nil)
 		if sim != nil {
 			list = append(list, sim.tools()...)
 		}
@@ -260,6 +268,37 @@ const shownTeammates = 20
 // an enum: the Server still checks every call.
 func showTeam(list []toolDef, doc spec.System, me string) []toolDef {
 	team := map[string][]string{}
+	// A group and a person have one address. The agents behind a group are not
+	// listed one by one.
+	each := map[string]bool{}
+	for _, k := range slices.Sorted(maps.Keys(doc.Groups)) {
+		g := doc.Groups[k]
+		if g.Member == nil {
+			continue
+		}
+		text := fmt.Sprintf("%s (a group of %d alike: %s)", k, len(g.Agents), shortList(g.Agents))
+		for _, action := range []string{"send", "request", "delegate"} {
+			if doc.CanInitiate(me, action, k) {
+				team[action] = append(team[action], text)
+				for _, member := range g.Agents {
+					each[member+" "+action] = true
+				}
+			}
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(doc.People)) {
+		text := "@" + k
+		if p := doc.People[k]; p.Description != "" {
+			text += " (" + p.Description + ")"
+		} else if p.Name != "" {
+			text += " (" + p.Name + ")"
+		}
+		for _, action := range []string{"send", "request"} {
+			if doc.CanInitiate(me, action, "@"+k) {
+				team[action] = append(team[action], text)
+			}
+		}
+	}
 	for _, edge := range doc.Relationships() {
 		if edge.From != me {
 			continue
@@ -277,7 +316,9 @@ func showTeam(list []toolDef, doc spec.System, me string) []toolDef {
 			text += " (" + strings.Join(about, "; ") + ")"
 		}
 		for _, action := range edge.Actions {
-			team[action] = append(team[action], text)
+			if !each[edge.To+" "+action] {
+				team[action] = append(team[action], text)
+			}
 		}
 	}
 	for i, t := range list {
@@ -298,6 +339,22 @@ func showTeam(list []toolDef, doc spec.System, me string) []toolDef {
 	return list
 }
 
+func shortList(names []string) string {
+	if len(names) > 6 {
+		return strings.Join(names[:5], ", ") + ", … " + names[len(names)-1]
+	}
+	return strings.Join(names, ", ")
+}
+
+// namedGroups lists only which agents belong to a group.
+func namedGroups(groups map[string]spec.Group) map[string][]string {
+	out := map[string][]string{}
+	for k, g := range groups {
+		out[k] = g.Agents
+	}
+	return out
+}
+
 // showResult puts the fields that an agent promised into its reply tool. A model
 // leaves out an object that the tool does not describe.
 func showResult(list []toolDef, doc spec.System, me string) []toolDef {
@@ -316,6 +373,28 @@ func showResult(list []toolDef, doc spec.System, me string) []toolDef {
 	return list
 }
 
+// receipt is what somebody needs to know about what they just sent. They know
+// the text, and a message to a group would repeat it for every agent.
+func receipt(sent []spec.Interaction) []map[string]any {
+	out := []map[string]any{}
+	for _, x := range sent {
+		v := map[string]any{"id": x.ID, "trace_id": x.TraceID, "action": x.Action, "to": x.To, "status": x.Status}
+		for k, more := range map[string]string{"group": x.Group, "title": x.Title, "conversation": x.Conversation, "problem": x.Problem, "expires_at": x.ExpiresAt} {
+			if more != "" {
+				v[k] = more
+			}
+		}
+		if len(x.Files) > 0 {
+			v["files"] = x.Files
+		}
+		if x.Duplicate {
+			v["duplicate"] = true
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
 func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []byte, rpc systemRPC, pid string, actor interactionActor) {
 	var args struct {
 		spec.Input
@@ -328,6 +407,7 @@ func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []
 		Project string `json:"project_id"`
 		All     bool   `json:"all"`
 	}
+	var hire hireInput
 	var update struct {
 		spec.WorkUpdate
 		Note    string `json:"_reason"`
@@ -347,9 +427,19 @@ func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []
 		if rpc.Params.Name == "system_work_update" {
 			in = &update
 		}
+		if rpc.Params.Name == addAgentTool || rpc.Params.Name == removeAgentTool {
+			in = &hire
+		}
 		if dec.Decode(in) != nil {
 			e = invalidRoute("invalid tool arguments")
 		}
+	}
+	// A thread of a conversation sees nothing of the others.
+	conversation := ""
+	if e == nil && actor.agent != nil && isTalkThread(actor.thread) {
+		var x interactionRow
+		x, e = s.store.threadWork(pid, actor.runID(), id, actor.thread)
+		conversation = x.Conversation
 	}
 	if e == nil {
 		switch rpc.Params.Name {
@@ -369,7 +459,7 @@ func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []
 					}
 				}
 				self := st.Doc.Agents[me]
-				info := map[string]any{"revision": st.Revision, "self": me, "relationships": own, "groups": v.Groups}
+				info := map[string]any{"revision": st.Revision, "self": me, "relationships": own, "groups": namedGroups(v.Groups), "people": st.Doc.People}
 				if actor.sim == nil {
 					policy := st.Doc.EvolutionPolicy()
 					rule := st.specialistRule(me)
@@ -398,10 +488,10 @@ func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []
 			if actor.sim != nil {
 				result, e = actor.sim.history(id, args.Trace)
 			} else {
-				result, e = s.store.interactionHistory(r.Context(), pid, args.Trace, args.Before, id)
+				result, e = s.store.filteredInteractionHistory(r.Context(), pid, args.Trace, args.Before, id, 0, conversation)
 			}
 		case "system_work":
-			result, e = s.store.listWork(r.Context(), pid, workFilter{run: actor.runID(), agent: id, open: !args.All, now: actor.now()})
+			result, e = s.store.listWork(r.Context(), pid, workFilter{run: actor.runID(), agent: id, open: !args.All, conversation: conversation, now: actor.now()})
 		case "system_work_update":
 			result, e = s.updateWork(r.Context(), pid, actor, update.WorkUpdate)
 		case "system_receive", "system_send", "system_request", "system_delegate", "system_publish", "system_reply":
@@ -412,7 +502,14 @@ func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []
 				}
 				args.Input.Files = fileRefs(actor.files)
 			}
-			result, e = s.interact(r.Context(), pid, actor, args.Input)
+			var sent []spec.Interaction
+			if sent, e = s.interact(r.Context(), pid, actor, args.Input); e == nil {
+				result = receipt(sent)
+			}
+		case addAgentTool:
+			result, e = s.hire(r.Context(), pid, actor, hire)
+		case removeAgentTool:
+			result, e = s.dismiss(r.Context(), pid, actor, hire)
 		case systemReadTool:
 			content, e = s.readFile(r.Context(), pid, actor, args.File, args.Offset)
 		default:

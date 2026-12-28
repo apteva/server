@@ -58,6 +58,11 @@ func (s *Server) followHandoffs(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.agentStarted:
+			if err := s.followDeliveries(ctx, scope, time.Now()); err != nil && ctx.Err() == nil {
+				log.Printf("[AGENT-EVENTS] deliver: %v", err)
+			}
+			continue
 		case <-ticker.C:
 		}
 		if err := s.followUpHandoffs(ctx, scope); err != nil && ctx.Err() == nil {
@@ -312,7 +317,7 @@ func (s *Server) sendFollowUp(ctx context.Context, st *systemState, x openHandof
 		in, key = append(in, variant), key+"-"+variant
 	}
 	row := interactionRow{Interaction: spec.Interaction{SimulationID: x.SimulationID, ID: systemDigest(in)[:26], TraceID: x.TraceID, Revision: st.Revision,
-		Action: action, From: systemSender, To: alias, Parent: x.ID, RecipientID: to, Message: message, CreatedAt: systemNow()},
+		Action: action, From: systemSender, To: alias, Parent: x.ID, Conversation: x.Conversation, Urgent: x.Urgent, RecipientID: to, Message: message, CreatedAt: systemNow()},
 		senderThread: "main", recipientThread: thread, key: key, digest: systemDigest(in)}
 	claimed, err := s.reserveInteraction(ctx, x.project, &row, row.key)
 	if err != nil || !claimed {

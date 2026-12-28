@@ -1070,6 +1070,8 @@ func (s *Store) migrate() error {
 	s.dbExec("ALTER TABLE subscriptions ADD COLUMN failure_count INTEGER NOT NULL DEFAULT 0")
 	s.dbExec("ALTER TABLE subscriptions ADD COLUMN kind TEXT NOT NULL DEFAULT 'user'")
 	s.dbExec("ALTER TABLE subscriptions ADD COLUMN match_json TEXT NOT NULL DEFAULT ''")
+	// What a trigger of the system says about the message for each event.
+	s.dbExec("ALTER TABLE subscriptions ADD COLUMN trigger_json TEXT NOT NULL DEFAULT ''")
 	s.dbExec("ALTER TABLE subscriptions ADD COLUMN wait_group_id TEXT NOT NULL DEFAULT ''")
 	s.dbExec("ALTER TABLE subscriptions ADD COLUMN expires_at DATETIME")
 	s.dbExec("ALTER TABLE subscriptions ADD COLUMN delete_on_match INTEGER NOT NULL DEFAULT 0")

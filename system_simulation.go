@@ -133,7 +133,7 @@ func (r *simulationRun) createEnvironment() error {
 			if r.subs[key] != nil {
 				continue
 			}
-			for _, binding := range systemAgentBindings(r.st.Doc, a) {
+			for _, binding := range systemAgentBindings(r.st.Doc, key, a) {
 				if binding.Type != "app" {
 					// Served from the scenario's mocks, see prepareTools.
 					continue

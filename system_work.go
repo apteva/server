@@ -105,6 +105,7 @@ type workFilter struct {
 	agent, install int64
 	open           bool
 	id, before     string
+	conversation   string
 	now            time.Time
 }
 
@@ -134,6 +135,10 @@ func (s *Store) listWork(ctx context.Context, pid string, f workFilter) (spec.Wo
 	}
 	if f.open {
 		query += " AND " + answerable
+	}
+	if f.conversation != "" {
+		query += " AND json_extract(envelope,'$.conversation')=?"
+		args = append(args, f.conversation)
 	}
 	if f.before != "" {
 		n, err := strconv.ParseInt(f.before, 10, 64)
@@ -200,7 +205,7 @@ func (x interactionRow) workItem(result, waits string, now time.Time) spec.WorkI
 	case x.state.Waiting != "":
 		v.Status, v.Waiting, v.Until = spec.WorkWaiting, x.state.Waiting, x.state.Until
 	case waits != "":
-		v.Status, v.Waiting = spec.WorkWaiting, "An answer from "+strings.ReplaceAll(waits, spec.Owner, "the owner")
+		v.Status, v.Waiting = spec.WorkWaiting, "An answer from "+strings.ReplaceAll(strings.ReplaceAll(waits, spec.Owner, "the owner"), "@", "")
 	case x.Lifecycle != "" || x.From == spec.Owner || len(x.state.Progress) > 0:
 		v.Status = spec.WorkWorking
 	default:
@@ -356,9 +361,13 @@ func (s *Server) acceptWork(ctx context.Context, pid string, actor interactionAc
 	if message == "" {
 		message = in.Title
 	}
+	work, err := s.store.threadWork(pid, actor.runID(), actor.agent.ID, actor.thread)
+	if err != nil {
+		return none, err
+	}
 	id := rand.Text()
 	x := interactionRow{Interaction: spec.Interaction{SimulationID: actor.runID(), ID: id, TraceID: systemDigest([]string{"work", id})[:32], Revision: st.Revision,
-		Action: "receive", From: spec.Owner, To: me, RecipientID: actor.agent.ID, Title: in.Title, Due: in.Due, Message: message, CreatedAt: systemNow()},
+		Action: "receive", From: spec.Owner, To: me, RecipientID: actor.agent.ID, Title: in.Title, Due: in.Due, Message: message, Conversation: work.Conversation, CreatedAt: systemNow()},
 		senderThread: "main", recipientThread: actor.thread, key: "accept-" + id, digest: systemDigest(in), state: rowState{Work: true, Due: in.Due}}
 	if _, err = s.reserveInteraction(ctx, pid, &x, x.key); err != nil {
 		return none, err

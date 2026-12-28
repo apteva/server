@@ -153,7 +153,7 @@ func (s *Store) ownerInbox(ctx context.Context, pid string) (spec.OwnerInbox, er
 	for _, x := range rows {
 		out.Requests = append(out.Requests, x.Interaction)
 	}
-	news, err := s.ownerNews(ctx, pid)
+	news, err := s.ownerNews(ctx, pid, nil)
 	out.Messages = news.Interactions
 	return out, err
 }

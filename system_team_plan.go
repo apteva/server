@@ -19,7 +19,7 @@ func addHandoffScenario(d *spec.System, c *spec.CreateSpecialist) {
 		Expect: []spec.Expectation{
 			{Critical: true, AgentDelegated: &spec.Pair{From: c.Parent, To: c.Key}},
 			{Critical: true, ResponseReceived: &spec.Pair{From: c.Key, To: c.Parent}},
-			{Critical: true, ResponseReceived: &spec.Pair{From: c.Parent, To: "@operator", Contains: strings.TrimSpace(c.ExpectedReply)}},
+			{Critical: true, ResponseReceived: &spec.Pair{From: c.Parent, To: spec.User, Contains: strings.TrimSpace(c.ExpectedReply)}},
 		},
 	}
 }

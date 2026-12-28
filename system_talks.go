@@ -1,0 +1,173 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"slices"
+	"strings"
+
+	spec "github.com/apteva/app-sdk/agentsystem"
+)
+
+// A conversation, such as customer=42, has a thread of its own in each agent
+// that works in it. So an agent answers one customer without the messages of
+// another in front of it, and one customer does not wait for the other.
+const talkPrefix = "talk-"
+
+const talkSchema = `
+CREATE INDEX IF NOT EXISTS system_conversations ON system_interactions(project_id,json_extract(envelope,'$.conversation'),seq) WHERE json_extract(envelope,'$.conversation') IS NOT NULL;
+CREATE INDEX IF NOT EXISTS system_received ON system_interactions(recipient_id,seq) WHERE recipient_id>0;
+`
+
+const talkDirective = `
+
+---
+[CONVERSATION]
+This thread handles one conversation. Its name is in the field conversation of the messages you get, for example customer=42. Your other conversations have threads of their own.
+- Use only what belongs to this conversation. Never repeat here what another customer, case or device told you.
+- Answer with ` + systemReplyTool + ` and the parent_id of the message. What you send to teammates stays in this conversation.
+- Do not pass the messages of this thread to the main thread or other threads.
+- With nothing left to do, call pace to sleep until the next message.
+[END CONVERSATION]`
+
+func talkThread(conversation string) string { return talkPrefix + systemDigest(conversation)[:32] }
+func isTalkThread(thread string) bool       { return strings.HasPrefix(thread, talkPrefix) }
+
+// openTalkThread makes sure that the thread exists. Core forgets nothing, but
+// it knows a thread only after its first message.
+func (s *Server) openTalkThread(a *Agent, thread string) error {
+	info := s.buildInstanceInfo(a.ID)
+	if info == nil || info.Port == 0 {
+		return errors.New("agent is not running")
+	}
+	names, err := s.resolver().ListMCPNames(*info)
+	if err != nil {
+		return err
+	}
+	// Only the main thread has a page of its own to write to.
+	names = slices.DeleteFunc(names, func(k string) bool { return k == "agent-output" || k == "apteva-agent-output" })
+	_, err = s.resolver().EnsureOpaqueThread(*info, thread, talkDirective, []string{"send", "spawn", "pace"}, names, false, nil, systemDigest([]any{talkDirective, names})[:32])
+	return err
+}
+
+// threadWork is what an agent works on in a thread, for a message that names
+// no parent. A thread of a conversation has one for good. Elsewhere it is only
+// known while exactly one thing is open.
+func (s *Store) threadWork(pid, run string, agent int64, thread string) (interactionRow, error) {
+	if isTalkThread(thread) {
+		x, err := scanInteraction(s.dbQueryRow(`SELECT `+interactionColumns+` FROM system_interactions WHERE project_id=? AND recipient_id=? AND recipient_thread=?
+ AND json_extract(envelope,'$.conversation') IS NOT NULL ORDER BY seq DESC LIMIT 1`, pid, agent, thread))
+		if errors.Is(err, sql.ErrNoRows) {
+			return x, deniedRoute()
+		}
+		if x.Status != "pending" {
+			x.Urgent = false
+		}
+		return x, err
+	}
+	id := s.openExchange(pid, run, agent, thread)
+	if id == "" {
+		return interactionRow{}, nil
+	}
+	x, err := s.interaction(pid, id)
+	x.Conversation = ""
+	return x, err
+}
+
+// chooseMember picks who of a group gets a piece of work: in a conversation the
+// agent that already knows it, else one that runs, has the least open work and
+// did not get any for the longest time.
+func (s *Server) chooseMember(ctx context.Context, pid string, st *systemState, run, key, conversation string, members []string) (string, error) {
+	const inRun = " AND coalesce(json_extract(envelope,'$.simulation_id'),'')=?"
+	ids := map[int64]string{}
+	for _, k := range members {
+		if a := st.Rows[k]; a != nil {
+			ids[a.ID] = k
+		}
+	}
+	last := func(where string, args ...any) (string, error) {
+		rows, err := s.store.dbQueryContext(ctx, "SELECT recipient_id FROM system_interactions WHERE project_id=? AND "+where+" ORDER BY seq DESC LIMIT 1000", append([]any{pid}, args...)...)
+		if err != nil {
+			return "", err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				return "", err
+			}
+			if k := ids[id]; k != "" {
+				return k, nil
+			}
+		}
+		return "", rows.Err()
+	}
+	// A repeated call goes to the same agent.
+	if k, err := last("source_key=?", key); k != "" || err != nil {
+		return k, err
+	}
+	if conversation != "" {
+		if k, err := last("json_extract(envelope,'$.conversation')=? AND recipient_id>0"+inRun, conversation, run); k != "" || err != nil {
+			return k, err
+		}
+	}
+	type load struct{ open, last int64 }
+	loads := map[string]load{}
+	for id, k := range ids {
+		var v load
+		if err := s.store.dbQueryRowContext(ctx, `SELECT coalesce(sum(`+answerable+`),0),coalesce(max(seq),0) FROM system_interactions
+ WHERE recipient_id=? AND project_id=? AND action IN ('receive','request','delegate')`+inRun, id, pid, run).Scan(&v.open, &v.last); err != nil {
+			return "", err
+		}
+		loads[k] = v
+	}
+	best, found := "", false
+	var bestLoad load
+	bestRuns := false
+	for _, k := range members {
+		v, ok := loads[k]
+		if !ok {
+			continue
+		}
+		runs := run != "" || handoffScope{}.canWork(s, st.Rows[k])
+		better := !found
+		switch {
+		case !found:
+		case runs != bestRuns:
+			better = runs
+		case v.open != bestLoad.open:
+			better = v.open < bestLoad.open
+		default:
+			better = v.last < bestLoad.last
+		}
+		if better {
+			best, bestLoad, bestRuns, found = k, v, runs, true
+		}
+	}
+	if !found {
+		return "", routeError{409, "no agent of this group exists yet"}
+	}
+	return best, nil
+}
+
+// prepare notes what the delivery of a message needs from the definition.
+func (x *interactionRow) prepare(st *systemState) {
+	x.wants = wantedResult(st, *x)
+	x.payers = nil
+	for _, k := range payersOf(st.Doc, x.To) {
+		if a := st.Rows[k]; a != nil {
+			x.payers = append(x.payers, a.ID)
+		}
+	}
+}
+
+// payersOf are the agents that added this one with a role of its own. It spends
+// their budget too.
+func payersOf(doc spec.System, agent string) []string {
+	var out []string
+	for k := doc.Agents[agent].SpendsFor; k != "" && !slices.Contains(out, k) && k != agent; k = doc.Agents[k].SpendsFor {
+		out = append(out, k)
+	}
+	return out
+}

@@ -104,7 +104,7 @@ func (s *Server) captureScenario(ctx context.Context, pid string, uid int64, in 
 					return out, deniedRoute()
 				}
 			}
-			root := spec.Interaction{ID: "input", ExecutionID: in.ExecutionID, RecipientID: in.AgentID, Action: "receive", From: "@operator", To: st.alias(in.AgentID), CreatedAt: at}
+			root := spec.Interaction{ID: "input", ExecutionID: in.ExecutionID, RecipientID: in.AgentID, Action: "receive", From: spec.User, To: st.alias(in.AgentID), CreatedAt: at}
 			root.Steps, e = s.store.interactionSteps(ctx, pid, root)
 			if e != nil {
 				return out, e
@@ -280,7 +280,8 @@ func (s *Server) draftFromHistory(pid string, st *systemState, in spec.CaptureRe
 			}
 			cap := ""
 			for _, k := range st.Doc.Agents[x.To].Capabilities {
-				name := systemAgentBindingMap(st.Doc)[k].Name
+				own, _ := st.Doc.Binding(x.To, k)
+				name := own.Name
 				if strings.HasPrefix(tool, k+"_") || name != "" && strings.HasPrefix(tool, name+"_") {
 					cap = k
 					break
@@ -328,7 +329,7 @@ func (s *Server) draftFromHistory(pid string, st *systemState, in spec.CaptureRe
 			warn("No final reply was recorded. Supply a fixture or test with a model.")
 		}
 	}
-	c.Expect = append(c.Expect, spec.Expectation{Critical: true, ResponseReceived: &spec.Pair{From: first.To, To: "@operator", Contains: captureText(in.Expected)}}, spec.Expectation{Critical: true, Edge: &spec.EdgeCheck{Count: 0}})
+	c.Expect = append(c.Expect, spec.Expectation{Critical: true, ResponseReceived: &spec.Pair{From: first.To, To: spec.User, Contains: captureText(in.Expected)}}, spec.Expectation{Critical: true, Edge: &spec.EdgeCheck{Count: 0}})
 	if in.Expected == "" {
 		warn("Specify an expected result to check the content of the reply.")
 	}

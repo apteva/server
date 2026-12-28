@@ -65,7 +65,13 @@ func projectBudgets(st *systemState) []budgetScope {
 		id := st.Rows[k].ID
 		all = append(all, id)
 		if b := st.Doc.Resolve(k).Budget; b != nil {
-			out = append(out, budgetScope{id, k, *b, []int64{id}})
+			members := []int64{id}
+			for _, other := range slices.Sorted(maps.Keys(st.Rows)) {
+				if slices.Contains(payersOf(st.Doc, other), k) {
+					members = append(members, st.Rows[other].ID)
+				}
+			}
+			out = append(out, budgetScope{id, k, *b, members})
 		}
 	}
 	if st.Doc.Policies != nil && st.Doc.Policies.Budget != nil && len(all) > 0 {
@@ -98,8 +104,8 @@ func (s *Store) budgetStates(pid string) (map[int64]budgetState, error) {
 
 // budgetFull says whether new work for an agent has to wait for its own budget
 // or the one of the project.
-func (s *Store) budgetFull(pid string, agent int64) (full bool, err error) {
-	err = s.dbQueryRow("SELECT EXISTS(SELECT 1 FROM system_budgets WHERE project_id=? AND agent_id IN (0,?) AND json_extract(state,'$.full')=1)", pid, agent).Scan(&full)
+func (s *Store) budgetFull(pid string, agents ...int64) (full bool, err error) {
+	err = s.dbQueryRow("SELECT EXISTS(SELECT 1 FROM system_budgets WHERE project_id=? AND agent_id IN (SELECT 0 UNION SELECT value FROM json_each(?)) AND json_extract(state,'$.full')=1)", pid, systemJSON(agents)).Scan(&full)
 	return full, err
 }
 func (s *Store) saveBudget(pid string, agent int64, v budgetState) error {
@@ -231,9 +237,12 @@ func (s *Server) followBudget(ctx context.Context, scope handoffScope, pid strin
 	if percent >= 100 {
 		if !v.Asked {
 			// The agent that used most asks for the project.
-			asker := slices.MaxFunc(b.members, func(x, y int64) int {
-				return b.Percent(each[x], 0) - b.Percent(each[y], 0)
-			})
+			asker := b.agent
+			if asker == 0 {
+				asker = slices.MaxFunc(b.members, func(x, y int64) int {
+					return b.Percent(each[x], 0) - b.Percent(each[y], 0)
+				})
+			}
 			if err := s.askBudget(ctx, pid, interactionActor{}, st, b, asker, used, v); err != nil {
 				return err
 			}

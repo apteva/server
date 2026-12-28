@@ -651,12 +651,13 @@ func writeAgentGrants(tx *sql.Tx, installID, instanceID int64, defaultEffect str
 	if _, err := tx.Exec(`DELETE FROM app_grants WHERE install_id = ? AND agent_id = ?`, installID, instanceID); err != nil {
 		return fmt.Errorf("delete: %w", err)
 	}
-	// An empty default leaves the current one alone.
+	// An empty default leaves the current one alone, and who approves stays.
 	policy := spec.PermissionSet{Default: defaultEffect}
-	if defaultEffect == "" {
-		if saved, err := readToolPolicy(tx.QueryRow(selectToolPolicy, instanceID, policyApp, installID)); err != nil {
-			return fmt.Errorf("read policy: %w", err)
-		} else if saved != nil {
+	if saved, err := readToolPolicy(tx.QueryRow(selectToolPolicy, instanceID, policyApp, installID)); err != nil {
+		return fmt.Errorf("read policy: %w", err)
+	} else if saved != nil {
+		policy.Approver = saved.Approver
+		if defaultEffect == "" {
 			policy.Default = saved.Default
 		}
 	}

@@ -432,6 +432,10 @@ func (s *Server) startManagedAgent(inst *Agent, providerEnv map[string]string, p
 		return coreRuntimeInfo{}, err
 	}
 	s.agentActivity(nil, inst, "started", "", 0)
+	select {
+	case s.agentStarted <- struct{}{}:
+	default:
+	}
 	return info, nil
 }
 
