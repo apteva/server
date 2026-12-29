@@ -131,3 +131,18 @@ func TestFireworksPolicyRejectsNonInferenceReadyAndRanksPreferredModel(t *testin
 		}
 	}
 }
+
+func TestConfiguredModelPrices(t *testing.T) {
+	table := map[string]modelPricing{}
+	for _, raw := range []string{"null", `{"m":{"input":2}}`, `{"m":{"input":-1,"output":2}}`, `{"m":null}`} {
+		if configureModelPrices(table, raw) == nil || len(table) != 0 {
+			t.Fatal("accepted invalid price", raw)
+		}
+	}
+	if err := configureModelPrices(table, `{"a":{"input":12,"output":24},"b":{"input":0,"output":0}}`); err != nil {
+		t.Fatal(err)
+	}
+	if len(table) != 2 || table["a"] != (modelPricing{input: 12, cached: 12, output: 24}) || table["b"] != (modelPricing{}) {
+		t.Fatal(table)
+	}
+}

@@ -307,6 +307,24 @@ func budgetFixture(t *testing.T, budget string) (*handoffTest, spec.Client, func
 		}
 }
 
+func TestCannotExtendAnUnpricedBudget(t *testing.T) {
+	h, _, use, check := budgetFixture(t, "{cost_usd: 1, period: day}")
+	use(h.files.ID, 10)
+	if v := check(); !v.Full || !v.Asked {
+		t.Fatal(v)
+	}
+	open, err := h.s.store.ownerRequests(t.Context(), h.pid, "", 0)
+	if err != nil || len(open) != 1 || !slices.Equal(open[0].Choices, []string{keepPaused}) {
+		t.Fatal(open, err)
+	}
+	if _, err := h.s.answerOwner(t.Context(), h.pid, interactionActor{user: 1}, spec.Answer{ID: open[0].ID, Message: continueBudget}, false); err == nil {
+		t.Fatal("extended an unpriced budget")
+	}
+	if v := check(); !v.Full || v.Extra != 0 {
+		t.Fatal(v)
+	}
+}
+
 func TestBudgetWarnsAsksPausesAndContinues(t *testing.T) {
 	h, c, use, check := budgetFixture(t, "{tokens: 1000, period: day}")
 	use(h.files.ID, 500)

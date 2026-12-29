@@ -365,6 +365,12 @@ func main() {
 		return
 	}
 
+	// Only the server operator can set rates, before telemetry starts.
+	if err := configureModelPrices(modelPricingTable, os.Getenv("APTEVA_MODEL_PRICES")); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+
 	hosted, err := enterHostedLifecycle()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "host lifecycle: %v\n", err)

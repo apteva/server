@@ -122,7 +122,10 @@ func (s *Server) answerOwner(ctx context.Context, pid string, actor interactionA
 		return none, routeError{409, "this request was cancelled"}
 	}
 	in.Message = strings.TrimSpace(in.Message)
+	budget, isBudget := budgetOfRequest(x)
 	switch {
+	case isBudget && in.Message == continueBudget && !slices.Contains(x.Choices, continueBudget):
+		return none, invalidRoute("cannot extend a budget with unknown model pricing")
 	case in.Decision != "" && in.Decision != "approve" && in.Decision != "reject":
 		return none, invalidRoute("choose approve or reject")
 	case x.Approval != nil && in.Decision == "":
@@ -149,7 +152,6 @@ func (s *Server) answerOwner(ctx context.Context, pid string, actor interactionA
 		return none, err
 	}
 	target := st.Rows[st.alias(x.SenderID)]
-	budget, isBudget := budgetOfRequest(x)
 	reply.state.Silent = viaCard || isBudget
 	if claimed {
 		if err = s.deliverInteraction(ctx, pid, &reply, target); err != nil {

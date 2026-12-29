@@ -215,6 +215,8 @@ Declare each event under its bound name. Payload schemas use the same subset as 
 
 Adding a member to a group with a project connection named using `{{member}}` can create the connection automatically for services that explicitly require no credentials. Preauthorize separate accounts for other members. Removing a creator also removes the dependents recorded during system hiring. This ownership record is separate from proposal authorship. Older agents without explicit ownership records remain independent.
 
+For a model with a locally negotiated price, the server operator can set `APTEVA_MODEL_PRICES` before startup. For example, `{"local-model":{"input":12,"output":24}}` sets USD per million tokens, counting cached input at the input rate. Use the model ID reported in telemetry. These overrides apply to every project on that server. Both nonnegative rates are required. Leave genuinely unknown models out of the map. A zero is an explicit declaration that those tokens are free. Use the same rates on restart.
+
 ### Running the portable conformance suite
 
 Use a clean export of `apteva/agent-system-spec` at `ee869a04979785ace372b2d7349bf98d309155e1`. Set `SPEC` to the export directory and `BIN` to a directory containing the matched Server and Core binaries. Run from the Server repository.
@@ -226,6 +228,8 @@ bash tools/agsys/build.sh "$SPEC" "$BIN/agsys-apteva"
 ```
 
 This build uses a Go overlay for the two Apteva adapter sources. The case files, assertions, control protocol and runner stay unchanged. The stock adapter discards event schemas and blocks named conversations, turn limits and cost budgets before deployment. Report results for the two adapters separately. A summary of “none failed” can include unsupported cases and behavioral differences.
+
+For spec versions with `usd_per_million` on local models, the adapter passes those rates to the isolated test server. Conflicting rates for one model ID stop startup. The owner can extend a metered budget once per decision. A budget with missing pricing stays paused.
 
 The adapter maps reasoning effort and imports local skill instructions from `SKILL.md` under an explicitly configured `APTEVA_SKILLS_DIR`. It does not execute skill scripts or fetch remote folders. The upstream CLI's live Apteva gate remains closed. The local HTTP control tests use scripted models and mock tools.
 

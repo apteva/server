@@ -76,7 +76,47 @@
 +	return string(data), nil
 --- a/driver.go
 +++ b/driver.go
-@@ -660,2 +660,21 @@
+@@ -135,0 +136,26 @@
++	// Older Local documents omit usd_per_million. Read the wire format so
++	// both revisions use the same adapter without inventing a zero price.
++	prices := map[string]json.RawMessage{}
++	for _, model := range s.Local.Models {
++		data, err := json.Marshal(model)
++		if err != nil {
++			return err
++		}
++		var m struct {
++			Price json.RawMessage `json:"usd_per_million"`
++		}
++		if err := json.Unmarshal(data, &m); err != nil {
++			return err
++		}
++		if previous, ok := prices[model.Model]; ok && !bytes.Equal(previous, m.Price) {
++			return fmt.Errorf("conflicting prices for model %q", model.Model)
++		}
++		prices[model.Model] = m.Price
++	}
++	for k, price := range prices {
++		if len(price) == 0 {
++			delete(prices, k)
++		}
++	}
++	data, _ := json.Marshal(prices)
++	d.cmd.Env = append(d.cmd.Env, "APTEVA_MODEL_PRICES="+string(data))
+@@ -587,0 +614 @@
++	Choices []string
+@@ -627,0 +655,10 @@
++	// Translate an owner's explicit budget decision to Apteva's choice.
++	// A missing price offers only Keep paused and can never be extended.
++	if slices.Equal(list[i].Choices, []string{"Continue", "Keep paused"}) && strings.Contains(list[i].Message, "reached its budget") {
++		switch strings.ToLower(strings.TrimSpace(m.Message)) {
++		case "yes":
++			m.Message = "Continue"
++		case "no":
++			m.Message = "Keep paused"
++		}
++	}
+@@ -660,2 +697,21 @@
 -	for _, k := range slices.Sorted(maps.Keys(d.setup.System.Agents)) {
 -		out = append(out, conformance.Agent{Name: k, Group: d.setup.System.GroupOf(k), Stopped: !on[d.agents[k]]})
 +	if err != nil {
