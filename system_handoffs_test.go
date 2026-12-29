@@ -2,10 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -316,4 +318,58 @@ func TestHandoffFollowUpUsesLiveCore(t *testing.T) {
 	if e := s.followUpHandoffs(t.Context(), handoffScope{idle: handoffIdle}); e != nil || len(got) != 2 || !strings.Contains(got[1], `"action":"remind"`) || !strings.Contains(got[1], systemReplyTool) {
 		t.Fatal(e, got)
 	}
+}
+
+func TestAnAgentReturnsToInterruptedWork(t *testing.T) {
+	h := newHandoffTest(t)
+	ask := func(key string) spec.Interaction {
+		return oneInteraction(t, h.s, h.pid, interactionActor{user: 1}, spec.Input{Action: "receive", Agent: "manager", Key: key, Message: key, Urgent: key == "fire"})
+	}
+	answer := func(x spec.Interaction) spec.Interaction {
+		return oneInteraction(t, h.s, h.pid, interactionActor{agent: h.manager}, spec.Input{Action: "reply", Parent: x.ID, Key: "answer-" + x.ID, Message: "Done"})
+	}
+	at := time.Now()
+	after := func(reply spec.Interaction) {
+		if err := h.s.resumeInterrupted(t.Context(), h.pid, reply.ID, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clean, fire := ask("clean"), ask("fire")
+	work := oneInteraction(t, h.s, h.pid, interactionActor{agent: h.manager}, spec.Input{Action: "delegate", To: "files", Parent: fire.ID, Key: "water", Message: "Bring water"})
+	reply := answer(fire)
+	after(reply) // It still waits for a teammate, who wakes it.
+	h.want(0, 0, clean, "pending")
+	oneInteraction(t, h.s, h.pid, interactionActor{agent: h.files}, spec.Input{Action: "reply", Parent: work.ID, Key: "brought", Message: "Here"})
+	h.exec("INSERT INTO telemetry(id,agent_id,thread_id,type,time,data) VALUES('t1',?,'main','llm.start',?,'{}')", h.manager.ID, handoffTime(at.Add(time.Second)))
+	after(reply) // It went on by itself.
+	h.want(0, 0, clean, "pending")
+	h.exec("DELETE FROM telemetry")
+	after(reply)
+	after(reply)
+	h.want(0, 1, clean, "pending")
+	if x := h.rows("notice")[0]; x.RecipientID != h.manager.ID || !strings.Contains(x.Message, clean.ID) {
+		t.Fatal(x)
+	}
+	// What came after the message that it answered still waits in its inbox.
+	first := ask("first")
+	answer(clean)
+	second := ask("second")
+	after(answer(first))
+	h.want(0, 1, second, "pending")
+}
+
+// A message to an agent that has a port but does not listen yet has not
+// arrived. It must not wait like one whose receipt got lost.
+func TestAMessageToAStartingAgentGoesOutAtOnce(t *testing.T) {
+	h := newHandoffTest(t)
+	h.wire.err = fmt.Errorf("core event: %w", syscall.ECONNREFUSED)
+	x := oneInteraction(t, h.s, h.pid, interactionActor{user: 1}, spec.Input{Action: "receive", Agent: "manager", Key: "early", Message: "Early"})
+	if x.Status != "delivering" || x.Problem != waitsForAgent {
+		t.Fatal(x.Status, x.Problem)
+	}
+	h.wire.err = nil
+	if err := h.s.followDeliveries(t.Context(), h.scope, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	h.want(0, 0, x, "pending")
 }

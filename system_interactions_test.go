@@ -20,6 +20,7 @@ type scriptedDelivery struct {
 	mu    sync.Mutex
 	calls []string
 	fail  bool
+	err   error
 }
 
 func (m *scriptedDelivery) Deliver(ctx context.Context, a *Agent, id, thread, msg string) (*sdk.AgentEventReceipt, error) {
@@ -28,6 +29,9 @@ func (m *scriptedDelivery) Deliver(ctx context.Context, a *Agent, id, thread, ms
 	m.calls = append(m.calls, fmt.Sprintf("%d:%s:%s:%s", a.ID, thread, id, msg))
 	if m.fail {
 		return nil, errors.New("ambiguous response containing private details")
+	}
+	if m.err != nil {
+		return nil, m.err
 	}
 	return &sdk.AgentEventReceipt{SourceEventID: id, Accepted: true, ExecutionID: "exe_" + id, ThreadID: thread}, nil
 }

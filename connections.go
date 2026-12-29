@@ -2326,10 +2326,12 @@ func executeIntegrationToolOnce(app *AppTemplate, tool *AppToolDef, credentials 
 	} else if tool.MCPTool != "" {
 		args := buildAuthBodyParams(app.Auth.BodyParams, credentials)
 		properties, _ := tool.InputSchema["properties"].(map[string]any)
-		for name := range properties {
-			value, present := input[name]
+		// A definition can leave the inputs of a tool to its server.
+		open := tool.InputSchema["additionalProperties"] == true
+		for name, value := range input {
+			_, listed := properties[name]
 			_, reserved := app.Auth.BodyParams[name]
-			if present && !reserved {
+			if (listed || open && !strings.HasPrefix(name, "_")) && !reserved {
 				args[name] = value
 			}
 		}

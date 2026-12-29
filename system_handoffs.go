@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"log"
 	"strings"
 	"time"
@@ -239,6 +241,55 @@ func (s *Server) followUpHandoff(ctx context.Context, scope handoffScope, st *sy
 	return s.sendFollowUp(ctx, st, x, spec.ActionRemind, "", x.RecipientID, x.recipientThread,
 		"You finished your turn without an answer to this "+handoffName(x.Action)+". Reply now with your result, or with outcome failed and the reason, via "+systemReplyTool+" with parent_id="+x.ID+
 			". The reply needs no approval. If you still wait for something, record it with system_work_update for a delegation, or end your turn with one short line that says so.")
+}
+
+// resumeDelay is how long an agent has to go on by itself after an answer.
+var resumeDelay = 2 * time.Second
+
+func (s *Server) followReply(ctx context.Context, pid, reply string, at time.Time) {
+	time.Sleep(resumeDelay)
+	if err := s.resumeInterrupted(ctx, pid, reply, at); err != nil {
+		log.Printf("[AGENT-EVENTS] resume after %s: %v", reply, err)
+	}
+}
+
+// resumeInterrupted tells an agent once to go on with a message that it left for
+// the one it just answered. The receipt of an answer does not wake an agent, so
+// its turn can end there with the earlier work half done.
+func (s *Server) resumeInterrupted(ctx context.Context, pid, reply string, at time.Time) error {
+	r, err := s.store.interaction(pid, reply)
+	if err != nil {
+		return err
+	}
+	x, err := scanInteraction(s.store.dbQueryRowContext(ctx, `SELECT `+interactionColumns+` FROM system_interactions
+ WHERE project_id=? AND recipient_id=? AND recipient_thread=? AND action IN ('receive','request','delegate') AND status='pending'
+ AND coalesce(json_extract(envelope,'$.simulation_id'),'')=? AND seq<(SELECT seq FROM system_interactions WHERE project_id=? AND id=?) ORDER BY seq DESC LIMIT 1`,
+		pid, r.SenderID, r.senderThread, r.SimulationID, pid, r.Parent))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil || x.state.Waiting != "" {
+		return err
+	}
+	// It is at work, or waits for somebody who will wake it.
+	var busy bool
+	if err := s.store.dbQueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM telemetry WHERE agent_id=? AND thread_id=? AND type IN ('llm.start','llm.done','tool.call') AND time>?)
+ OR EXISTS(SELECT 1 FROM system_interactions WHERE project_id=? AND sender_id=? AND sender_thread=? AND action IN ('request','delegate') AND `+answerable+`)`,
+		r.SenderID, r.senderThread, handoffTime(at), pid, r.SenderID, r.senderThread).Scan(&busy); err != nil || busy {
+		return err
+	}
+	var st *systemState
+	if x.SimulationID == "" {
+		if st, err = s.store.routingState(pid); err != nil {
+			return err
+		}
+	} else if run, ok := s.simulations.Load(x.SimulationID); ok {
+		st = run.(*simulationRun).st
+	} else {
+		return nil
+	}
+	return s.sendFollowUp(ctx, st, openHandoff{pid, x}, spec.ActionNotice, "resume", x.RecipientID, x.recipientThread,
+		"Another message came while you worked on "+x.ID+", and that one is still open. Go on with it where you stopped, and answer via "+systemReplyTool+" with parent_id="+x.ID+" if it asks for an answer. If nothing is left to do, end your turn.")
 }
 
 func handoffName(action string) string {

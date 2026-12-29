@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	sdk "github.com/apteva/app-sdk"
@@ -623,7 +624,9 @@ func (s *Server) deliverInteraction(ctx context.Context, pid string, x *interact
 		switch {
 		case full:
 			status, problem = "delivering", waitsForAgent
-		case e != nil && strings.Contains(e.Error(), "agent is not running"):
+		// An agent that just starts has a port before it listens. A refused
+		// connection means that nothing arrived.
+		case e != nil && (strings.Contains(e.Error(), "agent is not running") || errors.Is(e, syscall.ECONNREFUSED)):
 			status, problem = "delivering", waitsForAgent
 			if x.SimulationID != "" {
 				status, problem = "failed", legacyNotRunning

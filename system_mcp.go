@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/hmac"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	spec "github.com/apteva/app-sdk/agentsystem"
 )
@@ -505,6 +507,9 @@ func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []
 			var sent []spec.Interaction
 			if sent, e = s.interact(r.Context(), pid, actor, args.Input); e == nil {
 				result = receipt(sent)
+				if args.Action == "reply" && actor.agent != nil && len(sent) == 1 {
+					go s.followReply(context.WithoutCancel(r.Context()), pid, sent[0].ID, time.Now())
+				}
 			}
 		case addAgentTool:
 			result, e = s.hire(r.Context(), pid, actor, hire)
