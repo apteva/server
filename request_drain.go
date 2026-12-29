@@ -17,6 +17,10 @@ type requestDrain struct {
 	active   map[*http.Request]context.CancelFunc
 }
 
+// During shutdown Core may have finished a tool and still need to report
+// its result. Only the authenticated system handler can accept that reply.
+type finalSystemReplyOnly struct{}
+
 func newRequestDrain(next http.Handler) *requestDrain {
 	return &requestDrain{next: next, active: map[*http.Request]context.CancelFunc{}}
 }
@@ -29,6 +33,11 @@ func (d *requestDrain) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
 	if d.draining {
 		d.mu.Unlock()
+		if r.Method == http.MethodPost && r.URL.Path == systemMCPPath && requestFromLoopback(r) {
+			ctx := context.WithValue(r.Context(), finalSystemReplyOnly{}, true)
+			d.next.ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
 		w.Header().Set("Retry-After", "1")
 		http.Error(w, "server shutting down", http.StatusServiceUnavailable)
 		return

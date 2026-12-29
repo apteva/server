@@ -183,6 +183,12 @@ func (s *Server) handleSystemMCP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid RPC", 400)
 		return
 	}
+	if r.Context().Value(finalSystemReplyOnly{}) == true &&
+		(sim != nil || rpc.Method != "tools/call" || rpc.Params.Name != "system_reply" || r.URL.Query().Get(simulatedCapabilityParam) != "") {
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "server shutting down", http.StatusServiceUnavailable)
+		return
+	}
 	if len(body) > maxSystemCall && !takesFiles(rpc.Params.Name) {
 		http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
 		return

@@ -29,6 +29,8 @@ const (
 	// Core sometimes leaves a turn open that is long over. Without any sign of
 	// life for this long, the turn counts as ended.
 	handoffUnsettled = 5 * time.Minute
+	// Allow restarted workers to resume queued turns before a reminder.
+	handoffRestartGrace = time.Minute
 	// An agent that reported something after a reminder may get another one.
 	maxReminders = 3
 
@@ -132,8 +134,14 @@ func (s *Server) openHandoffs(scope handoffScope, now time.Time) ([]openHandoff,
 		return nil, err
 	}
 	rows.Close()
+	// During startup, include work whose active event Core just replayed.
+	// followUpHandoff still checks the delivery, dependencies and activity.
+	workCutoff := idle
+	if uptime := now.Sub(scope.since); scope.sim == nil && uptime >= handoffRestartGrace && uptime < scope.idle {
+		workCutoff = handoffTime(now.Add(-handoffRestartGrace))
+	}
 	work, err := s.store.workRows(`WHERE (?='' OR project_id=?) AND run_id=? AND install_id=0 AND worker_id>0
- AND (`+workOpenStatus+` AND problem='' AND updated_at<=? OR problem<>'' AND told=0) ORDER BY updated_at DESC LIMIT 500`, project, project, run, idle)
+ AND (`+workOpenStatus+` AND problem='' AND updated_at<=? OR problem<>'' AND told=0) ORDER BY updated_at DESC LIMIT 500`, project, project, run, workCutoff)
 	for _, w := range work {
 		out = append(out, openHandoff{w.project, w.asMessage()})
 	}
@@ -238,6 +246,7 @@ func (s *Server) followUpHandoff(ctx context.Context, scope handoffScope, st *sy
 		return err
 	}
 	reminded := w != nil && w.reminded
+	activeExecution := ""
 	for _, t := range trace {
 		if t.Parent == x.ID && t.Action == "reply" && w == nil {
 			return nil // The answer is on its way.
@@ -253,6 +262,9 @@ func (s *Server) followUpHandoff(ctx context.Context, scope handoffScope, st *sy
 			}
 			settled = false
 		case "delivered", "pending":
+			if w != nil && t.ID == message && t.Lifecycle == sdk.AgentEventActive {
+				activeExecution = t.ExecutionID
+			}
 			// It may not have finished reading its messages.
 			settled = settled && t.Lifecycle == sdk.AgentEventSettled
 		}
@@ -265,6 +277,25 @@ func (s *Server) followUpHandoff(ctx context.Context, scope handoffScope, st *sy
 	idle, need := now.Sub(last), scope.idle
 	if !settled {
 		need = max(need, handoffUnsettled)
+		// On restart Core can replay an active event. The write time is
+		// new, but the original telemetry timestamp identifies an interrupted
+		// turn. Give Core a quiet minute to resume before reminding once.
+		if activeExecution != "" && !reminded && scope.sim == nil && idle < need && now.Sub(scope.since) >= handoffRestartGrace {
+			start, _ := time.Parse(time.RFC3339Nano, x.CreatedAt)
+			if !start.IsZero() && start.Before(scope.since) {
+				var interrupted bool
+				err := s.store.dbQueryRow(`SELECT EXISTS(SELECT 1 FROM telemetry
+                    WHERE agent_id=? AND type=? AND time>=? AND time<?
+                    AND json_extract(data,'$.execution_id')=?)`,
+					x.RecipientID, sdk.AgentEventActive, handoffTime(start), handoffTime(scope.since), activeExecution).Scan(&interrupted)
+				if err != nil {
+					return err
+				}
+				if interrupted {
+					need = handoffRestartGrace
+				}
+			}
+		}
 	}
 	switch {
 	case agent == nil:

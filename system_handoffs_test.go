@@ -132,6 +132,70 @@ func (h *handoffTest) lifecycle(x spec.Interaction, kind, reason string) {
 }
 func (h *handoffTest) breaks(x spec.Interaction) { h.lifecycle(x, sdk.AgentEventError, "") }
 
+func TestSystemReplyWhileDraining(t *testing.T) {
+	h := newHandoffTest(t)
+	_, work := h.delegate("in-flight")
+	drain := newRequestDrain(http.HandlerFunc(h.s.handleSystemMCP))
+	drain.begin()
+	post := func(tool, token, addr string) int {
+		body := systemJSON(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{
+			"name": tool, "arguments": map[string]any{"key": "report", "_apteva_caller_thread": "main", "parent_id": work.ID, "message": "Ready", "outcome": "completed"},
+		}})
+		req := httptest.NewRequest("POST", systemMCPPath+"?mcp_token="+token, strings.NewReader(body))
+		req.RemoteAddr = addr
+		req.Header.Set("X-Apteva-Caller-Agent", itoa64(h.files.ID))
+		w := httptest.NewRecorder()
+		drain.ServeHTTP(w, req)
+		return w.Code
+	}
+	const local = "127.0.0.1:1234"
+	token := h.s.systemToken(h.files)
+	if post("system_send", token, local) != 503 || post("system_reply", "invalid", local) != 403 || post("system_reply", token, "192.0.2.1:1234") != 503 {
+		t.Fatal("draining must reject new work and unauthorized replies")
+	}
+	for range 2 {
+		if code := post("system_reply", token, local); code != 200 {
+			t.Fatalf("final reply returned %d", code)
+		}
+	}
+	if rows := h.rows("reply"); len(rows) != 1 || rows[0].Message != "Ready" {
+		t.Fatal("expected exactly one final reply")
+	}
+	h.want(0, 0, work, "completed")
+}
+
+func TestInterruptedWorkAfterServerRestart(t *testing.T) {
+	h := newHandoffTest(t)
+	_, work := h.delegate("queued")
+	h.exec("UPDATE system_interactions SET lifecycle=?,execution_id='old-turn' WHERE id=?", sdk.AgentEventActive, work.ID)
+	h.exec("UPDATE system_work_items SET created_at=?", handoffTime(time.Now().Add(-120*time.Second)))
+	h.event("active", "main", sdk.AgentEventActive, 110*time.Second)
+	h.exec(`UPDATE telemetry SET data='{"execution_id":"old-turn"}' WHERE id='active'`)
+	// The restart replays the original activation into the delivery record.
+	h.age(70 * time.Second)
+
+	// The usual five-minute guard still applies to an active live turn.
+	h.check()
+	h.want(0, 0, work, "pending")
+	h.scope.since = time.Now().Add(-30 * time.Second)
+	h.check()
+	h.want(0, 0, work, "pending")
+	h.scope.since = time.Now().Add(-75 * time.Second)
+	h.event("tool", "main", "tool.call", 70*time.Second)
+	h.check()
+	h.want(0, 0, work, "pending")
+	h.event("result", "main", "tool.result", time.Second)
+	h.check()
+	h.want(0, 0, work, "pending")
+	h.exec("DELETE FROM telemetry WHERE id IN ('tool','result')")
+	h.check()
+	h.check()
+	h.want(1, 0, work, "pending")
+	if len(h.rows("delegate")) != 1 || !strings.Contains(h.rows("remind")[0].Message, work.ID) {
+		t.Fatal("expected a reminder for the existing item, no second delivery")
+	}
+}
+
 func TestHandoffReminderNoticeAndLateReply(t *testing.T) {
 	h := newHandoffTest(t)
 	ask, work := h.delegate("work")
