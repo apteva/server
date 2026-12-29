@@ -123,7 +123,7 @@
     },
     {
       "name": "register_domain",
-      "description": "Register a new domain. ⚠️ This SPENDS REAL MONEY against your account balance. Requires complete WHOIS contact data for Registrant, Tech, Admin, and AuxBilling (Namecheap requires all four; reuse the same contact for all if appropriate).",
+      "description": "Register a domain. This SPENDS REAL MONEY. Check availability and pricing and obtain explicit purchase confirmation before calling. Supply Registrant, Tech, Admin and AuxBilling contacts. For .fr, verify eligibility, use one year, provide the applicable FRLegalType attributes and a distinct technical contact with TechOrganizationName, and set AddFreeWhoisguard and WGEnabled to 'no'.",
       "method": "POST",
       "path": "/?Command=namecheap.domains.create",
       "input_schema": {
@@ -132,7 +132,7 @@
           "DomainName": { "type": "string" },
           "Years": {
             "type": "integer",
-            "description": "Number of years (1-10)",
+            "description": "Registration term in years. Check get_tld_list for the allowed range. For .fr use exactly 1.",
             "default": 1
           },
           "PromotionCode": { "type": "string" },
@@ -143,12 +143,61 @@
           "AddFreeWhoisguard": {
             "type": "string",
             "enum": ["yes", "no"],
-            "default": "yes"
+            "description": "Request the domain privacy service. For .fr this must be 'no'."
           },
           "WGEnabled": {
             "type": "string",
             "enum": ["yes", "no"],
-            "default": "yes"
+            "description": "Enable the domain privacy service. For .fr this must be 'no'."
+          },
+          "FRLegalType": {
+            "type": "string",
+            "enum": ["Company", "Individual"],
+            "description": "Registrant type for .fr only. The registrant must reside or have its registered office in the EU, Iceland, Liechtenstein, Norway or Switzerland."
+          },
+          "FRRegistrantLegalId": {
+            "type": "string",
+            "description": "French company SIREN (9 digits) or SIRET (14 digits). Keep leading zeros."
+          },
+          "FRRegistrantTradeNumber": {
+            "type": "string",
+            "description": "European trademark number for an eligible company."
+          },
+          "FRRegistrantDunsNumber": {
+            "type": "string",
+            "description": "Nine-digit D-U-N-S number for a company headquartered in the EU."
+          },
+          "FRRegistrantLocalId": {
+            "type": "string",
+            "description": "Company identifier issued by an EEA country."
+          },
+          "FRRegistrantJoDateDec": {
+            "type": "string",
+            "description": "French association declaration date in YYYY-MM-DD format."
+          },
+          "FRRegistrantJoDatePub": {
+            "type": "string",
+            "description": "Journal officiel publication date in YYYY-MM-DD format."
+          },
+          "FRRegistrantJoNumber": {
+            "type": "string",
+            "description": "Journal officiel issue number for the association."
+          },
+          "FRRegistrantJoPage": {
+            "type": "string",
+            "description": "Journal officiel page containing the association announcement."
+          },
+          "FRRegistrantBirthDate": {
+            "type": "string",
+            "description": "Individual registrant's birth date in YYYY/MM/DD format."
+          },
+          "FRRegistrantBirthplace": {
+            "type": "string",
+            "description": "Individual registrant's country of birth. For a birth in France, include the city and postal code in the provider's birthplace value."
+          },
+          "RegistrantOrganizationName": {
+            "type": "string",
+            "description": "Legal name of the registrant organization. Leave blank for a .fr individual."
           },
           "RegistrantFirstName": { "type": "string" },
           "RegistrantLastName": { "type": "string" },
@@ -158,13 +207,17 @@
           "RegistrantPostalCode": { "type": "string" },
           "RegistrantCountry": {
             "type": "string",
-            "description": "ISO 3166-1 alpha-2 country code"
+            "description": "Uppercase ISO 3166-1 alpha-2 country code for the registrant’s residence or registered office."
           },
           "RegistrantPhone": {
             "type": "string",
             "description": "Format: +CC.NNNNNNNNNN (e.g. +1.5551234567)"
           },
           "RegistrantEmailAddress": { "type": "string" },
+          "TechOrganizationName": {
+            "type": "string",
+            "description": "Required for .fr, including individual registrations. The technical contact must differ from the registrant."
+          },
           "TechFirstName": { "type": "string" },
           "TechLastName": { "type": "string" },
           "TechAddress1": { "type": "string" },
@@ -208,7 +261,88 @@
           "AuxBillingFirstName", "AuxBillingLastName", "AuxBillingAddress1",
           "AuxBillingCity", "AuxBillingStateProvince", "AuxBillingPostalCode",
           "AuxBillingCountry", "AuxBillingPhone", "AuxBillingEmailAddress"
-        ]
+        ],
+        "if": {
+          "required": ["DomainName"],
+          "properties": { "DomainName": { "type": "string", "pattern": "\\.[Ff][Rr]\\.?\\s*$" } }
+        },
+        "then": {
+          "required": ["FRLegalType", "TechOrganizationName", "AddFreeWhoisguard", "WGEnabled"],
+          "properties": {
+            "Years": { "const": 1 },
+            "AddFreeWhoisguard": { "const": "no", "default": "no" },
+            "WGEnabled": { "const": "no", "default": "no" },
+            "TechOrganizationName": { "type": "string", "pattern": "\\S" },
+            "RegistrantCountry": {
+              "enum": [
+                "AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR",
+                "DE", "GR", "HU", "IE", "IT", "LV", "LT", "LU", "MT", "NL",
+                "PL", "PT", "RO", "SK", "SI", "ES", "SE", "CH", "IS", "LI", "NO"
+              ]
+            }
+          },
+          "if": { "properties": { "FRLegalType": { "const": "Individual" } } },
+          "then": {
+            "required": ["FRRegistrantBirthDate", "FRRegistrantBirthplace"],
+            "properties": {
+              "RegistrantOrganizationName": { "type": "string", "maxLength": 0 },
+              "FRRegistrantBirthDate": {"type": "string", "pattern": "^[0-9]{4}/(0[1-9]|1[0-2])/(0[1-9]|[12][0-9]|3[01])$"},
+              "FRRegistrantBirthplace": {"type": "string", "pattern": "\\S", "not": {"pattern": "^\\s*[Ff][Rr]([Aa][Nn][Cc][Ee])?\\s*$"}}
+            },
+            "patternProperties": { "^FRRegistrant(LegalId|TradeNumber|DunsNumber|LocalId|Jo)": false }
+          },
+          "else": {
+            "allOf": [
+              {
+                "properties": {
+                  "FRRegistrantBirthDate": false,
+                  "FRRegistrantBirthplace": false,
+                  "FRRegistrantLegalId": {"type": "string", "pattern": "^[0-9]{9}([0-9]{5})?$"},
+                  "FRRegistrantTradeNumber": {"type": "string", "pattern": "\\S"},
+                  "FRRegistrantDunsNumber": {"type": "string", "pattern": "^[0-9]{9}$"},
+                  "FRRegistrantLocalId": {"type": "string", "pattern": "\\S"},
+                  "FRRegistrantJoDateDec": {"type": "string", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"},
+                  "FRRegistrantJoDatePub": {"type": "string", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"},
+                  "FRRegistrantJoNumber": {"type": "string", "pattern": "\\S"},
+                  "FRRegistrantJoPage": {"type": "string", "pattern": "\\S"}
+                }
+              },
+              {
+                "anyOf": [
+                  { "required": ["FRRegistrantLegalId"] },
+                  { "required": ["FRRegistrantTradeNumber"] },
+                  { "required": ["FRRegistrantDunsNumber"] },
+                  { "required": ["FRRegistrantLocalId"] },
+                  { "required": ["FRRegistrantJoDateDec"] }
+                ]
+              },
+              {
+                "if": {
+                  "anyOf": [
+                    { "required": ["FRRegistrantJoDateDec"] },
+                    { "required": ["FRRegistrantJoDatePub"] },
+                    { "required": ["FRRegistrantJoNumber"] },
+                    { "required": ["FRRegistrantJoPage"] }
+                  ]
+                },
+                "then": {
+                  "required": ["FRRegistrantJoDateDec", "FRRegistrantJoDatePub", "FRRegistrantJoNumber", "FRRegistrantJoPage"]
+                }
+              },
+              {
+                "if": { "required": ["FRRegistrantDunsNumber"] },
+                "then": { "properties": { "RegistrantCountry": { "not": { "enum": ["CH", "IS", "LI", "NO"] } } } }
+              }
+            ]
+          }
+        },
+        "else": {
+          "properties": {
+            "AddFreeWhoisguard": { "default": "yes" },
+            "WGEnabled": { "default": "yes" }
+          },
+          "patternProperties": { "^FR(LegalType|Registrant)": false }
+        }
       }
     },
     {
