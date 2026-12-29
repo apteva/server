@@ -99,12 +99,18 @@ func (s *Server) systemAudienceFor(a *Agent, pid string, sim *simulationRun) sys
 	return participantTools
 }
 
+// The caller thread comes from Core. A conversation may work on its own
+// interactions, never manage the project or inspect another team's trials.
+func (op systemOperation) conversationAllowed() bool {
+	return op.family == interactionOps && op.tool.Name != addAgentTool && op.tool.Name != removeAgentTool
+}
+
 // Caller-supplied names are resolved before dispatch, including on direct calls
 // from clients that cache tools/list. Mocks are scoped to a single sandbox.
 func (s *Server) dispatchSystemTool(w http.ResponseWriter, r *http.Request, body []byte, rpc systemRPC, pid string, a *Agent, sim *simulationRun, thread string) bool {
 	role := s.systemAudienceFor(a, pid, sim)
 	op, ok := systemCatalogs[role].byName[rpc.Params.Name]
-	if !ok || op.family == definitionOps {
+	if !ok || op.family == definitionOps || (isTalkThread(thread) && !op.conversationAllowed()) {
 		return false
 	}
 	rpc.Params.Name = op.tool.Name

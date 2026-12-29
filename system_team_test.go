@@ -720,3 +720,21 @@ func TestDrainLeavesToolUntilCoreStops(t *testing.T) {
 		t.Fatal("tool did not stop")
 	}
 }
+
+func TestConversationOperations(t *testing.T) {
+	for _, role := range []systemAudience{participantTools, architectTools, sandboxTools} {
+		catalog := systemCatalogs[role]
+		for name, op := range catalog.byName {
+			switch name {
+			case "system_history", "system_reply", "system_work", "system_work_update", "system_send", "system_request", "system_delegate", "system_receive", "system_relationships", systemReadTool:
+				if !op.conversationAllowed() {
+					t.Errorf("conversation lost %s", name)
+				}
+			default:
+				if op.conversationAllowed() {
+					t.Errorf("conversation may use project operation %s", name)
+				}
+			}
+		}
+	}
+}

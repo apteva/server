@@ -493,7 +493,7 @@ func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []
 			}
 		case "system_history":
 			if actor.sim != nil {
-				result, e = actor.sim.history(id, args.Trace)
+				result, e = actor.sim.history(id, args.Trace, conversation)
 			} else {
 				result, e = s.store.filteredInteractionHistory(r.Context(), pid, args.Trace, args.Before, id, 0, conversation)
 			}

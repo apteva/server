@@ -16,7 +16,7 @@ import (
 
 func (r *simulationRun) collect() error {
 	report := &r.report
-	trace, e := r.history(0, "")
+	trace, e := r.history(0, "", "")
 	if e != nil {
 		return e
 	}

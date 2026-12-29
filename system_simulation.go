@@ -321,7 +321,7 @@ func (r *simulationRun) execute() error {
 	r.ready.Store(true)
 	return r.playInputs()
 }
-func (r *simulationRun) history(agent int64, trace string) ([]spec.Interaction, error) {
+func (r *simulationRun) history(agent int64, trace, conversation string) ([]spec.Interaction, error) {
 	rows, e := r.s.store.dbQuery("SELECT "+interactionColumns+" FROM system_interactions WHERE project_id=? AND json_extract(envelope,'$.simulation_id')=? ORDER BY seq LIMIT 1001", r.pid, r.id)
 	if e != nil {
 		return nil, e
@@ -332,6 +332,9 @@ func (r *simulationRun) history(agent int64, trace string) ([]spec.Interaction, 
 		x, e := scanInteraction(rows)
 		if e != nil {
 			return nil, e
+		}
+		if conversation != "" && x.Conversation != conversation {
+			continue
 		}
 		if (agent == 0 || x.SenderID == agent || x.RecipientID == agent) && (trace == "" || x.TraceID == trace) {
 			out = append(out, x.Interaction)
