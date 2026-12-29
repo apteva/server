@@ -390,20 +390,14 @@ func (s *Server) releaseBudget(ctx context.Context, pid string, agent int64, v *
 	if !v.Asked {
 		return nil
 	}
-	x, err := scanInteraction(s.store.dbQueryRow("SELECT "+interactionColumns+" FROM system_interactions WHERE project_id=? AND source_key=? AND "+answerable, pid, budgetRequestKey(agent, v.Start, v.Extra)+"-0"))
+	x, err := scanInteraction(s.store.dbQueryRow("SELECT "+interactionColumns+" FROM system_interactions WHERE project_id=? AND source_key=? AND "+openQuestion, pid, budgetRequestKey(agent, v.Start, v.Extra)+"-0"))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if _, err = s.store.dbExec("UPDATE system_interactions SET status=?,problem='',state=json_set(state,'$.reason',?),updated_at=? WHERE id=? AND "+answerable, spec.StatusCancelled, reason, systemNow(), x.ID); err != nil {
-		return err
-	}
-	x.Status, x.Problem = spec.StatusCancelled, ""
-	s.notifyInteraction(pid, x.Interaction, false)
-	s.settleCard(x, "", "", 0)
-	return nil
+	return s.withdraw(ctx, nil, pid, x, reason)
 }
 
 const budgetReleased = "The budget allows work again, so the last budget warning no longer applies. Go on with your open work."

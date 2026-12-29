@@ -14,7 +14,7 @@ const (
 // Every other revision is a snapshot the server took of a manual change.
 const deployedVersion = `(reason IN ('Applied system definition','` + packageReason + `') OR reason LIKE 'Approved proposal %' OR reason LIKE 'Automatically applied proposal %' OR reason LIKE 'Restored revision %')`
 
-// cleanSystemHistory bounds agent messages, test reports and automatic
+// cleanSystemHistory bounds agent messages, work, approvals, test reports and automatic
 // versions. It never removes anything still open or still referenced.
 func (s *Store) cleanSystemHistory(now time.Time, maxAge time.Duration) error {
 	cutoff := now.Add(-maxAge).UTC().Format(time.RFC3339Nano)
@@ -33,8 +33,22 @@ func (s *Store) cleanSystemHistory(now time.Time, maxAge time.Duration) error {
 	if err := repeat(`DELETE FROM system_interactions WHERE seq IN (
  SELECT i.seq FROM system_interactions i WHERE i.updated_at<? AND NOT EXISTS(
   SELECT 1 FROM system_interactions t WHERE t.project_id=i.project_id AND t.trace_id=i.trace_id
-  AND (t.updated_at>=? OR t.status IN ('pending','delivering','unknown'))) LIMIT ?)`, cutoff, cutoff, maxRetentionBatch); err != nil {
+  AND (t.updated_at>=? OR t.status IN ('pending','delivering','unknown')))
+  AND NOT EXISTS(SELECT 1 FROM system_work_items w WHERE w.project_id=i.project_id AND w.trace_id=i.trace_id AND (w.updated_at>=? OR w.`+workOpenStatus+`))
+  AND NOT EXISTS(SELECT 1 FROM system_approvals a WHERE a.project_id=i.project_id AND a.trace_id=i.trace_id AND a.status='waiting') LIMIT ?)`, cutoff, cutoff, cutoff, maxRetentionBatch); err != nil {
 		return err
+	}
+	// Work and approvals go once the messages about them are gone.
+	for _, table := range []string{"system_work_items", "system_approvals"} {
+		age, open := "updated_at", workOpenStatus
+		if table == "system_approvals" {
+			age, open = "max(created_at,decided_at,used_at)", "status='waiting'"
+		}
+		if err := repeat(`DELETE FROM `+table+` WHERE seq IN (SELECT w.seq FROM `+table+` w WHERE `+age+`<? AND NOT `+open+`
+ AND NOT EXISTS(SELECT 1 FROM system_interactions t WHERE t.project_id=w.project_id AND t.trace_id=w.trace_id)
+ AND NOT EXISTS(SELECT 1 FROM system_work_items o WHERE o.project_id=w.project_id AND o.trace_id=w.trace_id AND o.`+workOpenStatus+`) LIMIT ?)`, cutoff, maxRetentionBatch); err != nil {
+			return err
+		}
 	}
 	// Reports keep their own copy of a test run's messages. This catches runs
 	// that a restart interrupted.
@@ -42,6 +56,11 @@ func (s *Store) cleanSystemHistory(now time.Time, maxAge time.Duration) error {
  SELECT i.seq FROM system_interactions i WHERE json_extract(i.envelope,'$.simulation_id') IS NOT NULL AND NOT EXISTS(
   SELECT 1 FROM system_simulations r WHERE r.id=json_extract(i.envelope,'$.simulation_id') AND r.status='running') LIMIT ?)`, maxRetentionBatch); err != nil {
 		return err
+	}
+	for _, table := range []string{"system_work_items", "system_approvals"} {
+		if err := repeat(`DELETE FROM `+table+` WHERE seq IN (SELECT seq FROM `+table+` WHERE run_id<>'' AND run_id NOT IN (SELECT id FROM system_simulations WHERE status='running') LIMIT ?)`, maxRetentionBatch); err != nil {
+			return err
+		}
 	}
 	if err := repeat(`WITH used(id) AS (
  SELECT json_extract(t.value,'$.run.id') FROM system_evaluations e,json_each(e.report,'$.results') t
@@ -70,7 +89,10 @@ func (r *simulationRun) dropMessages() {
 	if r.report.Status == "running" {
 		return
 	}
-	if _, err := r.s.store.dbExec(`DELETE FROM system_interactions WHERE json_extract(envelope,'$.simulation_id')=? AND project_id=?`, r.id, r.pid); err != nil {
-		log.Printf("simulation %s message clean-up failed: %v", r.id, err)
+	for _, query := range []string{`DELETE FROM system_interactions WHERE json_extract(envelope,'$.simulation_id')=? AND project_id=?`,
+		`DELETE FROM system_work_items WHERE run_id=? AND project_id=?`, `DELETE FROM system_approvals WHERE run_id=? AND project_id=?`} {
+		if _, err := r.s.store.dbExec(query, r.id, r.pid); err != nil {
+			log.Printf("simulation %s message clean-up failed: %v", r.id, err)
+		}
 	}
 }

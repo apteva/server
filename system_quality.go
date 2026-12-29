@@ -89,6 +89,11 @@ func (r *simulationRun) reviewEvidence() (string, error) {
 	for _, x := range r.report.Trace {
 		trace = append(trace, interaction{x.From, x.To, x.Action, x.Status, x.Outcome, x.Message})
 	}
+	type task struct{ Title, Owner, Requester, Status, Problem string }
+	work := make([]task, 0, len(r.report.Work))
+	for _, w := range r.report.Work {
+		work = append(work, task{w.Title, w.Owner, w.Requester, w.Status, w.Problem})
+	}
 	tools := slices.Clone(r.report.Tools)
 	for i := range tools {
 		tools[i].ExecutionID = ""
@@ -97,7 +102,7 @@ func (r *simulationRun) reviewEvidence() (string, error) {
 		"criteria": r.review.Policy.Criteria, "rubric": r.review.Policy.Rubric,
 		"scenario_rubric": r.c.Judge, "task": append([]spec.ScenarioInput{r.c.Input}, r.c.Timeline...),
 		"agent_instructions": instructions, "answer": r.report.Answer,
-		"interactions": trace, "tools": tools, "checks": r.report.Checks,
+		"interactions": trace, "work": work, "tools": tools, "checks": r.report.Checks,
 	}
 	data := systemJSON(fields)
 	if len(data) > 128<<10 {

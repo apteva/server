@@ -379,8 +379,8 @@ func TestHiredAgents(t *testing.T) {
 		t.Fatal(st.Doc.Groups)
 	}
 	h.check()
-	if got := h.row(work.ID); got.Status != spec.StatusUnanswered {
-		t.Fatal(got.Status)
+	if got := h.work(work.ID); spec.WorkFinal(got.Status) || !strings.Contains(got.Problem, "no longer exists") {
+		t.Fatal(got)
 	}
 	text, _ := st.Doc.YAML()
 	if !strings.Contains(text, "count: 0") {
@@ -426,7 +426,7 @@ func TestScheduleOfAGroup(t *testing.T) {
 	}
 	applyOffice(t, h.c, h.pid, siteTest+one)
 	h.load()
-	if got := fire(); len(got) != 4 || got[3].Group != "drone" || !got[3].state.Work {
+	if got := fire(); len(got) != 4 || got[3].Group != "drone" || !got[3].handsOver() {
 		t.Fatal(got)
 	}
 	if got := fire(); len(got) != 4 {
@@ -517,7 +517,7 @@ func TestEventsOfAGroup(t *testing.T) {
 	h.post(path, "?event=other", `{"kind":"car","customer":42}`)
 	h.post(path, "?event=call", `{"kind":"bus","customer":42}`)
 	got := h.handoffTest.rows("receive")
-	if len(got) != 3 || got[0].Conversation != "customer=42" || got[0].To != got[2].To || got[0].To == got[1].To || got[0].From != spec.Events || !got[0].state.Work ||
+	if len(got) != 3 || got[0].Conversation != "customer=42" || got[0].To != got[2].To || got[0].To == got[1].To || got[0].From != spec.Events || !got[0].handsOver() ||
 		!strings.HasPrefix(got[0].Message, "Answer it.") || !strings.Contains(got[0].Message, `"customer":42`) {
 		t.Fatal(got)
 	}

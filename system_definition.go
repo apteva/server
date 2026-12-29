@@ -27,6 +27,9 @@ func (s *Store) migrateProjectSystems() error {
  reason TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
  PRIMARY KEY(project_id,revision));` + interactionSchema + deliverySchema + systemFileSchema + testsSchema + proposalSchema + evaluationSchema)
 	if err == nil {
+		_, err = s.dbExec(approvalSchema)
+	}
+	if err == nil {
 		err = s.migrateWork()
 	}
 	if err == nil {

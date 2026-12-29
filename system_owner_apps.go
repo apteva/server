@@ -181,7 +181,7 @@ func (s *Server) askForApp(ctx context.Context, pid string, install int64, app *
 	// A repeated question must still return the first one, so only new ones count.
 	var known, open int
 	if err = s.store.dbQueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM system_interactions WHERE project_id=? AND source_key=?),
- (SELECT count(*) FROM system_interactions WHERE project_id=? AND sender_id=0 AND recipient_id=0 AND action='request' AND json_extract(envelope,'$.install_id')=? AND `+answerable+`)`,
+ (SELECT count(*) FROM system_interactions WHERE project_id=? AND sender_id=0 AND recipient_id=0 AND action='request' AND json_extract(envelope,'$.install_id')=? AND `+openQuestion+`)`,
 		pid, x.key, pid, install).Scan(&known, &open); err != nil {
 		return none, err
 	}
@@ -215,7 +215,38 @@ func (s *Server) withdrawQuestion(ctx context.Context, pid string, install int64
 	if x.Status == spec.StatusCancelled {
 		return nil
 	}
-	return s.cancelWork(ctx, pid, interactionActor{install: install}, x, reason)
+	return s.withdraw(ctx, nil, pid, x, reason)
+}
+
+// withdraw closes a question that needs no answer any more.
+func (s *Server) withdraw(ctx context.Context, st *systemState, pid string, x interactionRow, reason string) error {
+	res, err := s.store.dbExec("UPDATE system_interactions SET status=?,problem='',state=json_set(state,'$.reason',?),updated_at=? WHERE project_id=? AND id=? AND "+openQuestion, spec.StatusCancelled, reason, systemNow(), pid, x.ID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return errors.Join(err, routeError{409, "this question is already answered"})
+	}
+	s.questionClosed(ctx, st, pid, x, reason)
+	return nil
+}
+
+// questionClosed takes a withdrawn question out of the inbox, or tells the agent
+// that was asked.
+func (s *Server) questionClosed(ctx context.Context, st *systemState, pid string, x interactionRow, reason string) {
+	x.Status, x.Problem = spec.StatusCancelled, ""
+	if x.Approval != nil {
+		x.Status = "delivered"
+	}
+	s.notifyInteraction(pid, x.Interaction, false)
+	if x.RecipientID == 0 {
+		s.settleCard(x, "", "", 0)
+		s.settleQuestion(x)
+		return
+	}
+	if err := s.sendFollowUp(ctx, st, openHandoff{pid, x}, spec.ActionNotice, "cancel", x.RecipientID, x.recipientThread, "The question "+x.ID+" needs no answer any more. Reason: "+reason); err != nil {
+		log.Printf("[AGENT-EVENTS] withdraw question %s: %v", x.ID, err)
+	}
 }
 
 // notifyOwners puts a question of an app in the bell of everyone who can answer

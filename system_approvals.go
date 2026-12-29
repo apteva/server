@@ -1,0 +1,185 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strconv"
+	"time"
+
+	spec "github.com/apteva/app-sdk/agentsystem"
+)
+
+// An approval is one exact tool call that waits for a person, and what was
+// decided. The gate reads only this table. The messages that ask for it and
+// bring the decision are ordinary messages.
+
+const approvalSchema = `
+CREATE TABLE IF NOT EXISTS system_approvals(
+ seq INTEGER PRIMARY KEY AUTOINCREMENT,
+ project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+ id TEXT NOT NULL UNIQUE,
+ run_id TEXT NOT NULL DEFAULT '',
+ scope TEXT NOT NULL,
+ agent_id INTEGER NOT NULL,
+ agent TEXT NOT NULL,
+ approver TEXT NOT NULL,
+ capability TEXT NOT NULL,
+ tool TEXT NOT NULL,
+ arguments TEXT NOT NULL DEFAULT '',
+ conversation TEXT NOT NULL DEFAULT '',
+ trace_id TEXT NOT NULL,
+ work_id TEXT NOT NULL DEFAULT '',
+ status TEXT NOT NULL,
+ note TEXT NOT NULL DEFAULT '',
+ decided_by INTEGER NOT NULL DEFAULT 0,
+ created_at TEXT NOT NULL,
+ decided_at TEXT NOT NULL DEFAULT '',
+ used_at TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS system_approval_scope ON system_approvals(project_id,scope,seq);
+CREATE INDEX IF NOT EXISTS system_approval_list ON system_approvals(project_id,run_id,seq);
+CREATE INDEX IF NOT EXISTS system_approval_trace ON system_approvals(project_id,trace_id);
+CREATE INDEX IF NOT EXISTS system_approval_work ON system_approvals(work_id) WHERE work_id<>'';
+`
+
+const approvalColumns = `seq,id,agent_id,agent,approver,capability,tool,arguments,conversation,trace_id,work_id,status,note,decided_by,created_at,decided_at,used_at`
+
+func scanApproval(row interface{ Scan(...any) error }) (seq int64, a spec.ApprovalRecord, err error) {
+	var args string
+	if err = row.Scan(&seq, &a.ID, &a.AgentID, &a.Agent, &a.Approver, &a.Capability, &a.Tool, &args, &a.Conversation, &a.TraceID, &a.WorkID, &a.Status, &a.Note, &a.DecidedBy, &a.CreatedAt, &a.DecidedAt, &a.UsedAt); err == nil && args != "" {
+		err = json.Unmarshal([]byte(args), &a.Arguments)
+	}
+	return
+}
+
+// addApproval belongs to the message that asks for it.
+func addApproval(tx *sql.Tx, pid, scope string, x *interactionRow) error {
+	_, err := tx.Exec(`INSERT INTO system_approvals(project_id,id,run_id,scope,agent_id,agent,approver,capability,tool,arguments,conversation,trace_id,work_id,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'waiting',?)`,
+		pid, x.ID, x.SimulationID, scope, x.SenderID, x.From, x.To, x.Approval.Capability, x.Approval.Tool, optionalJSON(x.Approval.Arguments, x.Approval.Arguments == nil), x.Conversation, x.TraceID, x.WorkID, x.CreatedAt)
+	return err
+}
+
+// lastApproval is the latest one for exactly the same call, if there is any.
+func (s *Store) lastApproval(pid, scope string) (*spec.ApprovalRecord, error) {
+	_, a, err := scanApproval(s.dbQueryRow("SELECT "+approvalColumns+" FROM system_approvals WHERE project_id=? AND scope=? ORDER BY seq DESC LIMIT 1", pid, scope))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return &a, err
+}
+
+// useApproval lets one call through. Only the first of two calls gets it.
+func (s *Store) useApproval(id string) (bool, error) {
+	res, err := s.dbExec("UPDATE system_approvals SET used_at=? WHERE id=? AND status='approved' AND used_at=''", systemNow(), id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+func decideApproval(tx *sql.Tx, id, status, note string, user int64) error {
+	res, err := tx.Exec("UPDATE system_approvals SET status=?,note=?,decided_by=?,decided_at=? WHERE id=? AND status='waiting'", status, note, user, systemNow(), id)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return errors.Join(err, conflictRoute())
+	}
+	return nil
+}
+
+func (s *Store) approvalStatus(id string) (status string, err error) {
+	err = s.dbQueryRow("SELECT status FROM system_approvals WHERE id=?", id).Scan(&status)
+	return
+}
+
+// showApprovals adds to messages that ask for an approval how it stands.
+func (s *Store) showApprovals(ctx context.Context, list []spec.Interaction) error {
+	ids := []string{}
+	for _, x := range list {
+		if x.Approval != nil {
+			ids = append(ids, x.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := s.dbQueryContext(ctx, "SELECT id,status FROM system_approvals WHERE id IN (SELECT value FROM json_each(?))", systemJSON(ids))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	found := map[string]string{}
+	for rows.Next() {
+		var id, status string
+		if err = rows.Scan(&id, &status); err != nil {
+			return err
+		}
+		found[id] = status
+	}
+	for _, x := range list {
+		if x.Approval != nil {
+			x.Approval.Status = found[x.ID]
+		}
+	}
+	return rows.Err()
+}
+
+const approvalsPerPage = 50
+
+// handleApprovals lists approvals for the owner. Others see those they decide.
+func (s *Server) handleApprovals(w http.ResponseWriter, r *http.Request, pid string, uid int64) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "GET required", http.StatusMethodNotAllowed)
+		return
+	}
+	own, err := s.ownAddresses(pid, uid)
+	if err != nil {
+		writeRouteError(w, err)
+		return
+	}
+	before := int64(1) << 62
+	if raw := r.URL.Query().Get("before"); raw != "" {
+		if before, err = strconv.ParseInt(raw, 10, 64); err != nil || before <= 0 {
+			writeRouteError(w, invalidRoute("invalid cursor"))
+			return
+		}
+	}
+	rows, err := s.store.dbQueryContext(r.Context(), "SELECT "+approvalColumns+" FROM system_approvals WHERE project_id=? AND run_id='' AND seq<? AND (? OR approver IN (SELECT value FROM json_each(?))) ORDER BY seq DESC LIMIT ?",
+		pid, before, own == nil, systemJSON(append([]string{}, own...)), approvalsPerPage+1)
+	if err != nil {
+		writeRouteError(w, err)
+		return
+	}
+	defer rows.Close()
+	out := spec.Approvals{Approvals: []spec.ApprovalRecord{}}
+	var last int64
+	for rows.Next() {
+		if len(out.Approvals) == approvalsPerPage {
+			out.Next = strconv.FormatInt(last, 10)
+			break
+		}
+		seq, a, err := scanApproval(rows)
+		if err != nil {
+			writeRouteError(w, err)
+			return
+		}
+		last = seq
+		out.Approvals = append(out.Approvals, a)
+	}
+	if err = rows.Err(); err != nil {
+		writeRouteError(w, err)
+		return
+	}
+	writeJSON(w, out)
+}
+
+// approvalAge is the time since the decision.
+func approvalAge(a *spec.ApprovalRecord) time.Duration {
+	at, _ := time.Parse(time.RFC3339Nano, a.DecidedAt)
+	return time.Since(at)
+}

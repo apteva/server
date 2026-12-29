@@ -2,12 +2,11 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,89 +14,267 @@ import (
 	spec "github.com/apteva/app-sdk/agentsystem"
 )
 
-// A work item is a ledger row that someone counts on. rowState holds what may
-// still change after delivery. The envelope of a row never changes.
-type rowState struct {
-	Work    bool   `json:"work,omitempty"`
-	Due     string `json:"due,omitempty"`
-	Waiting string `json:"waiting,omitempty"`
-	Until   string `json:"until,omitempty"`
-	// Told is the deadline that was already reported as missed.
-	Told string `json:"told,omitempty"`
-	// Reason says why the row was cancelled.
-	Reason string `json:"reason,omitempty"`
-	// Card is the chat message that shows a request to the owner.
-	Card int64 `json:"card,omitempty"`
-	// Silent rows are records. The chat, or the Server itself, tells the agent.
-	Silent bool `json:"silent,omitempty"`
-	// Actions are the card action IDs behind the choices of a silent request.
-	Actions []string `json:"actions,omitempty"`
-	// Used marks an approval that already let one tool call through.
-	Used bool `json:"used,omitempty"`
-	// Progress holds the latest updates on open work, oldest first.
-	Progress []spec.Progress `json:"progress,omitempty"`
-}
+// Work items are records of their own. Messages hand work over, ask about it
+// and bring its result, but the status of a message never says how the work
+// stands. Every change of an item goes through changeWork, which also writes
+// its history.
 
 const (
-	isWork      = `json_extract(state,'$.work')=1`
 	maxTitle    = 200
 	maxReason   = 1000
 	workPerPage = 100
+
+	workOpenStatus = `status IN ('open','working','waiting')`
 )
 
 const workSchema = `
-CREATE INDEX IF NOT EXISTS system_work ON system_interactions(project_id,seq) WHERE ` + isWork + `;
-CREATE INDEX IF NOT EXISTS system_owner_requests ON system_interactions(project_id,sender_id,seq) WHERE recipient_id=0 AND action='request';
+CREATE TABLE IF NOT EXISTS system_work_items(
+ seq INTEGER PRIMARY KEY AUTOINCREMENT,
+ project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+ id TEXT NOT NULL UNIQUE,
+ run_id TEXT NOT NULL DEFAULT '',
+ parent_id TEXT NOT NULL DEFAULT '',
+ trace_id TEXT NOT NULL,
+ message_id TEXT NOT NULL DEFAULT '',
+ title TEXT NOT NULL,
+ instructions TEXT NOT NULL DEFAULT '',
+ worker TEXT NOT NULL DEFAULT '',
+ worker_id INTEGER NOT NULL DEFAULT 0,
+ worker_thread TEXT NOT NULL DEFAULT 'main',
+ requester TEXT NOT NULL,
+ requester_id INTEGER NOT NULL DEFAULT 0,
+ requester_thread TEXT NOT NULL DEFAULT 'main',
+ user_id INTEGER NOT NULL DEFAULT 0,
+ install_id INTEGER NOT NULL DEFAULT 0,
+ conversation TEXT NOT NULL DEFAULT '',
+ trigger_name TEXT NOT NULL DEFAULT '',
+ urgent INTEGER NOT NULL DEFAULT 0,
+ status TEXT NOT NULL,
+ waiting TEXT NOT NULL DEFAULT '',
+ until_at TEXT NOT NULL DEFAULT '',
+ due TEXT NOT NULL DEFAULT '',
+ due_told TEXT NOT NULL DEFAULT '',
+ problem TEXT NOT NULL DEFAULT '',
+ told INTEGER NOT NULL DEFAULT 0,
+ reminded INTEGER NOT NULL DEFAULT 0,
+ reminders INTEGER NOT NULL DEFAULT 0,
+ result TEXT NOT NULL DEFAULT '',
+ data TEXT NOT NULL DEFAULT '',
+ files TEXT NOT NULL DEFAULT '',
+ result_files TEXT NOT NULL DEFAULT '',
+ created_at TEXT NOT NULL,
+ updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS system_work_project ON system_work_items(project_id,seq);
+CREATE INDEX IF NOT EXISTS system_work_trace ON system_work_items(project_id,trace_id);
+CREATE INDEX IF NOT EXISTS system_work_parts ON system_work_items(parent_id) WHERE parent_id<>'';
+CREATE INDEX IF NOT EXISTS system_work_open ON system_work_items(worker_id,worker_thread) WHERE ` + workOpenStatus + `;
+CREATE INDEX IF NOT EXISTS system_work_untold ON system_work_items(told) WHERE told=0 AND problem<>'';
+CREATE TABLE IF NOT EXISTS system_work_events(
+ seq INTEGER PRIMARY KEY AUTOINCREMENT,
+ work_id TEXT NOT NULL REFERENCES system_work_items(id) ON DELETE CASCADE,
+ at TEXT NOT NULL,
+ action TEXT NOT NULL,
+ who TEXT NOT NULL,
+ user_id INTEGER NOT NULL DEFAULT 0,
+ note TEXT NOT NULL DEFAULT '',
+ done INTEGER NOT NULL DEFAULT 0,
+ total INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS system_work_history ON system_work_events(work_id,seq);
 `
 
-// migrateWork adds the state column once. Existing delegations become work
-// items. Several server processes can open the database at the same time.
-func (s *Store) migrateWork() error {
-	tx, err := s.dbBegin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var found bool
-	if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('system_interactions') WHERE name='state')`).Scan(&found); err != nil {
-		return err
-	}
-	if !found {
-		if _, err = tx.Exec(`ALTER TABLE system_interactions ADD COLUMN state TEXT NOT NULL DEFAULT '{}';
-UPDATE system_interactions SET state='{"work":true}' WHERE action='delegate';`); err != nil {
-			return err
-		}
-	}
-	if _, err = tx.Exec(workSchema); err != nil {
-		return err
-	}
-	return tx.Commit()
+// The entries of the history of a work item.
+const (
+	workCreated   = "created"
+	workAssigned  = "assigned"
+	workStarted   = "started"
+	workWaits     = "waiting"
+	workResumed   = "resumed"
+	workProgress  = "progress"
+	workDue       = "due"
+	workReminded  = "reminded"
+	workProblem   = "problem"
+	workFinished  = "done"
+	workFailed    = "failed"
+	workCancelled = "cancelled"
+	workReopened  = "reopened"
+)
+
+type workRow struct {
+	spec.WorkItem
+	seq                         int64
+	project, run                string
+	workerThread, requestThread string
+	user                        int64
+	urgent                      bool
+	// message is the last message that handed the work over. Work that was agreed
+	// on in a conversation has none.
+	message string
+	// told says that whoever asked knows about the problem, and dueTold is the
+	// deadline that was already reported as missed.
+	told    bool
+	dueTold string
+	// reminded is set until the worker does something with the item.
+	reminded  bool
+	reminders int
 }
 
-// changeState edits the state of a row that can still get an answer. Touch
-// restarts the idle time that reminders use.
-func (s *Store) changeState(pid, id string, touch bool, change func(*rowState)) error {
+// workEvent is one entry of the history.
+type workEvent struct {
+	action, who, note string
+	user              int64
+	done, total       int
+	at                time.Time
+}
+
+const workColumns = `seq,project_id,id,run_id,parent_id,trace_id,message_id,title,instructions,worker,worker_id,worker_thread,requester,requester_id,requester_thread,
+ user_id,install_id,conversation,trigger_name,urgent,status,waiting,until_at,due,due_told,problem,told,reminded,reminders,result,data,files,result_files,created_at,updated_at`
+
+func scanWork(row interface{ Scan(...any) error }) (workRow, error) {
+	var w workRow
+	var data, files, results string
+	if err := row.Scan(&w.seq, &w.project, &w.ID, &w.run, &w.Parent, &w.TraceID, &w.message, &w.Title, &w.Instructions, &w.Owner, &w.OwnerID, &w.workerThread, &w.Requester, &w.RequesterID, &w.requestThread,
+		&w.user, &w.InstallID, &w.Conversation, &w.Trigger, &w.urgent, &w.Status, &w.Waiting, &w.Until, &w.Due, &w.dueTold, &w.Problem, &w.told, &w.reminded, &w.reminders, &w.Result, &data, &files, &results, &w.CreatedAt, &w.UpdatedAt); err != nil {
+		return w, err
+	}
+	for raw, to := range map[*string]any{&data: &w.Data, &files: &w.Files, &results: &w.ResultFiles} {
+		if *raw != "" {
+			if err := json.Unmarshal([]byte(*raw), to); err != nil {
+				return w, err
+			}
+		}
+	}
+	return w, nil
+}
+
+// optionalJSON keeps empty values out of the table.
+func optionalJSON(v any, empty bool) string {
+	if empty {
+		return ""
+	}
+	return systemJSON(v)
+}
+
+func (w *workRow) values() []any {
+	return []any{w.message, w.Owner, w.OwnerID, w.workerThread, w.Status, w.Waiting, w.Until, w.Due, w.dueTold, w.Problem, w.told, w.reminded, w.reminders,
+		w.Result, optionalJSON(w.Data, w.Data == nil), optionalJSON(w.ResultFiles, len(w.ResultFiles) == 0), w.UpdatedAt}
+}
+
+func (s *Store) work(pid, id string) (workRow, error) {
+	return scanWork(s.dbQueryRow("SELECT "+workColumns+" FROM system_work_items WHERE project_id=? AND id=?", pid, id))
+}
+
+func addWork(tx *sql.Tx, w *workRow, ev workEvent) error {
+	if w.CreatedAt == "" {
+		w.CreatedAt = systemNow()
+	}
+	if w.UpdatedAt == "" {
+		w.UpdatedAt = w.CreatedAt
+	}
+	if w.workerThread == "" {
+		w.workerThread = "main"
+	}
+	if w.requestThread == "" {
+		w.requestThread = "main"
+	}
+	args := append([]any{w.project, w.ID, w.run, w.Parent, w.TraceID, w.Title, w.Instructions, w.Requester, w.RequesterID, w.requestThread, w.user, w.InstallID, w.Conversation, w.Trigger, w.urgent,
+		optionalJSON(w.Files, len(w.Files) == 0), w.CreatedAt}, w.values()...)
+	if _, err := tx.Exec(`INSERT INTO system_work_items(project_id,id,run_id,parent_id,trace_id,title,instructions,requester,requester_id,requester_thread,user_id,install_id,conversation,trigger_name,urgent,files,created_at,
+ message_id,worker,worker_id,worker_thread,status,waiting,until_at,due,due_told,problem,told,reminded,reminders,result,data,result_files,updated_at) VALUES(?`+strings.Repeat(",?", len(args)-1)+`)`, args...); err != nil {
+		return err
+	}
+	return addWorkEvent(tx, w.ID, ev)
+}
+
+func addWorkEvent(tx *sql.Tx, id string, ev workEvent) error {
+	if ev.at.IsZero() {
+		ev.at = time.Now()
+	}
+	_, err := tx.Exec("INSERT INTO system_work_events(work_id,at,action,who,user_id,note,done,total) VALUES(?,?,?,?,?,?,?,?)", id, ev.at.UTC().Format(time.RFC3339Nano), ev.action, ev.who, ev.user, ev.note, ev.done, ev.total)
+	return err
+}
+
+var errWorkFinished = routeError{409, "this work is already finished"}
+
+// changeWork is the only way to change an item. Finished work can only be
+// opened again.
+func changeWork(tx *sql.Tx, pid, id string, ev workEvent, change func(*workRow) error) (workRow, error) {
+	w, err := scanWork(tx.QueryRow("SELECT "+workColumns+" FROM system_work_items WHERE project_id=? AND id=?", pid, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return w, routeError{404, "unknown work item"}
+	}
+	if err != nil {
+		return w, err
+	}
+	// Whether somebody was told is no change of the work itself.
+	quiet := ev.action == "" || ev.action == workReminded || ev.action == workProblem || ev.action == workDue
+	if spec.WorkFinal(w.Status) != (ev.action == workReopened) && ev.action != "" {
+		if ev.action == workReopened {
+			return w, routeError{409, "this work is still open"}
+		}
+		return w, errWorkFinished
+	}
+	if err = change(&w); err != nil {
+		return w, err
+	}
+	if !quiet {
+		w.UpdatedAt = systemNow()
+	}
+	if _, err = tx.Exec(`UPDATE system_work_items SET message_id=?,worker=?,worker_id=?,worker_thread=?,status=?,waiting=?,until_at=?,due=?,due_told=?,problem=?,told=?,reminded=?,reminders=?,result=?,data=?,result_files=?,updated_at=? WHERE id=?`,
+		append(w.values(), w.ID)...); err != nil {
+		return w, err
+	}
+	if ev.action == "" {
+		return w, nil
+	}
+	return w, addWorkEvent(tx, w.ID, ev)
+}
+
+func (s *Store) changeWork(pid, id string, ev workEvent, change func(*workRow) error) (workRow, error) {
 	tx, err := s.dbBegin()
 	if err != nil {
-		return err
+		return workRow{}, err
 	}
 	defer tx.Rollback()
-	x, err := scanInteraction(tx.QueryRow("SELECT "+interactionColumns+" FROM system_interactions WHERE project_id=? AND id=? AND "+answerable, pid, id))
-	if errors.Is(err, sql.ErrNoRows) {
-		return routeError{409, "this work is already finished"}
-	}
+	w, err := changeWork(tx, pid, id, ev, change)
 	if err != nil {
-		return err
+		return w, err
 	}
-	change(&x.state)
-	at := x.UpdatedAt
-	if touch {
-		at = systemNow()
+	return w, tx.Commit()
+}
+
+// noteWork records something that Server did about open work. The worker can
+// finish it at the same moment, and then there is nothing left to note.
+func (s *Store) noteWork(w *workRow, ev workEvent, change func(*workRow)) error {
+	_, err := s.changeWork(w.project, w.ID, ev, func(v *workRow) error { change(v); return nil })
+	if errors.Is(err, errWorkFinished) {
+		return nil
 	}
-	if _, err = tx.Exec("UPDATE system_interactions SET state=?,updated_at=? WHERE id=?", systemJSON(x.state), at, id); err != nil {
-		return err
+	return err
+}
+
+// active notes that the worker did something, so earlier warnings are over.
+func (w *workRow) active() {
+	w.Status, w.Waiting, w.Until = spec.WorkWorking, "", ""
+	w.Problem, w.told, w.reminded = "", false, false
+}
+
+// close ends the work with a result, or with the reason why there is none.
+func (w *workRow) close(status, result string) {
+	w.Status, w.Result, w.Waiting, w.Until, w.Problem = status, result, "", "", ""
+}
+
+// asMessage shows the work as the message that would hand it over. Follow-ups
+// treat questions and work alike.
+func (w workRow) asMessage() interactionRow {
+	x := interactionRow{Interaction: spec.Interaction{SimulationID: w.run, ID: w.ID, WorkID: w.ID, TraceID: w.TraceID, Parent: w.Parent, Action: "receive", From: w.Requester, To: w.Owner, SenderID: w.RequesterID,
+		RecipientID: w.OwnerID, InstallID: w.InstallID, UserID: w.user, Title: w.Title, Due: w.Due, Message: w.Instructions, Files: w.Files, Trigger: w.Trigger, Conversation: w.Conversation, Urgent: w.urgent,
+		Status: "delivered", Problem: w.Problem, CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt}, senderThread: w.requestThread, recipientThread: w.workerThread, work: &w}
+	if w.RequesterID > 0 {
+		x.Action = "delegate"
 	}
-	return tx.Commit()
+	return x
 }
 
 type workFilter struct {
@@ -109,44 +286,45 @@ type workFilter struct {
 	now            time.Time
 }
 
+// waitsFor names whom the worker of an item still waits for: for an answer
+// about it, for a part of it, or for a decision.
+const waitsFor = `(SELECT group_concat(name,', ') FROM (
+ SELECT json_extract(q.envelope,'$.to') AS name FROM system_interactions q WHERE q.work_id=system_work_items.id AND q.sender_id=system_work_items.worker_id AND q.action='request' AND q.status IN ('pending','delivering','unknown')
+ UNION SELECT c.worker FROM system_work_items c WHERE c.parent_id=system_work_items.id AND c.requester_id=system_work_items.worker_id AND c.requester_id>0 AND c.status IN ('open','working','waiting') AND c.problem=''
+ UNION SELECT a.approver FROM system_approvals a WHERE a.work_id=system_work_items.id AND a.agent_id=system_work_items.worker_id AND a.status='waiting'))`
+
 func (s *Store) listWork(ctx context.Context, pid string, f workFilter) (spec.WorkList, error) {
 	out := spec.WorkList{Items: []spec.WorkItem{}}
-	query := `SELECT ` + interactionColumns + `,
- coalesce((SELECT json_extract(r.envelope,'$.message') FROM system_interactions r WHERE r.parent_id=system_interactions.id AND r.action='reply'),''),
- coalesce((SELECT group_concat(json_extract(c.envelope,'$.to'),', ') FROM system_interactions c
-  WHERE c.project_id=system_interactions.project_id AND c.trace_id=system_interactions.trace_id AND c.parent_id=system_interactions.id
-  AND c.sender_id=system_interactions.recipient_id AND c.action IN ('request','delegate') AND c.status IN ('pending','delivering','unknown')),'')
-,
- coalesce((SELECT json_extract(r.envelope,'$.files') FROM system_interactions r WHERE r.parent_id=system_interactions.id AND r.action='reply'),''),
- coalesce((SELECT json_extract(r.envelope,'$.data') FROM system_interactions r WHERE r.parent_id=system_interactions.id AND r.action='reply'),'')
- FROM system_interactions WHERE project_id=? AND ` + isWork + ` AND coalesce(json_extract(envelope,'$.simulation_id'),'')=?`
+	query := `SELECT ` + workColumns + `,coalesce(CASE WHEN ` + workOpenStatus + ` THEN ` + waitsFor + ` END,''),
+ coalesce(CASE WHEN ` + workOpenStatus + ` THEN (SELECT m.problem FROM system_interactions m WHERE m.id=system_work_items.message_id AND m.status IN ('delivering','unknown')) END,''),
+ (SELECT json_group_array(json_object('message',note,'done',done,'total',total,'created_at',at)) FROM (SELECT note,done,total,at FROM (SELECT seq,note,done,total,at FROM system_work_events WHERE work_id=system_work_items.id AND action='` + workProgress + `' ORDER BY seq DESC LIMIT ` + strconv.Itoa(spec.MaxProgress) + `) ORDER BY seq))
+ FROM system_work_items WHERE project_id=? AND run_id=?`
 	args := []any{pid, f.run}
+	where := func(condition string, more ...any) {
+		query += " AND " + condition
+		args = append(args, more...)
+	}
 	if f.agent > 0 {
-		query += " AND (sender_id=? OR recipient_id=?)"
-		args = append(args, f.agent, f.agent)
+		where("(requester_id=? OR worker_id=?)", f.agent, f.agent)
 	}
 	if f.install > 0 {
-		query += " AND json_extract(envelope,'$.install_id')=?"
-		args = append(args, f.install)
+		where("install_id=?", f.install)
 	}
 	if f.id != "" {
-		query += " AND id=?"
-		args = append(args, f.id)
+		where("id=?", f.id)
 	}
 	if f.open {
-		query += " AND " + answerable
+		where(workOpenStatus)
 	}
 	if f.conversation != "" {
-		query += " AND json_extract(envelope,'$.conversation')=?"
-		args = append(args, f.conversation)
+		where("conversation=?", f.conversation)
 	}
 	if f.before != "" {
 		n, err := strconv.ParseInt(f.before, 10, 64)
 		if err != nil || n <= 0 {
 			return out, invalidRoute("invalid cursor")
 		}
-		query += " AND seq<?"
-		args = append(args, n)
+		where("seq<?", n)
 	}
 	rows, err := s.dbQueryContext(ctx, query+" ORDER BY seq DESC LIMIT "+strconv.Itoa(workPerPage+1), args...)
 	if err != nil {
@@ -159,29 +337,48 @@ func (s *Store) listWork(ctx context.Context, pid string, f workFilter) (spec.Wo
 			out.Next = strconv.FormatInt(last, 10)
 			break
 		}
-		var result, waits, files, data string
-		x, err := scanInteraction(extraColumns{rows, []any{&result, &waits, &files, &data}})
+		var waits, undelivered, progress string
+		w, err := scanWork(extraColumns{rows, []any{&waits, &undelivered, &progress}})
 		if err != nil {
 			return out, err
 		}
-		last = x.seq
-		item := x.workItem(result, waits, f.now)
-		if files != "" && item.Status != spec.WorkCancelled {
-			if err = json.Unmarshal([]byte(files), &item.ResultFiles); err != nil {
-				return out, err
-			}
+		if err = json.Unmarshal([]byte(progress), &w.Progress); err != nil {
+			return out, err
 		}
-		if data != "" && item.Status != spec.WorkCancelled {
-			if err = json.Unmarshal([]byte(data), &item.Data); err != nil {
-				return out, err
-			}
+		if w.Problem == "" {
+			w.Problem = undelivered
 		}
-		out.Items = append(out.Items, item)
+		last = w.seq
+		out.Items = append(out.Items, w.shown(waits, f.now))
+	}
+	if err = rows.Err(); err != nil {
+		return out, err
+	}
+	rows.Close()
+	if f.id != "" && len(out.Items) == 1 {
+		out.Items[0].Events, err = s.workEvents(ctx, f.id)
+	}
+	return out, err
+}
+
+func (s *Store) workEvents(ctx context.Context, id string) ([]spec.WorkEvent, error) {
+	rows, err := s.dbQueryContext(ctx, "SELECT action,who,note,at FROM (SELECT seq,action,who,note,at FROM system_work_events WHERE work_id=? ORDER BY seq DESC LIMIT 200) ORDER BY seq", id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []spec.WorkEvent
+	for rows.Next() {
+		var v spec.WorkEvent
+		if err = rows.Scan(&v.Action, &v.By, &v.Note, &v.At); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
 	}
 	return out, rows.Err()
 }
 
-// extraColumns reads columns that follow the interaction columns.
+// extraColumns reads columns that follow the ordinary columns of a row.
 type extraColumns struct {
 	row  interface{ Scan(...any) error }
 	more []any
@@ -189,37 +386,35 @@ type extraColumns struct {
 
 func (r extraColumns) Scan(dest ...any) error { return r.row.Scan(append(dest, r.more...)...) }
 
-func (x interactionRow) workItem(result, waits string, now time.Time) spec.WorkItem {
-	v := spec.WorkItem{ID: x.ID, TraceID: x.TraceID, Parent: x.Parent, Title: x.workTitle(), Instructions: x.Message, Owner: x.To, OwnerID: x.RecipientID,
-		Requester: x.From, RequesterID: x.SenderID, InstallID: x.InstallID, Problem: x.Problem, Result: result, Files: x.Files, Due: x.state.Due, Progress: x.state.Progress,
-		CreatedAt: x.CreatedAt, UpdatedAt: x.UpdatedAt}
-	switch {
-	case x.Status == "completed":
-		v.Status = spec.WorkDone
-	case x.Status == spec.StatusCancelled:
-		v.Status, v.Result = spec.WorkCancelled, x.state.Reason
-	case x.Status == "failed" && x.Problem == "":
-		v.Status = spec.WorkFailed
-	case x.Status == "failed" && x.ExecutionID == "" && x.RecipientID > 0:
-		v.Status, v.Result = spec.WorkFailed, x.Problem // It never reached its agent.
-	case x.state.Waiting != "":
-		v.Status, v.Waiting, v.Until = spec.WorkWaiting, x.state.Waiting, x.state.Until
-	case waits != "":
-		v.Status, v.Waiting = spec.WorkWaiting, "An answer from "+strings.ReplaceAll(strings.ReplaceAll(waits, spec.Owner, "the owner"), "@", "")
-	case x.Lifecycle != "" || x.From == spec.Owner || len(x.state.Progress) > 0:
-		v.Status = spec.WorkWorking
-	default:
-		v.Status = spec.WorkOpen
+// shown is the item as people and agents see it.
+func (w workRow) shown(waits string, now time.Time) spec.WorkItem {
+	v := w.WorkItem
+	if v.Status != spec.WorkWaiting && waits != "" {
+		names := strings.Split(waits, ", ")
+		slices.Sort(names)
+		v.Status, v.Waiting = spec.WorkWaiting, "An answer from "+strings.Join(personNames(slices.Compact(names)), ", ")
 	}
 	v.Overdue = !spec.WorkFinal(v.Status) && v.Due != "" && v.Due <= now.UTC().Format(time.RFC3339)
 	return v
+}
+
+func personNames(addresses []string) []string {
+	var out []string
+	for _, k := range addresses {
+		out = append(out, strings.TrimPrefix(personName(k), "@"))
+	}
+	return out
 }
 
 func (x interactionRow) workTitle() string {
 	if x.Title != "" {
 		return x.Title
 	}
-	line, _, _ := strings.Cut(strings.TrimSpace(x.Message), "\n")
+	return titleOf(x.Message)
+}
+
+func titleOf(message string) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(message), "\n")
 	return truncateText(line, 120)
 }
 
@@ -247,285 +442,13 @@ func (s *Server) workItem(ctx context.Context, pid string, actor interactionActo
 	return list.Items[0], nil
 }
 
-// updateWork is the only way to change a work item besides its reply. An agent
-// changes its own part, a person or app what they asked for.
-func (s *Server) updateWork(ctx context.Context, pid string, actor interactionActor, in spec.WorkUpdate) (spec.WorkItem, error) {
-	var none spec.WorkItem
-	in.Reason, in.Title = strings.TrimSpace(in.Reason), strings.TrimSpace(in.Title)
-	if len(in.Reason) > maxReason || len(in.Title) > maxTitle {
-		return none, invalidRoute("the title or reason is too long")
+// notifyWork tells open pages that an item changed, without its contents.
+func (s *Server) notifyWork(w workRow) {
+	if w.run != "" || s.appBus == nil {
+		return
 	}
-	var err error
-	if in.Until, err = spec.Date(in.Until); err != nil {
-		return none, invalidRoute(err.Error())
-	}
-	if in.Due, err = spec.Date(in.Due); err != nil {
-		return none, invalidRoute(err.Error())
-	}
-	if in.Action != "progress" && (in.Done != 0 || in.Total != 0) {
-		return none, invalidRoute("done and total belong to progress")
-	}
-	if in.Action == "accept" {
-		return s.acceptWork(ctx, pid, actor, in)
-	}
-	x, err := s.store.interaction(pid, in.ID)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && (!x.state.Work || x.SimulationID != actor.runID()) {
-		return none, routeError{404, "unknown work item"}
-	}
-	if err != nil {
-		return none, err
-	}
-	owner := actor.agent != nil && x.RecipientID == actor.agent.ID
-	requester := actor.agent != nil && x.SenderID == actor.agent.ID || actor.agent == nil && (actor.user > 0 || actor.install > 0 && x.InstallID == actor.install)
-	switch in.Action {
-	case "wait", "resume":
-		if !owner {
-			return none, routeError{403, "only the agent that does the work can wait or resume"}
-		}
-		if in.Action == "wait" && in.Reason == "" {
-			return none, invalidRoute("say what the work waits for")
-		}
-		if in.Action == "resume" {
-			in.Reason, in.Until = "", ""
-		}
-		err = s.store.changeState(pid, x.ID, true, func(st *rowState) { st.Waiting, st.Until = in.Reason, in.Until })
-	case "progress":
-		if !owner && (actor.install == 0 || !requester) {
-			return none, routeError{403, "only the agent that does the work, or the app that created it, can report progress"}
-		}
-		if in.Reason == "" && in.Total == 0 || in.Total < 0 || in.Done < 0 || in.Done > in.Total {
-			return none, invalidRoute("say what is done, or count the steps with done and total")
-		}
-		update := spec.Progress{Message: in.Reason, Done: in.Done, Total: in.Total, CreatedAt: actor.now().Format(time.RFC3339)}
-		err = s.store.changeState(pid, x.ID, true, func(st *rowState) {
-			st.Progress = append(st.Progress, update)
-			st.Progress = st.Progress[max(0, len(st.Progress)-spec.MaxProgress):]
-		})
-	case "due":
-		if !requester {
-			return none, routeError{403, "only the requester can move the deadline"}
-		}
-		err = s.store.changeState(pid, x.ID, false, func(st *rowState) { st.Due, st.Told = in.Due, "" })
-	case "cancel":
-		if !requester {
-			return none, routeError{403, "only the requester can cancel. If you cannot do the work, reply with outcome failed"}
-		}
-		if in.Reason == "" {
-			return none, invalidRoute("say why the work is cancelled")
-		}
-		err = s.cancelWork(ctx, pid, actor, x, in.Reason)
-	default:
-		err = invalidRoute("choose accept, wait, resume, progress, cancel or due")
-	}
-	if err != nil {
-		return none, err
-	}
-	if in.Action != "cancel" {
-		if x, err = s.store.interaction(pid, x.ID); err != nil {
-			return none, err
-		}
-		s.notifyInteraction(pid, x.Interaction, false)
-	}
-	return s.workItem(ctx, pid, actor, x.ID)
-}
-
-// acceptWork records work that an agent agreed to in a conversation, where no
-// interaction exists. It gives nobody new authority.
-func (s *Server) acceptWork(ctx context.Context, pid string, actor interactionActor, in spec.WorkUpdate) (spec.WorkItem, error) {
-	var none spec.WorkItem
-	if actor.agent == nil || in.Title == "" || in.ID != "" {
-		return none, invalidRoute("an agent accepts work with a title")
-	}
-	st, err := actor.routing(s, pid)
-	if err != nil {
-		return none, err
-	}
-	me := st.alias(actor.agent.ID)
-	if me == "" {
-		return none, deniedRoute()
-	}
-	if actor.thread == "" {
-		actor.thread = "main"
-	}
-	// A repeated call returns the open item instead of a copy.
-	var prior string
-	err = s.store.dbQueryRow(`SELECT id FROM system_interactions WHERE project_id=? AND `+isWork+` AND recipient_id=? AND sender_id=0
- AND json_extract(envelope,'$.from')=? AND json_extract(envelope,'$.title')=? AND coalesce(json_extract(envelope,'$.simulation_id'),'')=? AND `+answerable, pid, actor.agent.ID, spec.Owner, in.Title, actor.runID()).Scan(&prior)
-	if err == nil {
-		return s.workItem(ctx, pid, actor, prior)
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return none, err
-	}
-	message := in.Reason
-	if message == "" {
-		message = in.Title
-	}
-	work, err := s.store.threadWork(pid, actor.runID(), actor.agent.ID, actor.thread)
-	if err != nil {
-		return none, err
-	}
-	id := rand.Text()
-	x := interactionRow{Interaction: spec.Interaction{SimulationID: actor.runID(), ID: id, TraceID: systemDigest([]string{"work", id})[:32], Revision: st.Revision,
-		Action: "receive", From: spec.Owner, To: me, RecipientID: actor.agent.ID, Title: in.Title, Due: in.Due, Message: message, Conversation: work.Conversation, CreatedAt: systemNow()},
-		senderThread: "main", recipientThread: actor.thread, key: "accept-" + id, digest: systemDigest(in), state: rowState{Work: true, Due: in.Due}}
-	if _, err = s.reserveInteraction(ctx, pid, &x, x.key); err != nil {
-		return none, err
-	}
-	// The agent already knows the work, so nothing is delivered to it.
-	if err = s.deliverInteraction(ctx, pid, &x, nil); err != nil {
-		return none, err
-	}
-	return s.workItem(ctx, pid, actor, id)
-}
-
-// cancelWork stops an item and everything its owner handed on because of it.
-func (s *Server) cancelWork(ctx context.Context, pid string, actor interactionActor, root interactionRow, reason string) error {
-	tx, err := s.store.dbBeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	rows, err := tx.Query(`WITH RECURSIVE tree(id) AS (SELECT ? UNION
- SELECT c.id FROM system_interactions c JOIN tree ON c.parent_id=tree.id WHERE c.project_id=? AND c.trace_id=? AND c.action IN ('request','delegate'))
- SELECT `+interactionColumns+` FROM system_interactions WHERE project_id=? AND id IN (SELECT id FROM tree) AND `+answerable+` ORDER BY seq`, root.ID, pid, root.TraceID, pid)
-	if err != nil {
-		return err
-	}
-	var stopped []interactionRow
-	for rows.Next() {
-		x, err := scanInteraction(rows)
-		if err != nil {
-			rows.Close()
-			return err
-		}
-		stopped = append(stopped, x)
-	}
-	rows.Close()
-	if err = rows.Err(); err != nil {
-		return err
-	}
-	if len(stopped) == 0 || stopped[0].ID != root.ID {
-		return routeError{409, "this work is already finished"}
-	}
-	for _, x := range stopped {
-		if _, err = tx.Exec("UPDATE system_interactions SET status=?,problem='',state=json_set(state,'$.reason',?),updated_at=? WHERE id=?", spec.StatusCancelled, reason, systemNow(), x.ID); err != nil {
-			return err
-		}
-	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	st, err := actor.routing(s, pid)
-	if err != nil {
-		return err
-	}
-	for _, x := range stopped {
-		never := x.ExecutionID == "" && x.Problem == waitsForAgent
-		x.Status, x.Problem = spec.StatusCancelled, ""
-		s.notifyInteraction(pid, x.Interaction, false)
-		if never {
-			continue // It never got the work.
-		}
-		if x.RecipientID == 0 {
-			s.settleCard(x, "", "", 0)
-			s.settleQuestion(x)
-			continue
-		}
-		if err := s.sendFollowUp(ctx, st, openHandoff{pid, x}, spec.ActionNotice, "cancel", x.RecipientID, x.recipientThread,
-			"The work "+x.ID+" was cancelled. Reason: "+reason+" Stop it now and do not send a result. Undo nothing without a new request."); err != nil {
-			log.Printf("[AGENT-EVENTS] cancel notice %s: %v", x.ID, err)
-		}
-	}
-	return nil
-}
-
-// followWork wakes work whose waiting time ended and reports missed deadlines.
-// Neither ever cancels anything.
-func (s *Server) followWork(ctx context.Context, scope handoffScope) error {
-	actor := interactionActor{sim: scope.sim}
-	now := actor.now()
-	project := ""
-	if scope.sim != nil {
-		project = scope.sim.pid
-	}
-	at := now.Format(time.RFC3339)
-	rows, err := s.store.dbQuery(`SELECT project_id,`+interactionColumns+` FROM system_interactions WHERE `+isWork+` AND `+answerable+`
- AND (?='' OR project_id=?) AND coalesce(json_extract(envelope,'$.simulation_id'),'')=?
- AND (json_extract(state,'$.until')<=? OR json_extract(state,'$.due')<=? AND coalesce(json_extract(state,'$.told'),'')<>json_extract(state,'$.due'))
- ORDER BY seq LIMIT 500`, project, project, actor.runID(), at, at)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	var due []openHandoff
-	for rows.Next() {
-		var x openHandoff
-		if x.interactionRow, err = scanInteraction(projectRow{rows, &x.project}); err != nil {
-			return err
-		}
-		due = append(due, x)
-	}
-	if err = rows.Err(); err != nil {
-		return err
-	}
-	rows.Close()
-	states := map[string]*systemState{}
-	for _, x := range due {
-		st := states[x.project]
-		if scope.sim != nil {
-			st = scope.sim.st
-		} else if st == nil {
-			if st, err = s.store.routingState(x.project); err != nil {
-				log.Printf("[AGENT-EVENTS] follow work of project %s: %v", x.project, err)
-				continue
-			}
-			states[x.project] = st
-		}
-		if err := s.followWorkItem(ctx, scope, st, x, at); err != nil {
-			if scope.sim != nil {
-				return err
-			}
-			log.Printf("[AGENT-EVENTS] follow work %s: %v", x.ID, err)
-		}
-	}
-	return nil
-}
-
-func (s *Server) followWorkItem(ctx context.Context, scope handoffScope, st *systemState, x openHandoff, now string) error {
-	owner := st.Rows[st.alias(x.RecipientID)]
-	if until := x.state.Until; until != "" && until <= now && scope.canWork(s, owner) {
-		if err := s.sendFollowUp(ctx, st, x, spec.ActionRemind, "wake-"+until, x.RecipientID, x.recipientThread,
-			"The time you set for \""+x.workTitle()+"\" has come. It waited for: "+x.state.Waiting+" Go on now and answer via "+systemReplyTool+" with parent_id="+x.ID+". If you must wait longer, say so with system_work_update."); err != nil {
-			return err
-		}
-		if err := s.store.changeState(x.project, x.ID, true, func(v *rowState) {
-			if v.Until == until {
-				v.Waiting, v.Until = "", ""
-			}
-		}); err != nil {
-			return err
-		}
-	}
-	due := x.state.Due
-	if due == "" || due > now || x.state.Told == due {
-		return nil
-	}
-	// An agent that asked for the work decides. Work for a person or an app has
-	// no agent to tell, so its owner gets the message.
-	action, to, thread := spec.ActionNotice, x.SenderID, x.senderThread
-	text := x.To + " has not finished \"" + x.workTitle() + "\" (" + x.ID + "), which was due " + due + ". The work goes on. Decide whether to wait, move the deadline or cancel it."
-	if x.SenderID == 0 || st.alias(x.SenderID) == "" {
-		action, to, thread = spec.ActionRemind, x.RecipientID, x.recipientThread
-		text = "\"" + x.workTitle() + "\" was due " + due + ". Finish it now, or answer with what is done and what is missing, via " + systemReplyTool + " with parent_id=" + x.ID + "."
-	}
-	if !scope.canWork(s, st.Rows[st.alias(to)]) {
-		return nil // Told once it runs again.
-	}
-	if err := s.sendFollowUp(ctx, st, x, action, "due-"+due, to, thread, text); err != nil {
-		return err
-	}
-	return s.store.changeState(x.project, x.ID, false, func(v *rowState) { v.Told = due })
+	v := spec.WorkItem{ID: w.ID, TraceID: w.TraceID, Parent: w.Parent, Owner: w.Owner, OwnerID: w.OwnerID, Requester: w.Requester, RequesterID: w.RequesterID, InstallID: w.InstallID, Status: w.Status, CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt}
+	s.appBus.Publish("apteva-server", w.project, 0, spec.WorkTopic, json.RawMessage(systemJSON(v)))
 }
 
 func (s *Server) handleSystemWork(w http.ResponseWriter, r *http.Request, pid string, uid int64) {
@@ -563,9 +486,4 @@ func (s *Server) handleSystemWork(w http.ResponseWriter, r *http.Request, pid st
 		return
 	}
 	writeJSON(w, v)
-}
-
-func decodeState(raw string) (v rowState, err error) {
-	err = json.Unmarshal([]byte(raw), &v)
-	return
 }

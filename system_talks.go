@@ -61,18 +61,45 @@ func (s *Store) threadWork(pid, run string, agent int64, thread string) (interac
 		if errors.Is(err, sql.ErrNoRows) {
 			return x, deniedRoute()
 		}
-		if x.Status != "pending" {
-			x.Urgent = false
+		if err != nil {
+			return x, err
 		}
-		return x, err
+		open := x.Status == "pending"
+		if x.handsOver() {
+			w, err := s.work(pid, x.WorkID)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return x, err
+			}
+			open = err == nil && !spec.WorkFinal(w.Status)
+		}
+		x.Urgent = x.Urgent && open
+		// The last message may be about something else than the open work.
+		x.WorkID = ""
+		if id := s.openExchange(pid, run, agent, thread); id != "" {
+			current, err := s.openItem(pid, id)
+			if err != nil {
+				return x, err
+			}
+			x.WorkID = current.WorkID
+		}
+		return x, nil
 	}
 	id := s.openExchange(pid, run, agent, thread)
 	if id == "" {
 		return interactionRow{}, nil
 	}
-	x, err := s.interaction(pid, id)
+	x, err := s.openItem(pid, id)
 	x.Conversation = ""
 	return x, err
+}
+
+// openItem reads what openExchange found: a question, or work.
+func (s *Store) openItem(pid, id string) (interactionRow, error) {
+	w, err := s.work(pid, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return s.interaction(pid, id)
+	}
+	return w.asMessage(), err
 }
 
 // chooseMember picks who of a group gets a piece of work: in a conversation the
@@ -116,8 +143,8 @@ func (s *Server) chooseMember(ctx context.Context, pid string, st *systemState, 
 	loads := map[string]load{}
 	for id, k := range ids {
 		var v load
-		if err := s.store.dbQueryRowContext(ctx, `SELECT coalesce(sum(`+answerable+`),0),coalesce(max(seq),0) FROM system_interactions
- WHERE recipient_id=? AND project_id=? AND action IN ('receive','request','delegate')`+inRun, id, pid, run).Scan(&v.open, &v.last); err != nil {
+		if err := s.store.dbQueryRowContext(ctx, `SELECT coalesce(sum(`+openQuestion+`),0)+(SELECT count(*) FROM system_work_items WHERE worker_id=? AND project_id=? AND run_id=? AND `+workOpenStatus+`),coalesce(max(seq),0) FROM system_interactions
+ WHERE recipient_id=? AND project_id=? AND action IN ('receive','request','delegate')`+inRun, id, pid, run, id, pid, run).Scan(&v.open, &v.last); err != nil {
 			return "", err
 		}
 		loads[k] = v

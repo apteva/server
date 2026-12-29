@@ -89,17 +89,28 @@ bindings:
 policies: {communication: deny}
 ```
 
-Install Storage in the project for this example. Start both agents. Ask Helper in a conversation bound to that project to send “List project files” to `inbox` and check the returned trace. Manager can delegate to `files`. Only `files` gets Storage. A reply is tied to exactly one input, request or delegation. Carry `parent_id` on related work so the delegated work and final answer appear in the same trace.
+Install Storage in the project for this example. Start both agents. Ask Helper in a conversation bound to that project to send “List project files” to `inbox` and check the returned trace. Manager can delegate to `files`. Only `files` gets Storage. If Files asks which folder to check, Manager replies to the question ID. Files still owes the list. Files replies to the work ID to submit the result, then Manager answers the original input. Use `parent_id` to keep these exchanges in the same trace.
+
+### Work, messages and decisions
+
+Open **Work → New work**, enter a title and optional instructions, then choose an agent or leave the item unassigned. Expand an item to assign it, change its deadline, inspect progress and history, or mark it done with a result. Cancellation needs a reason. Select **All** to reopen a finished item with an explanation and optionally a different agent. An app that created work expects one answer from the chosen agent. To change that assignment, cancel the item and start again in the app.
+
+A delegation or a titled input creates work. An agent can also record a commitment made in chat with `system_work_update` and action `accept`. This creates no extra message. An item's ID survives assignment and reopening. A related message carries `work_id`, and its delivery status stays separate from the work status. A settled turn can leave work open. A question can leave it waiting. Answering the question lets work continue. Submitting a result closes the work and preserves the earlier messages.
+
+Server checks unanswered user questions, scheduled work with a title, delegated work and commitments made in chat. After an idle turn it reminds the agent, allowing time for delivery, active turns and outstanding dependencies. If the agent stays silent, Server reports the problem and still accepts a late answer. A deadline warning leaves work open. Agents can record an explicit wait and an optional wake time.
+
+**Needs you** shows open questions and approval requests. Approving allows a single matching call with the same arguments and scope. A second call requires a fresh decision. Silence never grants permission. **Recent approvals** shows decisions and when an approval was used.
 
 ### Tools and access
 
 | MCP operation | Behavior |
 | --- | --- |
 | `system_relationships` | Show the caller's outgoing routes and groups. Helper sees agent keys, routes and interfaces. |
-| `system_send` | One-way message to `to`. |
+| `system_send` | Send a one-way message to an agent, a group or `@owner`. Use the group name in `to` for fan-out. |
 | `system_request` | Ask `to` for an asynchronous response. |
 | `system_delegate` | Assign work to `to` and await an explicit outcome. |
-| `system_publish` | Fan out to a `group` with 1–64 other members. All recipients need send permission before the first delivery. Each delivery has its own receipt. |
+| `system_work` | List open work requested by or assigned to the caller. Set `all` to include finished items. |
+| `system_work_update` | Accept work, report progress, wait or resume. Requesters can assign, set deadlines, cancel and reopen work. |
 | `system_reply` | Answer `parent_id` once with `outcome` set to `completed` or `failed`. The original sender and thread are resolved by Server. |
 | `system_receive` | Helper sends external input to an explicit `agent` or `interface`. |
 | `system_history` | Inspect messages involving the authenticated agent. An editor's project-bound Helper can inspect the whole project. Use `trace_id` to expand and `before` to paginate. |
@@ -115,6 +126,12 @@ The project system API adds the following suffixes.
 | GET | `/runtime` | Enabled flag, revision, agent names by key, routes, groups and interfaces |
 | POST | `/interactions` | One operator input. Example body `{"action":"receive","interface":"inbox","key":"files-001","message":"List files"}` |
 | GET | `/interactions?trace_id=…&before=…` | Up to 50 records newest first. Omit the trace for recent activity. Use `next` as the next cursor. |
+| GET | `/work?open=1&agent=files` | Filter work by status and agent. Both filters are optional. Pass `next` as `before` for older items. |
+| GET | `/work?id=…` | One item in `items`, with up to 200 recent events in chronological order. |
+| POST | `/work` | Create with `{"action":"create","title":"Review","agent":"files"}`. Use the returned `id` for `assign`, `due`, `finish`, `cancel` or `reopen`. Supply `reason` for the result, cancellation or reopening. |
+| GET | `/requests` | Questions and calls awaiting your answer. |
+| POST | `/requests` | Send `id` and `message` for an answer. For a tool call, include `decision` set to `approve` or `reject`. |
+| GET | `/approvals` | Recent tool requests visible to you, newest first. Pass `next` as `before` for older decisions. |
 
 Sidecars use `AppCtx.SystemAPI().ReceiveTarget` and `Result` over the authenticated `/api/apps/callback/system` route. A running installation needs `platform.instances.write` and an enabled attachment to the destination agent. Set `agent` for a direct message or `interface` for a named route. The existing `Receive` method addresses an interface. An app can retrieve only exchanges it initiated and their direct replies.
 
@@ -131,7 +148,7 @@ The existing `platform-info` callback advertises `system.version` 1, `direct_age
 
 Pass `notify: true` at submission to request a durable reply notification. This requires `platform.events.subscribe`. The parent outcome and the existing AppBus target outbox record commit together, including when Core telemetry arrives before the receipt. The reserved subscription key `/system.interaction` is outside the app-defined namespace. The normal dispatcher delivers the sanitized `system.interaction` projection to the originating installation's `/events` handler. Retries reuse the same delivery ID. Delivery is at least once. Consumers persist a deduplication key before acknowledging. Fetch message content using `Result` with the parent ID.
 
-Upgrade Server first. Older callers continue to use their existing contracts without unsolicited notifications. Deploy the SDK before opting individual apps in. Keep saved transport ownership for every in-flight message or task. For untracked work, only the app knows whether delivery has begun. Preserve that state and finish it on the original path. Never enqueue the same input through both a thread operation and a system interaction. Use a unique key across all agents within a project and installation. The existing Core inbox still deduplicates native retries by interaction ID.
+Back up the database before upgrading. Keep the matching Server and dashboard together. At startup Server moves legacy work flags and decisions into `system_work_items`, `system_work_events` and `system_approvals` in a transaction. It preserves work IDs, recorded progress and consumed approvals. Chat commitments keep their work IDs and lose the synthetic input row. Reopening the database skips the conversion. The old server expects the previous schema. To roll back, restore the pre-upgrade backup along with the old binaries. Deploy the SDK before opting individual apps in. Keep saved transport ownership for every in-flight message or task. For untracked work, only the app knows whether delivery has begun. Preserve that state and finish it on the original path. Never enqueue the same input through both a thread operation and a system interaction. Use a unique key across all agents within a project and installation. The existing Core inbox still deduplicates native retries by interaction ID.
 
 Run `GOWORK=off go test -run '^TestSystemApp' .` with `APTEVA_SYSTEM_TEST_CORE` set to the absolute path of a compatible Core checkout for the existing-thread round trip. It uses a recording provider and a temporary overlay.
 
@@ -139,7 +156,7 @@ Run `GOWORK=off go test -run '^TestSystemApp' .` with `APTEVA_SYSTEM_TEST_CORE` 
 
 Use a unique `key` per logical operation and 1–32,768 bytes of message text. Retries reuse the key, body, sender and original thread. Different inputs under the same key conflict. A missing receipt is `unknown`. An interrupted delivery can be reclaimed after 90 seconds with the same key. Start a stopped recipient and retry with the same key. Once Core accepted an execution, a retry reads its existing receipt. A settled execution can still be `pending` until the recipient explicitly answers. Inspect the trace before starting new work.
 
-`system_interactions` stores message content, parent links, revision, receipt and status. Treat its contents as private project data. Server sends tracked events through Core's existing `/event` inbox and acknowledges `/event-lifecycle` transitions after persistence. Install ID zero is reserved for native delivery. AppBus publishes metadata via `apteva-server` / `system.interaction`. Live Team consumes normal native activity events. Neither public projection includes message text. Expanded traces correlate tool names and results only through Core execution IDs and omit tool arguments and outputs.
+`system_interactions` stores message content, parent links, revision, receipt and status. Treat its contents as private project data. Server sends tracked events through Core's existing `/event` inbox and acknowledges `/event-lifecycle` transitions after persistence. Install ID zero is reserved for native delivery. On the `apteva-server` AppBus lane, subscribe to `system.interaction` for messages and `system.work` for work changes. Refresh the corresponding API view for private details. Live Team consumes normal native activity events. Neither public projection includes message text. Expanded traces correlate tool names and results only through Core execution IDs and omit tool arguments and outputs.
 
 
 

@@ -127,6 +127,9 @@ func (s *Server) handleSystemRuntime(w http.ResponseWriter, r *http.Request, pid
 	case "system/work":
 		s.handleSystemWork(w, r, pid, uid)
 		return
+	case "system/approvals":
+		s.handleApprovals(w, r, pid, uid)
+		return
 	case "system/requests":
 		s.handleOwnerRequests(w, r, pid, uid)
 		return
@@ -183,12 +186,13 @@ func (s *Server) handleSystemRuntime(w http.ResponseWriter, r *http.Request, pid
 }
 
 // ownerNews is what agents told people while nobody waited for it: messages,
-// and answers to schedules and events. With addresses it is only for these.
+// answers to schedules and events, and results of work that was agreed on in a
+// chat. With addresses it is only for these.
 func (s *Store) ownerNews(ctx context.Context, pid string, addresses []string) (spec.History, error) {
 	out := spec.History{Interactions: []spec.Interaction{}}
 	rows, err := s.dbQueryContext(ctx, `SELECT `+interactionColumns+` FROM system_interactions WHERE project_id=? AND recipient_id=0
  AND (action='send' AND (? OR json_extract(envelope,'$.to') IN (SELECT value FROM json_each(?)))
-  OR action='reply' AND ? AND json_extract(envelope,'$.to') IN ('`+spec.Scheduler+`','`+spec.Events+`'))
+  OR action='reply' AND ? AND (json_extract(envelope,'$.to') IN ('`+spec.Scheduler+`','`+spec.Events+`') OR parent_id=''))
  AND json_extract(envelope,'$.simulation_id') IS NULL ORDER BY seq DESC LIMIT 20`, pid, addresses == nil, systemJSON(append([]string{}, addresses...)), addresses == nil)
 	if err != nil {
 		return out, err
@@ -269,6 +273,9 @@ func (s *Store) filteredInteractionHistory(ctx context.Context, pid, trace, befo
 		return out, e
 	}
 	rs.Close()
+	if e = s.showApprovals(ctx, out.Interactions); e != nil {
+		return out, e
+	}
 	// Expanding a trace joins only telemetry explicitly tagged with the Core
 	// execution. Never infer ownership from a thread, an agent or elapsed time.
 	if trace != "" {

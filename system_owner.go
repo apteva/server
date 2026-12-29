@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -18,24 +19,26 @@ import (
 )
 
 // Requests to the owner, or to another person of the system, are ordinary
-// requests without a recipient agent. The
-// ledger holds the question and the answer. The approval card in the inbox and
-// on the phone only shows them.
+// requests without a recipient agent. The ledger holds the question and the
+// answer, and system_approvals what was decided about a tool call. The card in
+// the inbox and on the phone only shows them.
 
 func isOwnerRequest(x interactionRow) bool {
 	return x.Action == "request" && x.RecipientID == 0 && isPersonAddress(x.To)
 }
 
-// currentExchange is the one open exchange an agent handles on a thread. With
-// several, nothing says which of them a tool call belongs to.
+// currentExchange is the one open question or work that an agent handles on a
+// thread. With several, nothing says which of them a tool call belongs to.
 func (s *Store) currentExchange(pid string, actor interactionActor) string {
 	return s.openExchange(pid, actor.runID(), actor.agent.ID, actor.thread)
 }
 
 func (s *Store) openExchange(pid, run string, agent int64, thread string) string {
 	rows, err := s.dbQuery(`SELECT id FROM system_interactions WHERE project_id=? AND recipient_id=? AND recipient_thread=?
- AND action IN ('receive','request','delegate') AND status='pending' AND coalesce(json_extract(envelope,'$.simulation_id'),'')=? LIMIT 2`,
-		pid, agent, thread, run)
+ AND status='pending' AND coalesce(json_extract(envelope,'$.simulation_id'),'')=?
+ UNION ALL SELECT id FROM system_work_items w WHERE project_id=? AND worker_id=? AND worker_thread=? AND run_id=? AND `+workOpenStatus+`
+ AND NOT EXISTS(SELECT 1 FROM system_interactions m WHERE m.id=w.message_id AND m.status IN ('delivering','unknown')) LIMIT 2`,
+		pid, agent, thread, run, pid, agent, thread, run)
 	if err != nil {
 		return ""
 	}
@@ -57,7 +60,8 @@ func (s *Store) openExchange(pid, run string, agent int64, thread string) string
 // ownerRequests lists what still needs an answer of a person.
 func (s *Store) ownerRequests(ctx context.Context, pid, run string, agent int64) ([]interactionRow, error) {
 	rows, err := s.dbQueryContext(ctx, `SELECT `+interactionColumns+` FROM system_interactions
- WHERE project_id=? AND recipient_id=0 AND action='request' AND (?=0 OR sender_id=?) AND `+answerable+`
+ WHERE project_id=? AND recipient_id=0 AND action='request' AND (?=0 OR sender_id=?)
+ AND (`+openQuestion+` OR id IN (SELECT id FROM system_approvals WHERE status='waiting'))
  AND coalesce(json_extract(envelope,'$.simulation_id'),'')=?
  AND NOT EXISTS(SELECT 1 FROM system_interactions r WHERE r.parent_id=system_interactions.id AND r.action='reply')
  AND (sender_id>0 OR json_extract(envelope,'$.install_id') IS NULL OR EXISTS(SELECT 1 FROM app_installs i WHERE i.id=json_extract(envelope,'$.install_id')))
@@ -71,6 +75,10 @@ func (s *Store) ownerRequests(ctx context.Context, pid, run string, agent int64)
 		x, err := scanInteraction(rows)
 		if err != nil {
 			return nil, err
+		}
+		if x.Approval != nil {
+			// Whoever lists what is open looks for one status.
+			x.Status, x.Approval.Status = "pending", spec.ApprovalWaiting
 		}
 		out = append(out, x)
 	}
@@ -97,7 +105,15 @@ func (s *Server) answerOwner(ctx context.Context, pid string, actor interactionA
 	if actor.agent != nil || actor.user <= 0 || actor.sim == nil && s.effectiveRoleOnProject(actor.user, pid) != ProjectOwner && !slices.Contains(s.addresses(pid, st.Doc, actor.user), x.To) {
 		return none, routeError{403, "only " + strings.TrimPrefix(x.To, "@") + " or the project owner can answer"}
 	}
-	if x.Status == spec.StatusCancelled {
+	withdrawn := x.Status == spec.StatusCancelled
+	if x.Approval != nil {
+		status, err := s.store.approvalStatus(x.ID)
+		if err != nil {
+			return none, err
+		}
+		withdrawn = status == spec.ApprovalCancelled
+	}
+	if withdrawn {
 		return none, routeError{409, "this request was cancelled"}
 	}
 	in.Message = strings.TrimSpace(in.Message)
@@ -114,8 +130,15 @@ func (s *Server) answerOwner(ctx context.Context, pid string, actor interactionA
 		in.Message = "Rejected."
 	}
 	reply := interactionRow{Interaction: spec.Interaction{SimulationID: x.SimulationID, ID: rand.Text(), TraceID: x.TraceID, Revision: st.Revision, Action: "reply",
-		From: x.To, To: x.From, Conversation: x.Conversation, Urgent: x.Urgent, Parent: x.ID, RecipientID: x.SenderID, UserID: actor.user, Message: in.Message, Decision: in.Decision, Choice: chosen(x.Choices, in.Message), InstallID: questionInstall(x), Outcome: "completed", CreatedAt: systemNow()},
+		From: x.To, To: x.From, Conversation: x.Conversation, Urgent: x.Urgent, Parent: x.ID, RecipientID: x.SenderID, UserID: actor.user, Message: in.Message, Decision: in.Decision, WorkID: x.WorkID, Choice: chosen(x.Choices, in.Message), InstallID: questionInstall(x), Outcome: "completed", CreatedAt: systemNow()},
 		senderThread: "main", recipientThread: x.senderThread, key: "answer-" + x.ID, digest: systemDigest(in)}
+	if x.Approval != nil {
+		status := spec.ApprovalApproved
+		if in.Decision == "reject" {
+			status = spec.ApprovalRejected
+		}
+		reply.then = func(tx *sql.Tx) error { return decideApproval(tx, x.ID, status, in.Message, actor.user) }
+	}
 	claimed, err := s.reserveInteraction(ctx, pid, &reply, reply.key)
 	if err != nil {
 		return none, err
@@ -214,7 +237,7 @@ func (s *Server) showOwnerRequest(pid string, x interactionRow) {
 	}
 	card, err := requester.RequestApproval(req)
 	if err == nil {
-		err = s.store.changeState(pid, x.ID, false, func(v *rowState) { v.Card = card.MessageID })
+		_, err = s.store.dbExec("UPDATE system_interactions SET state=json_set(state,'$.card',?) WHERE id=?", card.MessageID, x.ID)
 	}
 	if err != nil {
 		log.Printf("[AGENT-EVENTS] show owner request %s: %v", x.ID, err)
@@ -240,7 +263,9 @@ func (s *Store) interactionState(id string) (rowState, error) {
 	if err := s.dbQueryRow("SELECT state FROM system_interactions WHERE id=?", id).Scan(&raw); err != nil {
 		return rowState{}, err
 	}
-	return decodeState(raw)
+	var v rowState
+	err := json.Unmarshal([]byte(raw), &v)
+	return v, err
 }
 
 // AnswerCard connects a decision on a card with its request. The card is found

@@ -107,7 +107,7 @@ func TestTimeTriggerDelivery(t *testing.T) {
 	h.at(now)
 	h.at(now)
 	got := h.rows("receive")
-	if len(got) != 1 || got[0].From != spec.Scheduler || got[0].Trigger != "weekly" || got[0].RecipientID != h.files.ID || got[0].Status != "pending" {
+	if len(got) != 1 || got[0].From != spec.Scheduler || got[0].Trigger != "weekly" || got[0].RecipientID != h.files.ID || got[0].Status != "delivered" {
 		t.Fatalf("%+v", got)
 	}
 	second := h.row()
@@ -161,7 +161,7 @@ func TestTimeTriggerNowAndStatus(t *testing.T) {
 	for range 2 {
 		h.at(time.Unix(h.row().next, 0))
 	}
-	if got := h.rows("receive"); len(got) != 2 || got[0].state.Work {
+	if got := h.rows("receive"); len(got) != 2 || got[0].handsOver() {
 		t.Fatalf("%+v", got)
 	}
 	if _, e = h.c.RunTrigger(t.Context(), h.pid, spec.RunTrigger{Trigger: "weekly"}); e != nil || len(h.rows("receive")) != 3 {

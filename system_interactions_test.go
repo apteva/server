@@ -95,7 +95,7 @@ func TestInteractionOffice(t *testing.T) {
 	delegation := spec.Input{Action: "delegate", To: "files", Parent: start.ID, Key: "task", Message: "List Storage privately"}
 	managerActor := interactionActor{agent: manager, thread: "chat-original"}
 	job := oneInteraction(t, s, pid, managerActor, delegation)
-	if job.TraceID != start.TraceID || job.Status != "pending" {
+	if job.TraceID != start.TraceID || job.Status != "delivered" {
 		t.Fatal(job)
 	}
 	dup := oneInteraction(t, s, pid, managerActor, delegation)
@@ -135,18 +135,32 @@ func TestInteractionOffice(t *testing.T) {
 		t.Fatal(final)
 	}
 	h, e := c.Interactions(ctx, pid, start.TraceID, "")
-	if e != nil || len(h.Interactions) != 4 || h.Interactions[3].Status != "completed" || h.Interactions[2].Status != "completed" || len(h.Interactions[2].Steps) != 1 || h.Interactions[2].Steps[0].Name != "storage_list" || strings.Contains(systemJSON(h), "PRIVATE") {
+	if e != nil || len(h.Interactions) != 4 || h.Interactions[3].Status != "completed" || h.Interactions[2].Status != "delivered" || h.Interactions[2].WorkID != job.ID || len(h.Interactions[2].Steps) != 1 || h.Interactions[2].Steps[0].Name != "storage_list" || strings.Contains(systemJSON(h), "PRIVATE") {
 		t.Fatal(e, h)
 	}
-	for i := 0; i < 4; i++ {
-		select {
-		case ev := <-lane:
-			if ev.Topic != "system.interaction" || strings.Contains(string(ev.Data), "message") || strings.Contains(string(ev.Data), "privately") {
-				t.Fatal(ev)
-			}
-		default:
-			t.Fatalf("missing AppBus event %d", i)
+	// Both feeds carry metadata only. The handoff and result change work too.
+	messages, opened, finished := 0, false, false
+	for len(lane) > 0 {
+		ev := <-lane
+		if strings.Contains(string(ev.Data), "privately") || strings.Contains(string(ev.Data), listing.Files) || strings.Contains(string(ev.Data), `"message"`) {
+			t.Fatal(ev)
 		}
+		switch ev.Topic {
+		case "system.interaction":
+			messages++
+		case spec.WorkTopic:
+			var item spec.WorkItem
+			if err := json.Unmarshal(ev.Data, &item); err != nil || item.ID != job.ID || item.TraceID != start.TraceID {
+				t.Fatal(ev, err)
+			}
+			opened = opened || item.Status == spec.WorkOpen
+			finished = finished || item.Status == spec.WorkDone
+		default:
+			t.Fatal(ev)
+		}
+	}
+	if messages != 4 || !opened || !finished {
+		t.Fatalf("messages=%d open=%t done=%t", messages, opened, finished)
 	}
 	var count int
 	if e = s.store.db.QueryRow("SELECT COUNT(*) FROM project_activity WHERE project_id=? AND json_extract(data,'$.trace_id')=? AND data NOT LIKE '%privately%'", pid, start.TraceID).Scan(&count); e != nil || count != 4 {
@@ -235,7 +249,7 @@ func TestInteractionTrackedCoreLifecycle(t *testing.T) {
 	defer core.Close()
 	attachTestCore(t, s, f, core)
 	job := oneInteraction(t, s, pid, interactionActor{agent: m}, send)
-	if job.ID != first.ID || job.Status != "pending" || job.ExecutionID != "exec_one" {
+	if job.ID != first.ID || job.Status != "delivered" || job.ExecutionID != "exec_one" {
 		t.Fatal(job)
 	}
 	for i, typ := range []string{sdk.AgentEventActive, sdk.AgentEventSettled, sdk.AgentEventError} {
@@ -252,7 +266,7 @@ func TestInteractionTrackedCoreLifecycle(t *testing.T) {
 		if e != nil || len(h.Interactions) != 1 || h.Interactions[0].Lifecycle != typ || len(h.Interactions[0].Steps) != i+1 {
 			t.Fatal(e, h)
 		}
-		if (h.Interactions[0].Status == "failed") != (i == 2) || i == 1 && h.Interactions[0].Status != "pending" {
+		if (h.Interactions[0].Status == "failed") != (i == 2) || i == 1 && h.Interactions[0].Status != "settled" {
 			t.Fatal(h)
 		}
 	}

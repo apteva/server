@@ -350,7 +350,7 @@ func (r *simulationRun) substitute(x spec.Interaction) (*spec.Interaction, error
  WHERE id=? AND lifecycle='' AND status IN ('pending','delivered')`, sdk.AgentEventSettled, systemNow(), x.ID)
 		return nil, e
 	}
-	if !ok || x.Status != "pending" {
+	if !ok || x.Status != "pending" && !r.awaitsResult(x) {
 		return nil, nil
 	}
 	if len(replies) == 0 {
@@ -362,6 +362,32 @@ func (r *simulationRun) substitute(x spec.Interaction) (*spec.Interaction, error
 		return nil, e
 	}
 	return &data[0], nil
+}
+
+// work lists the items of this run, oldest first.
+func (r *simulationRun) work() ([]spec.WorkItem, error) {
+	var out []spec.WorkItem
+	f := workFilter{run: r.id, now: r.env.clock.Now()}
+	for {
+		page, e := r.s.store.listWork(context.Background(), r.pid, f)
+		if e != nil {
+			return nil, e
+		}
+		out = append(out, page.Items...)
+		if f.before = page.Next; f.before == "" {
+			slices.Reverse(out)
+			return out, nil
+		}
+	}
+}
+
+// awaitsResult reports whether a message handed over work that is still open.
+func (r *simulationRun) awaitsResult(x spec.Interaction) bool {
+	if x.WorkID == "" || x.Status != "delivered" && x.Status != "settled" || !(interactionRow{Interaction: x}).handsOver() {
+		return false
+	}
+	w, e := r.s.store.work(r.pid, x.WorkID)
+	return e == nil && w.message == x.ID && !spec.WorkFinal(w.Status)
 }
 func (r *simulationRun) script(n int, ids, latest map[string]spec.Interaction) error {
 	for i, step := range r.c.Script {
@@ -494,6 +520,14 @@ func (r *simulationRun) wait(next *spec.ScenarioInput) error {
 			if x.Status == "delivering" || x.Status == "pending" {
 				done = false
 			}
+		}
+		for _, w := range r.report.Work {
+			done = done && (spec.WorkFinal(w.Status) || w.Problem != "")
+		}
+		if open, e := r.s.store.ownerRequests(r.ctx, r.pid, r.id, 0); e != nil {
+			return e
+		} else if len(open) > 0 {
+			done = false
 		}
 		if done || next != nil && next.Kind == "approval" && r.pendingApproval(*next, false) {
 			return nil

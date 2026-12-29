@@ -213,8 +213,11 @@ func (s *Server) sendScheduled(ctx context.Context, pid string, actor interactio
 	// with a title also while the work is open.
 	var open bool
 	if err := s.store.dbQueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM system_interactions WHERE project_id=? AND json_extract(envelope,'$.trigger')=?
- AND (`+isWork+` AND `+answerable+` OR execution_id='' AND status='delivering' AND problem<>'')
- AND coalesce(json_extract(envelope,'$.simulation_id'),'')=? AND substr(source_key,1,?)<>?)`, pid, actor.trigger, actor.runID(), len(actor.key)+1, actor.key+"-").Scan(&open); err != nil {
+ AND execution_id='' AND status='delivering' AND problem<>''
+ AND coalesce(json_extract(envelope,'$.simulation_id'),'')=? AND substr(source_key,1,?)<>?)
+ OR EXISTS(SELECT 1 FROM system_work_items w WHERE project_id=? AND trigger_name=? AND run_id=? AND `+workOpenStatus+`
+  AND NOT EXISTS(SELECT 1 FROM system_interactions m WHERE m.id=w.id AND substr(m.source_key,1,?)=?))`, pid, actor.trigger, actor.runID(), len(actor.key)+1, actor.key+"-",
+		pid, actor.trigger, actor.runID(), len(actor.key)+1, actor.key+"-").Scan(&open); err != nil {
 		return none, err
 	}
 	if open {

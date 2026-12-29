@@ -167,27 +167,31 @@ func (r *simulationRun) peopleBlock() bool {
 	if err != nil {
 		return false
 	}
-	waits := map[string]bool{}
+	open, err := r.s.store.ownerRequests(r.ctx, r.pid, r.id, 0)
+	if err != nil {
+		return false
+	}
+	asks := map[int64]bool{}
+	for _, x := range open {
+		asks[x.SenderID] = true
+	}
+	blocked := len(open) > 0
 	for _, w := range list.Items {
-		waits[w.ID] = w.Status == spec.WorkWaiting
-	}
-	blocked, asks := false, map[int64]bool{}
-	for _, x := range r.report.Trace {
-		if x.Status == "pending" && r.st.Doc.IsPerson(x.To) && x.Action == "request" {
-			blocked, asks[x.SenderID] = true, true
-		}
-	}
-	for _, x := range r.report.Trace {
-		if x.Status == "pending" && x.Action == "receive" && x.From == spec.Owner {
-			blocked = true // Accepted work goes on after the scenario.
-		}
-		if x.Status != "pending" || x.RecipientID == 0 || x.Action != "request" && x.Action != "delegate" {
-			continue
-		}
-		if !waits[x.ID] && !asks[x.RecipientID] {
+		switch {
+		case w.Problem != "":
+		case w.Status == spec.WorkWaiting || asks[w.OwnerID] || w.Requester == spec.Owner:
+			blocked = true // Work that was agreed on in a chat goes on after the scenario.
+		case w.RequesterID != 0:
 			return false
 		}
-		blocked = true
+	}
+	for _, x := range r.report.Trace {
+		if x.Status == "pending" && x.RecipientID != 0 && x.Action == "request" {
+			if !asks[x.RecipientID] {
+				return false
+			}
+			blocked = true
+		}
 	}
 	return blocked
 }
@@ -395,6 +399,6 @@ func (r *simulationRun) scriptWork(step spec.ScriptStep, parent spec.Interaction
 	if err != nil {
 		return nil, err
 	}
-	x, err := r.s.store.interaction(r.pid, w.ID)
+	x, err := r.s.store.openItem(r.pid, w.ID)
 	return &x.Interaction, err
 }

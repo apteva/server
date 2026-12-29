@@ -18,8 +18,10 @@ import (
 	spec "github.com/apteva/app-sdk/agentsystem"
 )
 
-// This is the routing ledger. Core delivery, receipts, lifecycle events, tool
-// traces and live notifications stay in their existing subsystems.
+// This is the ledger of messages. Its status says how a message stands, not the
+// work or the approval that it is about: those are records of their own. Core
+// delivery, receipts, lifecycle events, tool traces and live notifications stay
+// in their existing subsystems.
 const interactionSchema = `
 CREATE TABLE IF NOT EXISTS system_simulations(
  id TEXT PRIMARY KEY,project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -53,7 +55,6 @@ CREATE INDEX IF NOT EXISTS system_run_trace ON system_interactions(project_id,js
 CREATE INDEX IF NOT EXISTS system_project_history ON system_interactions(project_id,seq);
 CREATE INDEX IF NOT EXISTS system_trace_history ON system_interactions(project_id,trace_id,seq);
 CREATE INDEX IF NOT EXISTS system_open_handoffs ON system_interactions(status,updated_at) WHERE status IN ('pending','unanswered','failed');
-CREATE UNIQUE INDEX IF NOT EXISTS system_reply_once ON system_interactions(parent_id) WHERE action='reply';
 `
 
 type interactionActor struct {
@@ -69,9 +70,12 @@ type interactionActor struct {
 	// since is when a scheduled message was due. Its expiry counts from then.
 	since  time.Time
 	notify bool
+	// about is the work that new work of a person becomes a part of.
+	about *workRow
 	// Set only by Server code, for requests that it makes for an agent.
 	state    rowState
 	approval *spec.Approval
+	scope    string // Identifies the exact call that needs the approval.
 	files    []attachment
 	key      string
 }
@@ -122,15 +126,50 @@ type interactionRow struct {
 	files                                      []attachment   // Only on a new row.
 	wants                                      map[string]any // The data that the answer needs.
 	payers                                     []int64        // The agents whose budget pays for the work.
+	// work is the item behind a message that asks to do it.
+	work *workRow
+	// then runs in the transaction that creates a new row, so a message and what
+	// it does to work or an approval cannot come apart.
+	then func(*sql.Tx) error
 }
 
-const interactionColumns = `seq,envelope,source_key,digest,sender_thread,recipient_thread,status,execution_id,lifecycle,problem,updated_at,state`
+// rowState holds what may still change after delivery. The envelope of a row
+// never changes.
+type rowState struct {
+	// Reason says why the row was cancelled.
+	Reason string `json:"reason,omitempty"`
+	// Card is the chat message that shows a request to the owner.
+	Card int64 `json:"card,omitempty"`
+	// Silent rows are records. The chat, or the Server itself, tells the agent.
+	Silent bool `json:"silent,omitempty"`
+	// Actions are the card action IDs behind the choices of a silent request.
+	Actions []string `json:"actions,omitempty"`
+}
+
+// handsOver reports whether a message gives work to its recipient. The work has
+// the open end, not the message.
+func (x interactionRow) handsOver() bool {
+	return x.WorkID != "" && (x.Action == "delegate" || x.Action == "receive")
+}
+
+// untitledInput is what a trigger sent without a title. It asks for nothing. It
+// is over when the turn of its agent is, but an answer can still follow.
+func (x interactionRow) untitledInput() bool {
+	return x.Action == "receive" && x.WorkID == "" && (x.From == spec.Events || x.From == spec.Scheduler)
+}
+
+// asks reports whether a message waits for an answer.
+func (x interactionRow) asks() bool {
+	return x.Action == "request" && x.Approval == nil || x.Action == "receive" && x.WorkID == ""
+}
+
+const interactionColumns = `seq,envelope,source_key,digest,sender_thread,recipient_thread,status,execution_id,lifecycle,problem,updated_at,state,work_id`
 
 func scanInteraction(row interface{ Scan(...any) error }) (interactionRow, error) {
 	var x interactionRow
 	var raw string
-	var status, execution, life, problem, updated, state string
-	if e := row.Scan(&x.seq, &raw, &x.key, &x.digest, &x.senderThread, &x.recipientThread, &status, &execution, &life, &problem, &updated, &state); e != nil {
+	var status, execution, life, problem, updated, state, work string
+	if e := row.Scan(&x.seq, &raw, &x.key, &x.digest, &x.senderThread, &x.recipientThread, &status, &execution, &life, &problem, &updated, &state, &work); e != nil {
 		return x, e
 	}
 	var envelope interactionEnvelope
@@ -138,11 +177,11 @@ func scanInteraction(row interface{ Scan(...any) error }) (interactionRow, error
 		return x, e
 	}
 	var e error
-	if x.state, e = decodeState(state); e != nil {
+	if e = json.Unmarshal([]byte(state), &x.state); e != nil {
 		return x, e
 	}
 	x.Interaction, x.route = envelope.Interaction, envelope.appRoute
-	x.Status, x.ExecutionID, x.Lifecycle, x.Problem, x.UpdatedAt = status, execution, life, problem, updated
+	x.Status, x.ExecutionID, x.Lifecycle, x.Problem, x.UpdatedAt, x.WorkID = status, execution, life, problem, updated, work
 	return x, nil
 }
 func (s *Store) interaction(pid, id string) (interactionRow, error) {
@@ -154,7 +193,7 @@ const maxResultData = 32768
 
 // wantedResult is the schema for the answer to work, if its agent has one.
 func wantedResult(st *systemState, x interactionRow) map[string]any {
-	if !x.state.Work {
+	if !x.handsOver() {
 		return nil
 	}
 	return st.Doc.Resolve(x.To).Result
@@ -163,7 +202,7 @@ func wantedResult(st *systemState, x interactionRow) map[string]any {
 // checkResult refuses finished work without the data that its agent promised.
 // Data of other answers is optional, but it has to fit as well.
 func checkResult(schema map[string]any, parent interactionRow, in spec.Input) error {
-	if schema == nil || in.Outcome == "failed" || in.Data == nil && !parent.state.Work {
+	if schema == nil || in.Outcome == "failed" || in.Data == nil && !parent.handsOver() {
 		return nil
 	}
 	if in.Data == nil {
@@ -183,6 +222,49 @@ func (s *systemState) alias(id int64) string {
 	}
 	return ""
 }
+
+// exchange finds what a parent ID means for an agent: a message that it got, or
+// work that it does or asked for. Work that it does is shown as the message that
+// handed the work over last.
+func (s *Store) exchange(st *systemState, pid, id string, agent int64) (interactionRow, error) {
+	x, err := s.interaction(pid, id)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return x, err
+	}
+	work := id
+	if err == nil {
+		if !x.handsOver() {
+			return x, nil
+		}
+		work = x.WorkID
+	}
+	w, err := s.work(pid, work)
+	if err != nil {
+		return x, err
+	}
+	if agent == 0 || agent != w.OwnerID && agent != w.RequesterID {
+		x.work = &w
+		return x, nil
+	}
+	if agent != w.OwnerID {
+		x = w.asMessage()
+		return x, nil
+	}
+	if w.message == "" {
+		x = w.asMessage()
+	} else if x.ID != w.message {
+		if x, err = s.interaction(pid, w.message); err != nil {
+			return x, err
+		}
+	}
+	// The result goes to whoever asked for the work, not to who assigned it.
+	x.work, x.To, x.From, x.SenderID, x.senderThread = &w, st.alias(w.OwnerID), w.Requester, w.RequesterID, w.requestThread
+	if w.RequesterID > 0 {
+		x.From = st.alias(w.RequesterID)
+	}
+	return x, nil
+}
+
 func (s *Server) interact(ctx context.Context, pid string, actor interactionActor, in spec.Input) ([]spec.Interaction, error) {
 	if strings.TrimSpace(in.Message) == "" || len(in.Message) > 32768 || !validTrustedMCPIdentity(in.Key) || strings.TrimSpace(in.Key) != in.Key {
 		return nil, invalidRoute("provide a stable key and 1 to 32768 bytes of message text")
@@ -261,26 +343,38 @@ func (s *Server) interact(ctx context.Context, pid string, actor interactionActo
 	var parent interactionRow
 	trace := ""
 	if in.Parent != "" {
-		parent, err = s.store.interaction(pid, in.Parent)
+		parent, err = s.store.exchange(st, pid, in.Parent, sender)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
-		if err == nil && parent.Status == spec.StatusCancelled && sender != 0 && parent.RecipientID == sender {
-			return nil, routeError{409, "this work was cancelled. Stop it and send no result"}
+		if w := parent.work; w != nil && sender != 0 && w.run == runID {
+			switch {
+			case sender != w.OwnerID && parent.RecipientID == sender:
+				return nil, routeError{409, "this work belongs to " + w.Owner + " now. Stop it and send no result"}
+			case sender == w.OwnerID && w.Status == spec.WorkCancelled:
+				return nil, routeError{409, "this work was cancelled. Stop it and send no result"}
+			}
+		} else if err == nil && parent.Status == spec.StatusCancelled && sender != 0 && parent.RecipientID == sender {
+			return nil, routeError{409, "this question was withdrawn. Send no answer"}
 		}
+		// Whoever asked for work may write about it as well, but not answer it.
+		asked := parent.work != nil && sender != 0 && sender != parent.work.OwnerID && sender == parent.work.RequesterID && in.Action != "reply"
 		// A signed reply from the intended app recipient can arrive before
 		// lifecycle reconciliation when the original Core receipt was lost.
 		unconfirmed := parent.Status == "unknown" && (parent.InstallID == 0 || in.Action != "reply")
-		if parent.SimulationID != runID || sender == 0 || parent.RecipientID != sender || parent.To != from || (parent.Status == "failed" && in.Action != "reply") || unconfirmed {
+		if parent.SimulationID != runID || sender == 0 || !asked && (parent.RecipientID != sender || parent.To != from) || parent.Status == "failed" && in.Action != "reply" && parent.work == nil || unconfirmed {
 			return nil, deniedRoute()
 		}
-		if (parent.InstallID > 0 || actor.install > 0 || isTalkThread(actor.thread)) && parent.recipientThread != actor.thread {
+		if !asked && (parent.InstallID > 0 || actor.install > 0 || isTalkThread(actor.thread)) && parent.recipientThread != actor.thread {
 			return nil, deniedRoute()
 		}
 		trace = parent.TraceID
 	}
 	// What an agent sends belongs to what it works on.
-	conversation, urgent := in.Conversation, in.Urgent
+	conversation, urgent, about := in.Conversation, in.Urgent, ""
+	if actor.about != nil {
+		trace, about, conversation = actor.about.TraceID, actor.about.ID, actor.about.Conversation
+	}
 	if sender != 0 {
 		current := parent
 		if parent.ID == "" {
@@ -288,7 +382,7 @@ func (s *Server) interact(ctx context.Context, pid string, actor interactionActo
 				return nil, err
 			}
 		}
-		conversation, urgent = current.Conversation, urgent || current.Urgent
+		conversation, urgent, about = current.Conversation, urgent || current.Urgent, current.WorkID
 	}
 	recipients := []string{in.To}
 	thread := "main"
@@ -450,9 +544,8 @@ func (s *Server) interact(ctx context.Context, pid string, actor interactionActo
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		x := interactionRow{Interaction: spec.Interaction{SimulationID: runID, ID: rand.Text(), TraceID: trace, Revision: st.Revision, Action: in.Action, From: from, To: to, Parent: in.Parent, SenderID: sender, UserID: actor.user, InstallID: actor.install, Message: in.Message, Outcome: in.Outcome, Title: in.Title, Due: in.Due, Choices: in.Choices, Approval: actor.approval, Files: fileHandles(actor.files), Data: in.Data, Trigger: actor.trigger, Conversation: conversation, Urgent: urgent, ExpiresAt: expires, Group: chosen, CreatedAt: systemNow()}, files: actor.files, senderThread: actor.thread, recipientThread: thread, key: fmt.Sprintf("%s-%d", owner, i), digest: digest}
+		x := interactionRow{Interaction: spec.Interaction{SimulationID: runID, ID: rand.Text(), TraceID: trace, Revision: st.Revision, Action: in.Action, From: from, To: to, Parent: in.Parent, SenderID: sender, UserID: actor.user, InstallID: actor.install, Message: in.Message, Outcome: in.Outcome, Title: in.Title, Due: in.Due, Choices: in.Choices, Approval: actor.approval, Files: fileHandles(actor.files), Data: in.Data, Trigger: actor.trigger, Conversation: conversation, Urgent: urgent, ExpiresAt: expires, Group: chosen, WorkID: about, CreatedAt: systemNow()}, files: actor.files, senderThread: actor.thread, recipientThread: thread, key: fmt.Sprintf("%s-%d", owner, i), digest: digest}
 		x.state = actor.state
-		x.state.Work, x.state.Due = in.Action == "delegate" || in.Action == "receive" && in.Title != "", in.Due
 		target := st.Rows[to]
 		x.RecipientID = ids[i]
 		x.simulationOneWay = actor.sim != nil && actor.simulationOneWay
@@ -460,6 +553,21 @@ func (s *Server) interact(ctx context.Context, pid string, actor interactionActo
 		if in.Action == "reply" {
 			x.InstallID = parent.InstallID
 			x.UserID = parent.UserID
+		}
+		switch {
+		case in.Action == "delegate" || in.Action == "receive" && in.Title != "":
+			x.WorkID = x.ID
+			x.then = func(tx *sql.Tx) error {
+				w := newWork(pid, x)
+				w.Parent = about
+				return addWork(tx, &w, workEvent{action: workCreated, who: from, user: actor.user, at: actor.now()})
+			}
+		case in.Action == "reply" && parent.work != nil:
+			// The result ends the work, whenever it is read.
+			x.Parent = parent.work.message
+			x.then = finishWork(pid, *parent.work, &x, actor.now())
+		case actor.approval != nil:
+			x.then = func(tx *sql.Tx) error { return addApproval(tx, pid, actor.scope, &x) }
 		}
 		claimed, e := s.reserveInteraction(ctx, pid, &x, in.Key)
 		chosenNow()
@@ -474,10 +582,41 @@ func (s *Server) interact(ctx context.Context, pid string, actor interactionActo
 			if isOwnerRequest(x) {
 				s.showOwnerRequest(pid, x)
 			}
+			if x.handsOver() || in.Action == "reply" && parent.work != nil {
+				if w, e := s.store.work(pid, x.WorkID); e == nil {
+					s.notifyWork(w)
+				}
+			}
 		}
 		result = append(result, x.Interaction)
 	}
 	return result, nil
+}
+
+// newWork is the item that a message starts.
+func newWork(pid string, x interactionRow) workRow {
+	return workRow{WorkItem: spec.WorkItem{ID: x.ID, TraceID: x.TraceID, Title: x.workTitle(), Instructions: x.Message, Owner: x.To, OwnerID: x.RecipientID, Requester: x.From, RequesterID: x.SenderID,
+		InstallID: x.InstallID, Conversation: x.Conversation, Trigger: x.Trigger, Status: spec.WorkOpen, Due: x.Due, Files: x.Files},
+		project: pid, run: x.SimulationID, workerThread: x.recipientThread, requestThread: x.senderThread, user: x.UserID, urgent: x.Urgent, message: x.ID}
+}
+
+// finishWork closes an item with the answer of its worker.
+func finishWork(pid string, w workRow, x *interactionRow, at time.Time) func(*sql.Tx) error {
+	return func(tx *sql.Tx) error {
+		ev, status := workEvent{action: workFinished, who: x.From, at: at, note: truncateText(x.Message, maxReason)}, spec.WorkDone
+		if x.Outcome == "failed" {
+			ev.action, status = workFailed, spec.WorkFailed
+		}
+		_, err := changeWork(tx, pid, w.ID, ev, func(v *workRow) error {
+			if v.OwnerID != x.SenderID || v.message != w.message {
+				return conflictRoute()
+			}
+			v.close(status, x.Message)
+			v.Data, v.ResultFiles = x.Data, x.Files
+			return nil
+		})
+		return err
+	}
 }
 
 func (s *Server) reserveInteraction(ctx context.Context, pid string, x *interactionRow, exchangeKey string) (bool, error) {
@@ -487,9 +626,9 @@ func (s *Server) reserveInteraction(ctx context.Context, pid string, x *interact
 	}
 	defer tx.Rollback()
 	now := systemNow()
-	r, e := tx.Exec(`INSERT OR IGNORE INTO system_interactions(project_id,id,trace_id,parent_id,action,sender_id,recipient_id,sender_thread,recipient_thread,source_key,digest,envelope,state,status,updated_at)
- SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,'delivering',? WHERE (?<>'' OR coalesce((SELECT MAX(revision) FROM system_revisions WHERE project_id=?),0)=?)
- AND (?<>'reply' OR EXISTS(SELECT 1 FROM system_interactions WHERE id=? AND project_id=? AND (`+answerable+` OR status='settled' AND json_extract(envelope,'$.from')='`+spec.Events+`')))`, pid, x.ID, x.TraceID, x.Parent, x.Action, x.SenderID, x.RecipientID, x.senderThread, x.recipientThread, x.key, x.digest, systemJSON(interactionEnvelope{x.Interaction, x.route}), systemJSON(x.state), now, x.SimulationID, pid, x.Revision, x.Action, x.Parent, pid)
+	r, e := tx.Exec(`INSERT OR IGNORE INTO system_interactions(project_id,id,trace_id,parent_id,action,sender_id,recipient_id,sender_thread,recipient_thread,source_key,digest,envelope,state,work_id,status,updated_at)
+ SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,'delivering',? WHERE (?<>'' OR coalesce((SELECT MAX(revision) FROM system_revisions WHERE project_id=?),0)=?)
+ AND (?<>'reply' OR ? OR EXISTS(SELECT 1 FROM system_interactions WHERE id=? AND project_id=? AND (`+openQuestion+` OR status='settled' AND work_id='' AND json_extract(envelope,'$.from') IN ('`+spec.Events+`','`+spec.Scheduler+`'))))`, pid, x.ID, x.TraceID, x.Parent, x.Action, x.SenderID, x.RecipientID, x.senderThread, x.recipientThread, x.key, x.digest, systemJSON(interactionEnvelope{x.Interaction, x.route}), systemJSON(x.state), x.WorkID, now, x.SimulationID, pid, x.Revision, x.Action, x.then != nil, x.Parent, pid)
 	if e != nil {
 		return false, e
 	}
@@ -500,6 +639,11 @@ func (s *Server) reserveInteraction(ctx context.Context, pid string, x *interact
 	if n > 0 {
 		if e = saveFiles(tx, pid, x); e != nil {
 			return false, e
+		}
+		if x.then != nil {
+			if e = x.then(tx); e != nil {
+				return false, e
+			}
 		}
 	}
 	if n > 0 && x.InstallID > 0 && x.Action != "reply" {
@@ -546,7 +690,7 @@ AND (?<>'' OR coalesce((SELECT MAX(revision) FROM system_revisions WHERE project
 
 func (s *Server) deliverInteraction(ctx context.Context, pid string, x *interactionRow, target *Agent) error {
 	status, problem, execID := "delivered", "", ""
-	if isOwnerRequest(*x) || target == nil && x.Action == "receive" {
+	if target == nil && x.asks() {
 		status = "pending" // No agent has to receive it, but it needs an answer.
 	}
 	if x.state.Silent {
@@ -568,6 +712,9 @@ func (s *Server) deliverInteraction(ctx context.Context, pid string, x *interact
 		body := map[string]any{"action": x.Action, "id": x.ID, "from": x.From, "message": x.Message}
 		if x.Parent != "" {
 			body["parent_id"] = x.Parent
+		}
+		if x.WorkID != "" && x.WorkID != x.ID && x.WorkID != x.Parent {
+			body["work_id"] = x.WorkID
 		}
 		if x.Outcome != "" {
 			body["outcome"] = x.Outcome
@@ -635,7 +782,7 @@ func (s *Server) deliverInteraction(ctx context.Context, pid string, x *interact
 			status, problem = "unknown", unconfirmed
 		default:
 			execID = receipt.ExecutionID
-			if expectsReply {
+			if x.asks() && expectsReply {
 				status = "pending"
 			}
 		}
@@ -646,6 +793,10 @@ func (s *Server) deliverInteraction(ctx context.Context, pid string, x *interact
 		return e
 	}
 	defer tx.Rollback()
+	var before string
+	if e = tx.QueryRow("SELECT status FROM system_interactions WHERE id=?", x.ID).Scan(&before); e != nil {
+		return e
+	}
 	// An immediate reply can arrive before the first delivery returns.
 	// Keep its outcome while retaining the execution ID for telemetry.
 	res, e := tx.Exec(`UPDATE system_interactions SET
@@ -659,10 +810,10 @@ func (s *Server) deliverInteraction(ctx context.Context, pid string, x *interact
 	if e != nil {
 		return e
 	}
-	// The work is done once its answer is kept, also if the one who asked is
+	// A question is over once its answer is kept, also if the one who asked is
 	// stopped and reads it later.
 	if n > 0 && x.Action == "reply" && (status == "delivered" || problem == waitsForAgent) {
-		if e = closeInteraction(tx, pid, x.Parent, x.Outcome); e != nil {
+		if e = answered(tx, pid, *x, before, status); e != nil {
 			return e
 		}
 	}
@@ -683,24 +834,24 @@ func (s *Server) deliverInteraction(ctx context.Context, pid string, x *interact
 
 const coreSilentTurn = "repeated_empty_model_responses"
 
-// answerable matches an exchange that can still get its one reply. Core errors
+// openQuestion matches a message that can still get its one answer. Core errors
 // set a problem; a reply with outcome failed leaves it empty and is final.
-const answerable = `(status IN ('pending','delivering','unknown','unanswered') OR status='failed' AND execution_id<>'' AND problem<>'')`
+const openQuestion = `((work_id='' OR action='request') AND action IN ('request','receive') AND json_extract(envelope,'$.approval') IS NULL
+ AND (status IN ('pending','delivering','unknown','unanswered') OR status='failed' AND execution_id<>'' AND problem<>''))`
 
-func closeInteraction(tx *sql.Tx, pid, id, outcome string) error {
-	result, err := tx.Exec("UPDATE system_interactions SET status=?,problem='',updated_at=? WHERE project_id=? AND id=? AND "+answerable, outcome, systemNow(), pid, id)
-	if err != nil {
+// answered closes the question that a reply belongs to. An app hears about the
+// reply once, when it is delivered.
+func answered(tx *sql.Tx, pid string, x interactionRow, before, status string) error {
+	if _, err := tx.Exec("UPDATE system_interactions SET status=?,problem='',updated_at=? WHERE project_id=? AND id=? AND "+openQuestion, x.Outcome, systemNow(), pid, x.Parent); err != nil {
 		return err
 	}
-	n, err := result.RowsAffected()
-	if err != nil || n == 0 {
-		return err
+	arrived := func(status string) bool { return status == "delivered" || status == "settled" }
+	if arrived(before) || !arrived(status) {
+		return nil
 	}
-	// Enqueue the same sanitized projection atomically with the outcome.
-	// The existing unique reply constraint and parent transition guard
-	// both normal receipts and late Core lifecycle reconciliation.
-	reply, err := scanInteraction(tx.QueryRow(`SELECT `+interactionColumns+` FROM system_interactions WHERE project_id=? AND parent_id=? AND action='reply'
-        AND EXISTS(SELECT 1 FROM system_interactions p WHERE p.id=? AND json_extract(p.envelope,'$.notify')=1)`, pid, id, id))
+	// Enqueue the sanitized projection atomically with the delivery.
+	reply, err := scanInteraction(tx.QueryRow(`SELECT `+interactionColumns+` FROM system_interactions WHERE project_id=? AND id=?
+        AND EXISTS(SELECT 1 FROM system_interactions p WHERE p.id=? AND json_extract(p.envelope,'$.notify')=1)`, pid, x.ID, x.Parent))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -785,7 +936,7 @@ func (s *Server) reconcileInteraction(ctx context.Context, agent int64, t coreEv
 	status := x.Status
 	if first && x.Status != "completed" && !(x.Status == "failed" && x.Problem == "") {
 		status = "delivered"
-		if x.Action == "request" || x.Action == "delegate" || x.Action == "receive" {
+		if x.asks() {
 			status = "pending"
 		}
 	}
@@ -795,10 +946,7 @@ func (s *Server) reconcileInteraction(ctx context.Context, agent int64, t coreEv
 	if t.Type == sdk.AgentEventError && status != "completed" && !acknowledgedReply {
 		status = "failed"
 	}
-	// An event asks for nothing. It is done when the agent is, but an answer to
-	// it can still follow.
-	event := x.From == spec.Events && x.Title == "" && status == "pending"
-	if t.Type == sdk.AgentEventSettled && (status == "delivered" || event) {
+	if t.Type == sdk.AgentEventSettled && (status == "delivered" || x.untitledInput() && status == "pending") {
 		status = "settled"
 	}
 	r, e := tx.ExecContext(ctx, `UPDATE system_interactions SET lifecycle=?,execution_id=?,last_sequence=?,updated_at=?,
@@ -812,7 +960,13 @@ func (s *Server) reconcileInteraction(ctx context.Context, agent int64, t coreEv
 		return e
 	}
 	if n > 0 && x.Action == "reply" && status != "failed" {
-		if e = closeInteraction(tx, pid, x.Parent, x.Outcome); e != nil {
+		if e = answered(tx, pid, x, x.Status, status); e != nil {
+			return e
+		}
+	}
+	var work *workRow
+	if n > 0 && x.handsOver() {
+		if work, e = startedWork(tx, pid, x, t.Type == sdk.AgentEventError); e != nil {
 			return e
 		}
 	}
@@ -826,5 +980,33 @@ func (s *Server) reconcileInteraction(ctx context.Context, agent int64, t coreEv
 		}
 		s.notifyInteraction(pid, updated.Interaction, first)
 	}
+	if work != nil {
+		s.notifyWork(*work)
+	}
 	return nil
+}
+
+// startedWork follows what Core says about the message that handed work over.
+func startedWork(tx *sql.Tx, pid string, x interactionRow, failed bool) (*workRow, error) {
+	w, err := scanWork(tx.QueryRow("SELECT "+workColumns+" FROM system_work_items WHERE project_id=? AND id=?", pid, x.WorkID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil || w.message != x.ID || spec.WorkFinal(w.Status) || w.Status != spec.WorkOpen && !failed {
+		return nil, err
+	}
+	ev, note := workEvent{action: workStarted, who: w.Owner}, "Its work stopped with an error."
+	if failed {
+		ev = workEvent{action: workProblem, who: systemSender, note: note}
+	}
+	w, err = changeWork(tx, pid, w.ID, ev, func(v *workRow) error {
+		if v.Status == spec.WorkOpen {
+			v.Status = spec.WorkWorking
+		}
+		if failed {
+			v.Problem, v.told = note, false
+		}
+		return nil
+	})
+	return &w, err
 }

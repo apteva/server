@@ -51,7 +51,7 @@ func runtimeTools(helper bool) []toolDef {
 	}
 	list := []toolDef{
 		tool("relationships", "Inspect routes, agent keys, revision, available templates and effective specialist policy. "+noApprovalNeeded+". Use system_propose to suggest a teammate. Project defaults apply unless the agent has an override.", map[string]toolParam{}),
-		tool("work", "List work items: delegations and accepted work that you owe or asked for. "+noApprovalNeeded+".", map[string]toolParam{"all": {Type: "boolean", Description: "Include finished work. Default: open work only."}}),
+		tool("work", "List work items that you owe or asked for: what is open, what it waits for and how it ended. "+noApprovalNeeded+".", map[string]toolParam{"all": {Type: "boolean", Description: "Include finished work. Default: open work only."}}),
 		tool("history", "Inspect scoped interactions or expand a trace to diagnose pending requests, failures and tool calls. "+noApprovalNeeded+".", map[string]toolParam{"trace_id": str("Trace to expand."), "before": str("Next cursor from the last page.")}),
 	}
 	if !helper {
@@ -64,11 +64,10 @@ func runtimeTools(helper bool) []toolDef {
 		"send":     "Send a one-way message to a permitted agent, to all of a group, or to @owner. Write to @owner when a result or problem matters to the owner and nobody asked for it. Do not report routine steps, and answer a received message with system_reply instead.",
 		"request":  "Ask a permitted agent, or @owner, for an asynchronous answer. Ask @owner only for decisions, approvals or facts that nobody else can give, and ask before you report work as blocked. If a rule makes a tool wait for the owner, just call the tool: the Server holds the call and asks for you. " + noApprovalNeeded + " when your role instructions call for this handoff. Wait for a system reply event.",
 		"delegate": "Delegate work to a permitted agent. With the name of a group, one of it that is free gets the work. " + noApprovalNeeded + " when your role instructions call for this handoff. Actions the teammate takes keep their own approval rules. Wait for its reply before reporting completion.",
-		"reply":    "Return one answer to the original requester of a received request, delegation or input. Use its interaction ID as parent_id. Finish all other work on it first: a successful reply does not wake you again, only a failed one does. Call pace in the same step to set how you wait. " + noApprovalNeeded + " for the answer itself.",
-		"publish":  "Send one message to a group. Requires send permission to every other group member.",
+		"reply":    "Return one answer to the original requester of a received request, delegation or input. Use its ID as parent_id. For a work item this hands in the result and ends the work. Finish all other work on it first: a successful reply does not wake you again, only a failed one does. Call pace in the same step to set how you wait. " + noApprovalNeeded + " for the answer itself.",
 		"receive":  "In a project conversation, deliver an operator request to exactly one agent or named interface. Check system_history with the returned trace_id for its reply.",
 	}
-	actions := []string{"send", "request", "delegate", "reply", "publish"}
+	actions := []string{"send", "request", "delegate", "reply"}
 	if helper {
 		actions = []string{"receive"}
 	}
@@ -76,7 +75,7 @@ func runtimeTools(helper bool) []toolDef {
 		args := map[string]toolParam{"key": str("Unique operation key. Reuse unchanged for transport retries."), "message": str("Message or result text.")}
 		required := []string{"key", "message"}
 		if !helper {
-			args["parent_id"] = str("ID of the triggering input. Supply this to keep all related work in the same trace.")
+			args["parent_id"] = str("ID of the message or work item that this is about. Supply this to keep all related work in the same trace.")
 			args["files"] = toolParam{Type: "array", Items: &toolParam{Type: "string"}, Description: "blobref:// handles of files to attach. Naming a handle in the text gives no access to it."}
 		}
 		if action == "send" || action == "request" || action == "delegate" {
@@ -102,9 +101,6 @@ func runtimeTools(helper bool) []toolDef {
 			args["to"] = str("Recipient agent key or @owner.")
 			args["choices"] = toolParam{Type: "array", Items: &toolParam{Type: "string"}, Description: "Suggested answers for @owner."}
 			required = append(required, "to")
-		case "publish":
-			args["group"] = str("Group key.")
-			required = append(required, "group")
 		default:
 			args["to"] = str("Recipient agent key.")
 			required = append(required, "to")
@@ -119,13 +115,14 @@ func runtimeTools(helper bool) []toolDef {
 	update := map[string]toolParam{"id": str("Work item ID."), "action": str("cancel, or due to move the deadline"), "reason": str("Why it is cancelled."), "due": str("Deadline, RFC 3339.")}
 	text := "Cancel work or move its deadline."
 	if !helper {
-		update["action"] = str("wait, resume or progress for your own work, cancel or due for work you asked for, or accept.")
-		update["reason"] = str("What you wait for, what is done so far, why you cancel, or details of accepted work.")
+		update["action"] = str("wait, resume or progress for your own work. cancel, due, assign or reopen for work you asked for. Or accept.")
+		update["reason"] = str("What you wait for, what is done so far, why you cancel or reopen, a note for the next agent, or details of accepted work.")
+		update["agent"] = str("Who does the work from now on. Needed to assign, optional to reopen.")
 		update["until"] = str("When to wake you, RFC 3339. Only with wait.")
 		update["title"] = str("Name of work you accept.")
 		update["done"] = toolParam{Type: "integer", Description: "Steps done. Only with progress."}
 		update["total"] = toolParam{Type: "integer", Description: "All steps. Only with progress."}
-		text = "Record that work waits, goes on, is cancelled or has a new deadline. Report progress on longer work at real milestones, not for every step. Use accept with a title for longer work agreed in a conversation, then finish it with system_reply. Finish work with system_reply, not here. " + noApprovalNeeded + "."
+		text = "Record that work waits, goes on, is cancelled or has a new deadline. Assign gives work that you asked for to another agent, and reopen sends it back when its result is not enough. Report progress on longer work at real milestones, not for every step. Use accept with a title for longer work agreed in a conversation, then finish it with system_reply. Finish work with system_reply, not here. " + noApprovalNeeded + "."
 	}
 	list = append(list, tool("work_update", text, update, "action"))
 	if !helper {
@@ -138,7 +135,7 @@ func runtimeTools(helper bool) []toolDef {
 // only Core has.
 func takesFiles(tool string) bool {
 	switch tool {
-	case "system_send", "system_request", "system_delegate", "system_publish", "system_reply", systemReadTool:
+	case "system_send", "system_request", "system_delegate", "system_reply", systemReadTool:
 		return true
 	}
 	return false
@@ -496,7 +493,7 @@ func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []
 			result, e = s.store.listWork(r.Context(), pid, workFilter{run: actor.runID(), agent: id, open: !args.All, conversation: conversation, now: actor.now()})
 		case "system_work_update":
 			result, e = s.updateWork(r.Context(), pid, actor, update.WorkUpdate)
-		case "system_receive", "system_send", "system_request", "system_delegate", "system_publish", "system_reply":
+		case "system_receive", "system_send", "system_request", "system_delegate", "system_reply":
 			args.Action = strings.TrimPrefix(rpc.Params.Name, "system_")
 			if args.Files != nil {
 				if actor.files, e = s.openFiles(r.Context(), pid, actor, args.Files); e != nil {

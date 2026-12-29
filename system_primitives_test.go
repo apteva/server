@@ -67,7 +67,7 @@ func TestWorkItemLifecycle(t *testing.T) {
 	h.check()
 	h.want(0, 0, x, "pending")
 	// Its own time wakes it, once.
-	h.exec("UPDATE system_interactions SET state=json_set(state,'$.until',?) WHERE id=?", past, x.ID)
+	h.exec("UPDATE system_work_items SET until_at=? WHERE id=?", past, x.ID)
 	h.follow()
 	h.follow()
 	if r := h.rows("remind"); len(r) != 1 || r[0].To != "files" || !strings.Contains(r[0].Message, "Figures from the bank") || h.work(x.ID).Status == spec.WorkWaiting {
@@ -110,22 +110,6 @@ func TestWorkItemLifecycle(t *testing.T) {
 	all, e2 := h.s.store.listWork(t.Context(), h.pid, workFilter{agent: h.files.ID, now: time.Now()})
 	if e != nil || e2 != nil || len(open.Items) != 0 || len(all.Items) != 2 {
 		t.Fatal(open, all, e, e2)
-	}
-}
-
-func TestWorkMigrationKeepsOldDelegations(t *testing.T) {
-	h := newHandoffTest(t)
-	_, x := h.delegate("old")
-	h.exec("DROP INDEX system_work")
-	h.exec("DROP INDEX system_owner_requests")
-	h.exec("ALTER TABLE system_interactions DROP COLUMN state")
-	for range 2 {
-		if e := h.s.store.migrateWork(); e != nil {
-			t.Fatal(e)
-		}
-	}
-	if w := h.work(x.ID); w.Title != "Read the file" || spec.WorkFinal(w.Status) {
-		t.Fatal(w)
 	}
 }
 

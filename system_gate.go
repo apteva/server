@@ -231,36 +231,25 @@ func (s *Server) requireApproval(ctx context.Context, pid string, actor interact
 		// What was approved for one customer says nothing about another.
 		scope = append(scope, actor.thread)
 	}
-	prefix := "approval-" + systemDigest(scope)
-	last, err := scanInteraction(s.store.dbQueryRow("SELECT "+interactionColumns+" FROM system_interactions WHERE project_id=? AND source_key>=? AND source_key<? ORDER BY seq DESC LIMIT 1", pid, prefix+"-", prefix+"."))
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	call := systemDigest(scope)
+	last, err := s.store.lastApproval(pid, call)
+	if err != nil {
 		return false, errors.New("approvals are unavailable")
 	}
-	key := prefix + "-first"
-	if err == nil {
-		key = prefix + "-" + last.ID
-		reply, e := scanInteraction(s.store.dbQueryRow("SELECT "+interactionColumns+" FROM system_interactions WHERE parent_id=? AND action='reply'", last.ID))
+	key := "approval-" + call + "-first"
+	if last != nil {
+		key = "approval-" + call + "-" + last.ID
 		switch {
-		case errors.Is(e, sql.ErrNoRows):
-			if last.Status != spec.StatusCancelled {
-				return false, routeError{409, who + " has not decided about this call yet (request " + last.ID + "). Do not call it again and do not look for another way. End your turn. The decision will reach you"}
+		case last.Status == spec.ApprovalWaiting:
+			return false, routeError{409, who + " has not decided about this call yet (request " + last.ID + "). Do not call it again and do not look for another way. End your turn. The decision will reach you"}
+		case last.Status == spec.ApprovalApproved && last.UsedAt == "" && approvalAge(last) < approvalValid:
+			if first, err := s.store.useApproval(last.ID); err != nil {
+				return false, errors.New("approvals are unavailable")
+			} else if first {
+				return false, nil
 			}
-		case e != nil:
-			return false, errors.New("approvals are unavailable")
-		default:
-			at, _ := time.Parse(time.RFC3339Nano, reply.CreatedAt)
-			age := time.Since(at)
-			if reply.Decision == "approve" && !last.state.Used && age < approvalValid {
-				res, e := s.store.dbExec("UPDATE system_interactions SET state=json_set(state,'$.used',json('true')) WHERE id=? AND coalesce(json_extract(state,'$.used'),0)=0", last.ID)
-				if e != nil {
-					return false, errors.New("approvals are unavailable")
-				}
-				if n, e := res.RowsAffected(); e == nil && n == 1 {
-					return false, nil
-				}
-			} else if reply.Decision == "reject" && age < rejectionValid {
-				return false, routeError{403, who + " rejected this call: " + reply.Message + " Do not call it again and do not look for another way"}
-			}
+		case last.Status == spec.ApprovalRejected && approvalAge(last) < rejectionValid:
+			return false, routeError{403, who + " rejected this call: " + last.Note + " Do not call it again and do not look for another way"}
 		}
 	}
 	shown, _ := json.MarshalIndent(args, "", "  ")
@@ -277,7 +266,7 @@ func (s *Server) requireApproval(ctx context.Context, pid string, actor interact
 	if len(args) > 0 {
 		text += "\n\n" + string(shown)
 	}
-	actor.approval, actor.key = approval, key
+	actor.approval, actor.scope, actor.key = approval, call, key
 	asked, err := s.interact(ctx, pid, actor, spec.Input{Action: "request", To: approver, Parent: s.store.currentExchange(pid, actor), Message: text, Key: "approval"})
 	if err != nil {
 		var problem routeError

@@ -121,7 +121,7 @@ func TestFilesGoWithWork(t *testing.T) {
 	}
 
 	// The copies go with the messages. The original stays where it was.
-	h.exec("UPDATE system_interactions SET updated_at=?,status='completed'", handoffTime(time.Now().AddDate(0, 0, -40)))
+	h.age(40 * 24 * time.Hour)
 	if e := h.s.store.cleanSystemHistory(time.Now(), 30*24*time.Hour); e != nil {
 		t.Fatal(e)
 	}
