@@ -39,9 +39,7 @@ CREATE TABLE IF NOT EXISTS system_interaction_files(
  file_id TEXT NOT NULL REFERENCES system_files(id) ON DELETE CASCADE,
  PRIMARY KEY(interaction_id,file_id)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS system_file_messages ON system_interaction_files(file_id);
-CREATE TRIGGER IF NOT EXISTS system_file_unused AFTER DELETE ON system_interaction_files
-WHEN NOT EXISTS(SELECT 1 FROM system_interaction_files WHERE file_id=OLD.file_id) BEGIN
- DELETE FROM system_files WHERE id=OLD.file_id; END;
+
 `
 
 const (
@@ -222,14 +220,20 @@ func binaryAttachment(pid, run string, v map[string]any) (attachment, error) {
 	return newAttachment(pid, run, name, media, data), nil
 }
 
+func saveAttachment(tx *sql.Tx, pid string, f attachment) error {
+	if f.data == nil {
+		return nil
+	}
+	_, err := tx.Exec(`INSERT INTO system_files(id,project_id,filename,mime_type,size,sha256,data) VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, f.id, pid, f.Filename, f.MIMEType, f.Size, f.sha, f.data)
+	return err
+}
+
 // saveFiles stores the files of a new message in the transaction that creates
 // the message, so neither can exist without the other.
 func saveFiles(tx *sql.Tx, pid string, x *interactionRow) error {
 	for _, f := range x.files {
-		if f.data != nil {
-			if _, err := tx.Exec(`INSERT INTO system_files(id,project_id,filename,mime_type,size,sha256,data) VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, f.id, pid, f.Filename, f.MIMEType, f.Size, f.sha, f.data); err != nil {
-				return err
-			}
+		if err := saveAttachment(tx, pid, f); err != nil {
+			return err
 		}
 		res, err := tx.Exec(`INSERT INTO system_interaction_files(interaction_id,file_id) SELECT ?,id FROM system_files WHERE id=? AND project_id=?`, x.ID, f.id, pid)
 		if err != nil {
@@ -330,8 +334,9 @@ func (s *Server) handleSystemFile(w http.ResponseWriter, r *http.Request, pid, i
 	var name, media, sha string
 	var data []byte
 	err := s.store.db.QueryRowContext(r.Context(), `SELECT f.filename,f.mime_type,f.sha256,f.data FROM system_files f WHERE f.id=? AND f.project_id=?
- AND EXISTS(SELECT 1 FROM system_interaction_files l JOIN system_interactions x ON x.id=l.interaction_id
-  WHERE l.file_id=f.id AND json_extract(x.envelope,'$.simulation_id') IS NULL)`, id, pid).Scan(&name, &media, &sha, &data)
+ AND (EXISTS(SELECT 1 FROM system_interaction_files l JOIN system_interactions x ON x.id=l.interaction_id
+  WHERE l.file_id=f.id AND json_extract(x.envelope,'$.simulation_id') IS NULL)
+ OR EXISTS(SELECT 1 FROM system_work_files l JOIN system_work_items x ON x.id=l.work_id WHERE l.file_id=f.id AND x.run_id=''))`, id, pid).Scan(&name, &media, &sha, &data)
 	if errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, "file no longer available", http.StatusNotFound)
 		return

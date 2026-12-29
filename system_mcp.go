@@ -51,7 +51,7 @@ func runtimeTools(helper bool) []toolDef {
 	}
 	list := []toolDef{
 		tool("relationships", "Inspect routes, agent keys, revision, available templates and effective specialist policy. "+noApprovalNeeded+". Use system_propose to suggest a teammate. Project defaults apply unless the agent has an override.", map[string]toolParam{}),
-		tool("work", "List work items that you owe or asked for: what is open, what it waits for and how it ended. "+noApprovalNeeded+".", map[string]toolParam{"all": {Type: "boolean", Description: "Include finished work. Default: open work only."}}),
+		tool("work", "List work items that you owe or asked for: what is open, what it waits for and how it ended. "+noApprovalNeeded+".", map[string]toolParam{"before": str("Next cursor from the last page."), "all": {Type: "boolean", Description: "Include finished work. Default: open work only."}}),
 		tool("history", "Inspect scoped interactions or expand a trace to diagnose pending requests, failures and tool calls. "+noApprovalNeeded+".", map[string]toolParam{"trace_id": str("Trace to expand."), "before": str("Next cursor from the last page.")}),
 	}
 	if !helper {
@@ -119,6 +119,8 @@ func runtimeTools(helper bool) []toolDef {
 		update["reason"] = str("What you wait for, what is done so far, why you cancel or reopen, a note for the next agent, or details of accepted work.")
 		update["agent"] = str("Who does the work from now on. Needed to assign, optional to reopen.")
 		update["until"] = str("When to wake you, RFC 3339. Only with wait.")
+		update["key"] = str("Unique key for each accept. Reuse unchanged only for retries.")
+		update["source_id"] = str("Original user input ID if accepting a commitment from native Chat. Do not send it again.")
 		update["title"] = str("Name of work you accept.")
 		update["done"] = toolParam{Type: "integer", Description: "Steps done. Only with progress."}
 		update["total"] = toolParam{Type: "integer", Description: "All steps. Only with progress."}
@@ -490,7 +492,7 @@ func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []
 				result, e = s.store.filteredInteractionHistory(r.Context(), pid, args.Trace, args.Before, id, 0, conversation)
 			}
 		case "system_work":
-			result, e = s.store.listWork(r.Context(), pid, workFilter{run: actor.runID(), agent: id, open: !args.All, conversation: conversation, now: actor.now()})
+			result, e = s.store.listWork(r.Context(), pid, workFilter{run: actor.runID(), agent: id, before: args.Before, open: !args.All, conversation: conversation, now: actor.now()})
 		case "system_work_update":
 			result, e = s.updateWork(r.Context(), pid, actor, update.WorkUpdate)
 		case "system_receive", "system_send", "system_request", "system_delegate", "system_reply":

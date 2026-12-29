@@ -59,13 +59,18 @@ func (s *Store) openExchange(pid, run string, agent int64, thread string) string
 
 // ownerRequests lists what still needs an answer of a person.
 func (s *Store) ownerRequests(ctx context.Context, pid, run string, agent int64) ([]interactionRow, error) {
+	return s.requestPage(ctx, pid, run, agent, nil, 0, 200)
+}
+
+func (s *Store) requestPage(ctx context.Context, pid, run string, agent int64, addresses []string, after int64, limit int) ([]interactionRow, error) {
 	rows, err := s.dbQueryContext(ctx, `SELECT `+interactionColumns+` FROM system_interactions
  WHERE project_id=? AND recipient_id=0 AND action='request' AND (?=0 OR sender_id=?)
  AND (`+openQuestion+` OR id IN (SELECT id FROM system_approvals WHERE status='waiting'))
  AND coalesce(json_extract(envelope,'$.simulation_id'),'')=?
  AND NOT EXISTS(SELECT 1 FROM system_interactions r WHERE r.parent_id=system_interactions.id AND r.action='reply')
  AND (sender_id>0 OR json_extract(envelope,'$.install_id') IS NULL OR EXISTS(SELECT 1 FROM app_installs i WHERE i.id=json_extract(envelope,'$.install_id')))
- ORDER BY seq LIMIT 200`, pid, agent, agent, run)
+ AND seq>? AND (? OR json_extract(envelope,'$.to') IN (SELECT value FROM json_each(?)))
+ ORDER BY seq LIMIT ?`, pid, agent, agent, run, after, addresses == nil, systemJSON(append([]string{}, addresses...)), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -191,17 +196,35 @@ func (s *Server) handleOwnerRequests(w http.ResponseWriter, r *http.Request, pid
 		writeJSON(w, v)
 		return
 	}
-	rows, err := s.store.ownerRequests(r.Context(), pid, "", 0)
-	own, e := s.ownAddresses(pid, uid)
-	if err = errors.Join(err, e); err != nil {
+	var after int64
+	if raw := r.URL.Query().Get("after"); raw != "" {
+		var err error
+		if after, err = strconv.ParseInt(raw, 10, 64); err != nil || after <= 0 {
+			writeRouteError(w, invalidRoute("invalid cursor"))
+			return
+		}
+	}
+	own, err := s.ownAddresses(pid, uid)
+	if err != nil {
+		writeRouteError(w, err)
+		return
+	}
+	rows, err := s.store.requestPage(r.Context(), pid, "", 0, own, after, 201)
+	if err != nil {
 		writeRouteError(w, err)
 		return
 	}
 	out := spec.Requests{Requests: []spec.Interaction{}}
+	if len(rows) > 200 {
+		rows = rows[:200]
+		out.Next = strconv.FormatInt(rows[199].seq, 10)
+	}
 	for _, x := range rows {
-		if own == nil || slices.Contains(own, x.To) {
-			out.Requests = append(out.Requests, x.Interaction)
-		}
+		out.Requests = append(out.Requests, x.Interaction)
+	}
+	if err = s.decisionAccess(pid, uid, out.Requests); err != nil {
+		writeRouteError(w, err)
+		return
 	}
 	writeJSON(w, out)
 }
@@ -350,4 +373,27 @@ func (s *Server) recordApproval(agentID int64, thread string, req framework.Appr
 		Message: truncateText(message, 16<<10), Choices: choices, Key: "card-" + strconv.FormatInt(card, 10)}); err != nil {
 		log.Printf("[AGENT-EVENTS] record approval request agent=%d: %v", agentID, err)
 	}
+}
+
+// Inspection and decision rights differ for editors. The write handler always
+// rechecks the current binding independently of this presentation hint.
+func (s *Server) decisionAccess(pid string, uid int64, items []spec.Interaction) error {
+	var addresses []string
+	owner := s.effectiveRoleOnProject(uid, pid) == ProjectOwner
+	for i := range items {
+		x := &items[i]
+		if x.Action != "request" || !isPersonAddress(x.To) {
+			continue
+		}
+		if !owner && addresses == nil {
+			st, e := s.store.deliveryState(pid)
+			if e != nil {
+				return e
+			}
+			addresses = append([]string{}, s.addresses(pid, st.Doc, uid)...)
+		}
+		can := owner || slices.Contains(addresses, x.To)
+		x.CanAnswer = &can
+	}
+	return nil
 }

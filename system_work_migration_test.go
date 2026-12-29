@@ -15,7 +15,7 @@ func legacyWork(t *testing.T) *handoffTest {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.exec("DROP TABLE system_work_events; DROP TABLE system_work_items; DROP TABLE system_approvals; DROP TABLE system_interactions;")
+	h.exec("DROP TRIGGER system_message_file_unused; DROP TABLE system_work_files; DROP TABLE system_work_origins; DROP TABLE system_work_events; DROP TABLE system_work_items; DROP TABLE system_approvals; DROP TABLE system_interactions;")
 	h.exec(strings.ReplaceAll(string(data), "PROJECT_ID", h.pid))
 	return h
 }

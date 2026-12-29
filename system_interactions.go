@@ -71,7 +71,8 @@ type interactionActor struct {
 	since  time.Time
 	notify bool
 	// about is the work that new work of a person becomes a part of.
-	about *workRow
+	about  *workRow
+	origin *workOrigin
 	// Set only by Server code, for requests that it makes for an agent.
 	state    rowState
 	approval *spec.Approval
@@ -560,6 +561,7 @@ func (s *Server) interact(ctx context.Context, pid string, actor interactionActo
 			x.then = func(tx *sql.Tx) error {
 				w := newWork(pid, x)
 				w.Parent = about
+				w.origin = actor.origin
 				return addWork(tx, &w, workEvent{action: workCreated, who: from, user: actor.user, at: actor.now()})
 			}
 		case in.Action == "reply" && parent.work != nil:

@@ -43,11 +43,11 @@ func (s *Server) updateWork(ctx context.Context, pid string, actor interactionAc
 	if actor.thread == "" {
 		actor.thread = "main"
 	}
-	switch in.Action {
-	case "create":
-		return s.createWork(ctx, pid, actor, in)
-	case "accept":
-		return s.acceptWork(ctx, pid, actor, in)
+	if in.Action == "create" || in.Action == "accept" {
+		return s.beginWork(ctx, pid, actor, in)
+	}
+	if in.Key != "" || in.SourceID != "" || len(in.Uploads) > 0 {
+		return none, invalidRoute("only new work takes a key, source or attachments")
 	}
 	w, err := s.store.work(pid, in.ID)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && w.run != actor.runID() {
@@ -183,7 +183,7 @@ func (s *Server) createWork(ctx context.Context, pid string, actor interactionAc
 		actor.about = &parent
 	}
 	if in.Agent != "" {
-		sent, err := s.interact(ctx, pid, actor, spec.Input{Action: "receive", Agent: in.Agent, Title: in.Title, Due: in.Due, Message: in.Message, Key: "create-" + rand.Text()})
+		sent, err := s.interact(ctx, pid, actor, spec.Input{Action: "receive", Agent: in.Agent, Title: in.Title, Due: in.Due, Message: in.Message, Files: fileRefs(actor.files), Key: "work-" + actor.origin.operation})
 		if err != nil {
 			return none, err
 		}
@@ -191,7 +191,8 @@ func (s *Server) createWork(ctx context.Context, pid string, actor interactionAc
 	}
 	id := rand.Text()
 	w := workRow{WorkItem: spec.WorkItem{ID: id, TraceID: systemDigest([]string{"work", id})[:32], Title: in.Title, Instructions: in.Message, Requester: spec.User, Due: in.Due, Status: spec.WorkOpen},
-		project: pid, run: actor.runID(), user: actor.user}
+		project: pid, run: actor.runID(), user: actor.user, origin: actor.origin, attachments: actor.files}
+	w.Files = fileHandles(actor.files)
 	if actor.about != nil {
 		w.Parent, w.TraceID, w.Conversation = actor.about.ID, actor.about.TraceID, actor.about.Conversation
 	}
@@ -229,14 +230,24 @@ func (s *Server) acceptWork(ctx context.Context, pid string, actor interactionAc
 	if me == "" {
 		return none, deniedRoute()
 	}
-	// A repeated call returns the open item instead of a copy.
-	var prior string
-	err = s.store.dbQueryRow(`SELECT id FROM system_work_items WHERE project_id=? AND run_id=? AND worker_id=? AND requester=? AND requester_id=0 AND title=? AND `+workOpenStatus, pid, actor.runID(), actor.agent.ID, spec.Owner, in.Title).Scan(&prior)
-	if err == nil {
-		return s.workItem(ctx, pid, actor, prior)
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return none, err
+	// Older agents retried without an operation key. Limit that fallback
+	// to an exact open commitment on this thread.
+	if in.Key == "" {
+		details := in.Message
+		if details == "" {
+			details = in.Reason
+		}
+		if details == "" {
+			details = in.Title
+		}
+		var prior string
+		err := s.store.dbQueryRow(`SELECT id FROM system_work_items WHERE project_id=? AND run_id=? AND worker_id=? AND worker_thread=? AND requester=? AND title=? AND instructions=? AND due=? AND `+workOpenStatus, pid, actor.runID(), actor.agent.ID, actor.thread, spec.Owner, in.Title, details, in.Due).Scan(&prior)
+		if err == nil {
+			return s.workItem(ctx, pid, actor, prior)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return none, err
+		}
 	}
 	current, err := s.store.threadWork(pid, actor.runID(), actor.agent.ID, actor.thread)
 	if err != nil {
@@ -251,7 +262,7 @@ func (s *Server) acceptWork(ctx context.Context, pid string, actor interactionAc
 	}
 	id := rand.Text()
 	w := workRow{WorkItem: spec.WorkItem{ID: id, TraceID: systemDigest([]string{"work", id})[:32], Title: in.Title, Instructions: details, Owner: me, OwnerID: actor.agent.ID, Requester: spec.Owner,
-		Conversation: current.Conversation, Due: in.Due, Status: spec.WorkWorking}, project: pid, run: actor.runID(), workerThread: actor.thread}
+		Conversation: current.Conversation, Due: in.Due, Status: spec.WorkWorking}, project: pid, run: actor.runID(), workerThread: actor.thread, origin: actor.origin}
 	if err = s.store.addWork(&w, workEvent{action: workCreated, who: me, at: actor.now()}); err != nil {
 		return none, err
 	}

@@ -4,6 +4,12 @@ Each project has one current `agentsystem/v1alpha1` definition. The existing pro
 
 ## Try it
 
+No app installation is required. With editor access, open **Work → New work**, give the item a title and select **Create work**. You can leave it unassigned, attach a brief, set a deadline and complete it yourself. This path requires no model, agent or chat. Assign it later to hand it to an agent. A stopped agent receives the handoff when it starts.
+
+For a conversation, use **Start simple** with a configured model provider. In **Chat**, choose **Track as work** on your own message. The item keeps the original instructions, files and agent. The prompt is not resent. Use **Open work** to inspect the result and history, or **Open chat** to return to the exchange. A tracked item stays open until someone finishes or cancels it.
+
+Open **Inbox** for questions, decisions, team updates, completed work and problems. A person with viewer access can answer questions addressed to them without access to the project work list. Editors can inspect requests. Only the addressed person or project owner can answer. Refresh after a disconnection if a change has not appeared yet.
+
 Create an agent under **Agents**, give it a name, instructions and a model, then start it. On **Dashboard → Live team → History → Live input and executions**, select the agent and send a message. **Testing → Scenarios** lets you exercise an agent or team in isolation. For model runs, leave scripted steps empty and choose **Core + mock tools** in **Testing → Runs**.
 
 For teamwork, open an agent’s **Communication** tab to grant explicit routes. Keep **Specialist proposals → Use project policy** unless you want to limit this parent. Reusable templates under **Settings → Agent system → Agent templates** are optional. Proposal restrictions can be updated while the agent runs. **Testing → Changes → Versions → Propose a specialist** accepts an approved template or original instructions, a name and a reason. Server enforces the same limits and approvals used for Helper proposals.
@@ -100,6 +106,12 @@ A delegation or a titled input creates work. An agent can also record a commitme
 Server checks unanswered user questions, scheduled work with a title, delegated work and commitments made in chat. After an idle turn it reminds the agent, allowing time for delivery, active turns and outstanding dependencies. If the agent stays silent, Server reports the problem and still accepts a late answer. A deadline warning leaves work open. Agents can record an explicit wait and an optional wake time.
 
 **Needs you** shows open questions and approval requests. Approving allows a single matching call with the same arguments and scope. A second call requires a fresh decision. Silence never grants permission. **Recent approvals** shows decisions and when an approval was used.
+
+#### Client behavior
+
+Use a fresh `key` per create or accept operation and reuse it for transport retries. A changed payload with the same key returns a conflict. To track an existing input, pass its `source_id` instead of an agent or new attachments. The input reports `tracked_work_id` and `work_status` separately from delivery. New operator messages and new standalone items accept `uploads` with `filename`, `mimeType` and base64 `data` for up to 10 files totaling 25 MiB.
+
+Under `/api/projects/{id}/system`, use `GET /work?attention=1` for results and problems. Pass the previous page's `next` as `before` on work and approvals or as `after` on requests. The Go client offers `WorkPage`, `RequestsPage` and `ReceiveWithFiles`. Refetch after reconnecting and on `system.interaction`, `system.work` and `system.approval`. Event payloads are change notifications. Fetch the authorized record for details.
 
 ### Tools and access
 

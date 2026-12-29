@@ -17,15 +17,27 @@ import (
 // authority: selectProjectPreset accepts only an ID present in the embedded
 // catalog and the normal preview/apply validators remain authoritative.
 func (s *Server) planProjectPresetWithProvider(ctx context.Context, userID int64, projectID, purpose string, presets []ProjectPreset) (projectPresetPlanChoice, error) {
+	instructions, input := projectPresetPlannerPrompt(purpose, presets)
+	var choice projectPresetPlanChoice
+	err := s.requestSetupAdvice(ctx, userID, projectID, instructions, input, func(text string) error {
+		var e error
+		choice, e = parseProjectPresetPlanChoice(text)
+		return e
+	})
+	return choice, err
+}
+
+// Both setup paths use the configured project provider, with no tools or
+// management credentials. The caller validates the response before use.
+func (s *Server) requestSetupAdvice(ctx context.Context, userID int64, projectID, instructions, input string, parse func(string) error) error {
 	pool := eligibleProviderPool(s.GetProviderPool(userID, projectID))
 	if len(pool) == 0 {
-		return projectPresetPlanChoice{}, errors.New("no LLM provider configured")
+		return errors.New("no LLM provider configured")
 	}
 	env, err := s.GetAllProviderEnvVars(userID, projectID)
 	if err != nil {
-		return projectPresetPlanChoice{}, err
+		return err
 	}
-	instructions, input := projectPresetPlannerPrompt(purpose, presets)
 	var lastErr error
 	for _, provider := range pool {
 		if strings.Contains(provider.Type, "realtime") {
@@ -33,6 +45,7 @@ func (s *Server) planProjectPresetWithProvider(ctx context.Context, userID int64
 		}
 		model := firstPresetNonEmpty(provider.ModelSmall, provider.ModelMedium, provider.ModelLarge)
 		var text string
+		lastErr = nil
 		switch provider.Type {
 		case "openai-codex":
 			token := env["OPENAI_CODEX_ACCESS_TOKEN"]
@@ -97,16 +110,14 @@ func (s *Server) planProjectPresetWithProvider(ctx context.Context, userID int64
 		if lastErr != nil {
 			continue
 		}
-		choice, parseErr := parseProjectPresetPlanChoice(text)
-		if parseErr == nil {
-			return choice, nil
+		if lastErr = parse(text); lastErr == nil {
+			return nil
 		}
-		lastErr = parseErr
 	}
 	if lastErr == nil {
 		lastErr = errors.New("configured provider does not support side-effect-free preset planning")
 	}
-	return projectPresetPlanChoice{}, lastErr
+	return lastErr
 }
 
 func projectPresetPlannerPrompt(purpose string, presets []ProjectPreset) (string, string) {

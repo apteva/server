@@ -246,6 +246,9 @@ func (s *Server) requireApproval(ctx context.Context, pid string, actor interact
 			if first, err := s.store.useApproval(last.ID); err != nil {
 				return false, errors.New("approvals are unavailable")
 			} else if first {
+				if actor.sim == nil && s.appBus != nil {
+					s.appBus.Publish("apteva-server", pid, 0, "system.approval", json.RawMessage(`{}`))
+				}
 				return false, nil
 			}
 		case last.Status == spec.ApprovalRejected && approvalAge(last) < rejectionValid:

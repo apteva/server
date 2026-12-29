@@ -84,7 +84,13 @@ func (st *systemState) runtime() spec.Runtime {
 }
 
 func decodeInteraction(w http.ResponseWriter, r *http.Request, v any) bool {
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10))
+	return decodeSystemBody(w, r, v, maxSystemCall)
+}
+func decodeSystemUpload(w http.ResponseWriter, r *http.Request, v any) bool {
+	return decodeSystemBody(w, r, v, maxFilesCall)
+}
+func decodeSystemBody(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	d.DisallowUnknownFields()
 	if d.Decode(v) != nil || d.Decode(&struct{}{}) != io.EOF {
 		http.Error(w, "invalid interaction input", 400)
@@ -166,14 +172,34 @@ func (s *Server) handleSystemRuntime(w http.ResponseWriter, r *http.Request, pid
 				writeRouteError(w, e)
 				return
 			}
+			if e = s.decisionAccess(pid, uid, h.Interactions); e == nil {
+				e = s.store.linkWork(r.Context(), pid, h.Interactions)
+			}
+			if e != nil {
+				writeRouteError(w, e)
+				return
+			}
 			writeJSON(w, h)
 			return
 		case "POST":
-			var in spec.Input
-			if !decodeInteraction(w, r, &in) {
+			var in struct {
+				spec.Input
+				Uploads []spec.Upload `json:"uploads"`
+			}
+			if !decodeSystemUpload(w, r, &in) {
 				return
 			}
-			rows, e := s.interact(r.Context(), pid, interactionActor{user: uid, expectedTarget: agent}, in)
+			files, e := operatorUploads(pid, in.Uploads)
+			if e != nil {
+				writeRouteError(w, e)
+				return
+			}
+			if len(in.Files) > 0 {
+				writeRouteError(w, invalidRoute("attach file content instead of a handle"))
+				return
+			}
+			in.Files = fileRefs(files)
+			rows, e := s.interact(r.Context(), pid, interactionActor{user: uid, expectedTarget: agent, files: files}, in.Input)
 			if e != nil {
 				writeRouteError(w, e)
 				return

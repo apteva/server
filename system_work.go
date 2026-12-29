@@ -81,6 +81,27 @@ CREATE TABLE IF NOT EXISTS system_work_events(
  done INTEGER NOT NULL DEFAULT 0,
  total INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS system_work_origins(
+ work_id TEXT PRIMARY KEY REFERENCES system_work_items(id) ON DELETE CASCADE,
+ operation TEXT NOT NULL UNIQUE,
+ digest TEXT NOT NULL,
+ source_id TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS system_work_source ON system_work_origins(source_id) WHERE source_id<>'';
+CREATE TABLE IF NOT EXISTS system_work_files(
+ work_id TEXT NOT NULL REFERENCES system_work_items(id) ON DELETE CASCADE,
+ file_id TEXT NOT NULL REFERENCES system_files(id) ON DELETE CASCADE,
+ PRIMARY KEY(work_id,file_id)
+);
+CREATE INDEX IF NOT EXISTS system_files_work ON system_work_files(file_id);
+DROP TRIGGER IF EXISTS system_file_unused;
+CREATE TRIGGER IF NOT EXISTS system_message_file_unused AFTER DELETE ON system_interaction_files
+WHEN NOT EXISTS(SELECT 1 FROM system_interaction_files WHERE file_id=OLD.file_id) AND NOT EXISTS(SELECT 1 FROM system_work_files WHERE file_id=OLD.file_id) BEGIN
+ DELETE FROM system_files WHERE id=OLD.file_id; END;
+CREATE TRIGGER IF NOT EXISTS system_work_file_unused AFTER DELETE ON system_work_files
+WHEN NOT EXISTS(SELECT 1 FROM system_work_files WHERE file_id=OLD.file_id)
+ AND NOT EXISTS(SELECT 1 FROM system_interaction_files WHERE file_id=OLD.file_id) BEGIN
+ DELETE FROM system_files WHERE id=OLD.file_id; END;
 CREATE INDEX IF NOT EXISTS system_work_history ON system_work_events(work_id,seq);
 `
 
@@ -103,6 +124,8 @@ const (
 
 type workRow struct {
 	spec.WorkItem
+	origin                      *workOrigin
+	attachments                 []attachment
 	seq                         int64
 	project, run                string
 	workerThread, requestThread string
@@ -183,6 +206,19 @@ func addWork(tx *sql.Tx, w *workRow, ev workEvent) error {
 	if _, err := tx.Exec(`INSERT INTO system_work_items(project_id,id,run_id,parent_id,trace_id,title,instructions,requester,requester_id,requester_thread,user_id,install_id,conversation,trigger_name,urgent,files,created_at,
  message_id,worker,worker_id,worker_thread,status,waiting,until_at,due,due_told,problem,told,reminded,reminders,result,data,result_files,updated_at) VALUES(?`+strings.Repeat(",?", len(args)-1)+`)`, args...); err != nil {
 		return err
+	}
+	if o := w.origin; o != nil {
+		if _, err := tx.Exec("INSERT INTO system_work_origins(work_id,operation,digest,source_id) VALUES(?,?,?,?)", w.ID, o.operation, o.digest, o.source); err != nil {
+			return err
+		}
+	}
+	for _, f := range w.attachments {
+		if err := saveAttachment(tx, w.project, f); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("INSERT INTO system_work_files(work_id,file_id) VALUES(?,?)", w.ID, f.id); err != nil {
+			return err
+		}
 	}
 	return addWorkEvent(tx, w.ID, ev)
 }
@@ -278,12 +314,12 @@ func (w workRow) asMessage() interactionRow {
 }
 
 type workFilter struct {
-	run            string
-	agent, install int64
-	open           bool
-	id, before     string
-	conversation   string
-	now            time.Time
+	run                         string
+	agent, install              int64
+	open, attention, showActors bool
+	id, before                  string
+	conversation                string
+	now                         time.Time
 }
 
 // waitsFor names whom the worker of an item still waits for: for an answer
@@ -298,6 +334,7 @@ func (s *Store) listWork(ctx context.Context, pid string, f workFilter) (spec.Wo
 	query := `SELECT ` + workColumns + `,coalesce(CASE WHEN ` + workOpenStatus + ` THEN ` + waitsFor + ` END,''),
  coalesce(CASE WHEN ` + workOpenStatus + ` THEN (SELECT m.problem FROM system_interactions m WHERE m.id=system_work_items.message_id AND m.status IN ('delivering','unknown')) END,''),
  (SELECT json_group_array(json_object('message',note,'done',done,'total',total,'created_at',at)) FROM (SELECT note,done,total,at FROM (SELECT seq,note,done,total,at FROM system_work_events WHERE work_id=system_work_items.id AND action='` + workProgress + `' ORDER BY seq DESC LIMIT ` + strconv.Itoa(spec.MaxProgress) + `) ORDER BY seq))
+ ,coalesce((SELECT o.source_id FROM system_work_origins o WHERE o.work_id=system_work_items.id),'')
  FROM system_work_items WHERE project_id=? AND run_id=?`
 	args := []any{pid, f.run}
 	where := func(condition string, more ...any) {
@@ -312,6 +349,9 @@ func (s *Store) listWork(ctx context.Context, pid string, f workFilter) (spec.Wo
 	}
 	if f.id != "" {
 		where("id=?", f.id)
+	}
+	if f.attention {
+		where("(status IN ('done','failed') OR problem<>'' OR EXISTS (SELECT 1 FROM system_interactions m WHERE m.id=system_work_items.message_id AND m.status IN ('delivering','unknown') AND m.problem<>'') OR (status IN ('open','working','waiting') AND due<>'' AND due<=?))", f.now.UTC().Format(time.RFC3339))
 	}
 	if f.open {
 		where(workOpenStatus)
@@ -337,8 +377,9 @@ func (s *Store) listWork(ctx context.Context, pid string, f workFilter) (spec.Wo
 			out.Next = strconv.FormatInt(last, 10)
 			break
 		}
-		var waits, undelivered, progress string
-		w, err := scanWork(extraColumns{rows, []any{&waits, &undelivered, &progress}})
+		var waits, undelivered, progress, source string
+		w, err := scanWork(extraColumns{rows, []any{&waits, &undelivered, &progress, &source}})
+		w.SourceID = source
 		if err != nil {
 			return out, err
 		}
@@ -357,12 +398,17 @@ func (s *Store) listWork(ctx context.Context, pid string, f workFilter) (spec.Wo
 	rows.Close()
 	if f.id != "" && len(out.Items) == 1 {
 		out.Items[0].Events, err = s.workEvents(ctx, f.id)
+		if !f.showActors {
+			for i := range out.Items[0].Events {
+				out.Items[0].Events[i].UserID = 0
+			}
+		}
 	}
 	return out, err
 }
 
 func (s *Store) workEvents(ctx context.Context, id string) ([]spec.WorkEvent, error) {
-	rows, err := s.dbQueryContext(ctx, "SELECT action,who,note,at FROM (SELECT seq,action,who,note,at FROM system_work_events WHERE work_id=? ORDER BY seq DESC LIMIT 200) ORDER BY seq", id)
+	rows, err := s.dbQueryContext(ctx, "SELECT action,who,note,at,user_id FROM (SELECT seq,action,who,note,at,user_id FROM system_work_events WHERE work_id=? ORDER BY seq DESC LIMIT 200) ORDER BY seq", id)
 	if err != nil {
 		return nil, err
 	}
@@ -370,7 +416,7 @@ func (s *Store) workEvents(ctx context.Context, id string) ([]spec.WorkEvent, er
 	var out []spec.WorkEvent
 	for rows.Next() {
 		var v spec.WorkEvent
-		if err = rows.Scan(&v.Action, &v.By, &v.Note, &v.At); err != nil {
+		if err = rows.Scan(&v.Action, &v.By, &v.Note, &v.At, &v.UserID); err != nil {
 			return nil, err
 		}
 		out = append(out, v)
@@ -432,7 +478,7 @@ func (a interactionActor) now() time.Time {
 }
 
 func (s *Server) workItem(ctx context.Context, pid string, actor interactionActor, id string) (spec.WorkItem, error) {
-	list, err := s.store.listWork(ctx, pid, workFilter{run: actor.runID(), id: id, now: actor.now()})
+	list, err := s.store.listWork(ctx, pid, workFilter{showActors: actor.user > 0 && actor.agent == nil, run: actor.runID(), id: id, now: actor.now()})
 	if err != nil {
 		return spec.WorkItem{}, err
 	}
@@ -455,7 +501,7 @@ func (s *Server) handleSystemWork(w http.ResponseWriter, r *http.Request, pid st
 	actor := interactionActor{user: uid}
 	if r.Method == http.MethodPost {
 		var in spec.WorkUpdate
-		if !decodeInteraction(w, r, &in) {
+		if !decodeSystemUpload(w, r, &in) {
 			return
 		}
 		v, err := s.updateWork(r.Context(), pid, actor, in)
@@ -467,7 +513,7 @@ func (s *Server) handleSystemWork(w http.ResponseWriter, r *http.Request, pid st
 		return
 	}
 	q := r.URL.Query()
-	f := workFilter{open: q.Get("open") == "1", before: q.Get("before"), id: q.Get("id"), now: actor.now()}
+	f := workFilter{showActors: true, attention: q.Get("attention") == "1", open: q.Get("open") == "1", before: q.Get("before"), id: q.Get("id"), now: actor.now()}
 	if key := q.Get("agent"); key != "" {
 		st, err := s.store.deliveryState(pid)
 		if err != nil {
