@@ -496,12 +496,8 @@ func (im *AgentManager) gatewayCommand() string {
 // Windows, BSD — every OS's TCP stack exposes port 0 allocation.
 //
 // Residual race: between our Close() and the child's subsequent
-// net.Listen (~10ms window), another process could in theory grab the
-// same high-numbered port. In practice this never happens — ephemeral
-// ranges are thousands of ports wide and kernels spread allocations
-// across them. If it ever does, the child's Listen fails and our
-// spawn-health-check catches it; the next Start call gets a different
-// port.
+// net.Listen, another process can claim that port. startManagedAgent
+// retries when this child exits with the matching bind failure.
 func (im *AgentManager) allocPort() int {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

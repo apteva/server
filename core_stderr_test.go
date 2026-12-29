@@ -147,3 +147,55 @@ func (b *lockedBuffer) String() string {
 	defer b.mu.Unlock()
 	return b.buf.String()
 }
+
+func TestStartRetriesOnlyCoreBindCollision(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		collisions int
+		want       int
+	}{
+		{"unrelated failure", 0, 1},
+		{"collision then unrelated failure", 1, 2},
+		{"bounded collisions", 10, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestServer(t)
+			registerAndLogin(t, s)
+			dir := t.TempDir()
+			script := filepath.Join(dir, "fake-core")
+			body := fmt.Sprintf(`#!/bin/sh
+echo "$API_PORT" >> "$0.ports"
+if [ "$(wc -l < "$0.ports")" -le %d ]; then
+  echo "core API listen failed on 127.0.0.1:$API_PORT: listen tcp 127.0.0.1:$API_PORT: bind: address already in use" >&2
+else
+  echo 'unrelated service: bind: address already in use' >&2
+fi
+exit 1
+`, tc.collisions)
+			if err := os.WriteFile(script, []byte(body), 0700); err != nil {
+				t.Fatal(err)
+			}
+			s.agents.coreCmd = script
+			encrypted, err := Encrypt(s.secret, `{"api_key":"test"}`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.store.CreateProvider(1, 0, "llm", "OpenAI", encrypted); err != nil {
+				t.Fatal(err)
+			}
+			agent, err := s.store.CreateAgent(1, "collision", "directive", "autonomous", `{"include_channels":false,"include_apteva_server":false}`, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := httptest.NewRecorder()
+			s.handleStartInstance(w, authedRequest(t, http.MethodPost, fmt.Sprintf("/instances/%d/start", agent.ID), "", nil))
+			ports, err := os.ReadFile(script + ".ports")
+			if err != nil || len(strings.Fields(string(ports))) != tc.want || w.Code != 422 || s.agents.IsRunning(agent.ID) {
+				t.Fatalf("ports=%q err=%v status=%d", ports, err, w.Code)
+			}
+			if tc.collisions < tc.want && !strings.Contains(w.Body.String(), "unrelated service") {
+				t.Fatal("did not preserve the last failure")
+			}
+		})
+	}
+}
