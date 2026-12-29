@@ -106,10 +106,21 @@ func (s *Server) handleSystemRuntime(w http.ResponseWriter, r *http.Request, pid
 			writeRouteError(w, e)
 			return
 		}
-		writeJSON(w, struct {
-			spec.Runtime
-			AgentIDs map[string]int64 `json:"agent_ids"`
-		}{st.runtime(), st.agentIDs()})
+		runtime := st.runtime()
+		runtime.AgentIDs = st.agentIDs()
+		runtime.Protocol = spec.RuntimeProtocol
+		runtime.ServerVersion = Version
+		runtime.ProjectID = pid
+		runtime.Features = []string{"work", "approvals", "event_checks", "conversation_names", "budget_cost", "budget_tokens", "effort"}
+		if st.Doc.Policies != nil && st.Doc.Policies.Parallel != nil {
+			runtime.Parallel = *st.Doc.Policies.Parallel
+		}
+		if s.agents != nil {
+			info := s.agents.systemCapabilities()
+			runtime.CoreVersion = info.Version
+			runtime.Features = append(runtime.Features, info.Features...)
+		}
+		writeJSON(w, runtime)
 		return
 	}
 	if id, ok := strings.CutPrefix(op, filesPath); ok {

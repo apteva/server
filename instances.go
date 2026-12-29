@@ -152,6 +152,9 @@ func (r *runningAgent) procSnapshot() string {
 }
 
 type AgentManager struct {
+	systemProbeOnce      sync.Once
+	systemProbe          coreSystemInfo
+	ProjectParallel      func(string) (int, error)
 	memoryLevelCores     memoryLevelCores // Core versions seen reporting memory levels
 	LoadProcessResources func(int64) (runtimeResourceRecord, error)
 	internalMCPSecret    string
@@ -857,6 +860,22 @@ func (im *AgentManager) Start(inst *Agent, providerEnv map[string]string, server
 		"INSTANCE_SECRET="+instanceSecret,
 		"AGENT_SECRET="+instanceSecret,
 	)
+	if im.ProjectParallel != nil && inst.ProjectID != "" {
+		n, err := im.ProjectParallel(inst.ProjectID)
+		if err != nil {
+			return fmt.Errorf("load project turn limit: %w", err)
+		}
+		if n > 0 {
+			if !slices.Contains(im.systemCapabilities().Features, "parallel") {
+				return errors.New("this Core cannot enforce project parallelism")
+			}
+			dir := filepath.Join(im.dataDir, "turns", systemDigest(inst.ProjectID))
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				return err
+			}
+			env = append(env, "APTEVA_TURN_DIR="+dir, "APTEVA_TURN_LIMIT="+strconv.Itoa(n))
+		}
+	}
 	// The platform Helper discovers project-scoped app MCPs through the
 	// authenticated apteva-server gateway and connects to them only when a
 	// dashboard conversation authorizes project work. Those server-minted URLs
@@ -2457,7 +2476,7 @@ func (s *Server) handleInstance(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[LIFECYCLE] DELETE %s agent=%d remote=%s ua=%q referer=%q",
 			r.URL.Path, inst.ID, r.RemoteAddr, r.UserAgent(), r.Referer())
 
-		if err := s.removeAgent(inst, userID); err != nil {
+		if err := s.removeAgentFamily(inst, userID); err != nil {
 			http.Error(w, "delete failed", http.StatusInternalServerError)
 			return
 		}

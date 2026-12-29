@@ -616,3 +616,107 @@ func TestAStartedAgentGetsWhatWaited(t *testing.T) {
 	stop()
 	<-done
 }
+
+func TestOwnerRemovesOnlyHiredDependents(t *testing.T) {
+	h := newTeamTest(t, "")
+	_, err := h.s.hire(t.Context(), h.pid, h.as("guard", "main"), hireInput{Agent: "client", Name: "acme"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := h.load()
+	if err = h.s.removeAgentFamily(st.Rows["guard"], st.Rows["guard"].UserID); err != nil {
+		t.Fatal(err)
+	}
+	for alias, a := range st.Rows {
+		var exists bool
+		if err = h.s.store.dbQueryRow("SELECT EXISTS(SELECT 1 FROM agents WHERE id=?)", a.ID).Scan(&exists); err != nil || exists == (alias == "guard" || alias == "acme") {
+			t.Fatal(alias, exists, err)
+		}
+	}
+}
+
+func TestEventSchemaRejectsBeforeDelivery(t *testing.T) {
+	h, doc := eventSystem(t, false)
+	doc = strings.Replace(doc, "radio: {}", "radio: {events: {message.created: {payload: {type: object, required: [name], properties: {name: {type: string}}}}}}", 1)
+	applyOffice(t, h.c, h.pid, doc+"triggers:\n  call: {agent: drone, capability: radio, events: [message.created], conversation: customer, conversation_name: shop-a, title: Review}\n")
+	path := h.paths()[0]
+	req := httptest.NewRequest("POST", "/webhooks/"+path+"?event=message.created", strings.NewReader(`{"customer":42,"name":["secret"]}`))
+	w := httptest.NewRecorder()
+	h.s.handleWebhook(w, req)
+	if w.Code != 422 || len(h.handoffTest.rows("receive")) != 0 {
+		t.Fatal(w.Code, w.Body)
+	}
+	notices := h.handoffTest.rows("send")
+	if len(notices) != 1 || notices[0].To != spec.Owner || strings.Contains(notices[0].Message, "secret") {
+		t.Fatal(notices)
+	}
+	h.post(path, "?event=message.created", `{"customer":42,"name":"report"}`)
+	got := h.handoffTest.rows("receive")
+	if len(got) != 1 || got[0].Conversation != "shop-a=42" {
+		t.Fatal(got)
+	}
+}
+
+func TestMemberProvisioning(t *testing.T) {
+	h := newTeamTest(t, "")
+	h.s.catalog = &AppCatalog{apps: map[string]*AppTemplate{"radio": {Slug: "radio", Name: "Radio", Auth: AppAuthConfig{Types: []string{"none"}}, Tools: []AppToolDef{{Name: "say", Method: "POST"}}}}}
+	doc := strings.Replace(siteTest, "    instructions: Look after", "    capabilities: [radio]\n    instructions: Look after", 1)
+	applyOffice(t, h.c, h.pid, doc+`capabilities: {radio: {}}
+bindings: {capabilities: {radio: {type: connection, name: "radio-{{member}}", service: radio}}}
+`)
+	guard := h.as("guard", "main")
+	if _, err := h.s.hire(t.Context(), h.pid, guard, hireInput{Agent: "client", Name: "acme"}); err != nil {
+		t.Fatal(err)
+	}
+	st := h.load()
+	b, ok := st.Doc.Binding("acme", "radio")
+	if !ok || b.Name != "radio-acme" {
+		t.Fatal(b)
+	}
+	if _, err := h.s.resolveSystemBinding(1, h.pid, b); err != nil {
+		t.Fatal(err)
+	}
+	h.s.catalog.Get("radio").Auth.Types = []string{"oauth2"}
+	if _, err := h.s.hire(t.Context(), h.pid, guard, hireInput{Agent: "client", Name: "other"}); err == nil {
+		t.Fatal("created without authorization")
+	}
+}
+
+func TestRuntimeNegotiationAndProjectLimit(t *testing.T) {
+	h := newTeamTest(t, "policies: {parallel: 2}\n")
+	a := spec.Attachment{ProjectID: h.pid, Required: []string{"conversation_names", "approvals"}}
+	r, err := h.c.Attach(t.Context(), a)
+	if err != nil || r.Parallel != 2 || r.AgentIDs["guard"] == 0 {
+		t.Fatal(r, err)
+	}
+	if n, err := h.s.store.projectParallel(h.pid); n != 2 || err != nil {
+		t.Fatal(n, err)
+	}
+	a.Required = []string{"parallel"}
+	if _, err := h.c.Attach(t.Context(), a); err == nil {
+		t.Fatal("server without compatible Core advertised parallelism")
+	}
+}
+func TestDrainLeavesToolUntilCoreStops(t *testing.T) {
+	entered := make(chan context.Context, 1)
+	finished := make(chan struct{})
+	d := newRequestDrain(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		entered <- r.Context()
+		<-r.Context().Done()
+		close(finished)
+	}))
+	req := httptest.NewRequest("POST", "/mcp/tool", nil)
+	req.RemoteAddr = "127.0.0.1:1234"
+	go d.ServeHTTP(httptest.NewRecorder(), req)
+	ctx := <-entered
+	d.begin()
+	if ctx.Err() != nil {
+		t.Fatal("tool cancelled before Core shutdown")
+	}
+	d.finishTools()
+	select {
+	case <-finished:
+	case <-time.After(time.Second):
+		t.Fatal("tool did not stop")
+	}
+}

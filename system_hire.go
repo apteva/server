@@ -187,6 +187,20 @@ func (s *Server) hireLocked(ctx context.Context, pid string, actor interactionAc
 	}
 	target.Agents[in.Name] = child
 	allowHired(&target, me, in.Name)
+	connections, err := s.provisionMemberConnections(creator.UserID, pid, target, in.Name)
+	committed := false
+	defer func() {
+		if !committed {
+			for _, id := range connections {
+				if e := s.store.DeleteConnection(creator.UserID, id); e != nil {
+					log.Printf("rollback of member connection %d failed: %v", id, e)
+				}
+			}
+		}
+	}()
+	if err != nil {
+		return nil, nil, err
+	}
 	plan := s.planSystem(ctx, pid, creator.UserID, st, target)
 	if len(plan.Problems) > 0 {
 		return nil, nil, routeError{409, "the agent cannot be added: " + strings.Join(plan.Problems, "; ")}
@@ -196,6 +210,7 @@ func (s *Server) hireLocked(ctx context.Context, pid string, actor interactionAc
 	if err != nil {
 		return nil, nil, err
 	}
+	committed = true
 	return next.Rows[in.Name], plan.Warnings, nil
 }
 
@@ -283,6 +298,65 @@ func (s *Server) dismiss(ctx context.Context, pid string, actor interactionActor
 	return map[string]any{"removed": in.Agent}, nil
 }
 
+// Only explicit system hires are dependents. An agent credited as the
+// author of a proposal does not own every agent the operator approved.
+func (s *Server) removeAgentFamily(root *Agent, uid int64) error {
+	agentAdmissionMu.Lock()
+	defer agentAdmissionMu.Unlock()
+	seen := map[int64]bool{}
+	var order []*Agent
+	var visit func(*Agent) error
+	visit = func(a *Agent) error {
+		if seen[a.ID] {
+			return errors.New("cycle in system dependents")
+		}
+		seen[a.ID] = true
+		rows, err := s.store.dbQuery(`SELECT d.child FROM system_dependents d JOIN agents a ON a.id=d.child AND a.project_id=d.project_id WHERE d.project_id=? AND d.creator=? ORDER BY d.child`, root.ProjectID, a.ID)
+		if err != nil {
+			return err
+		}
+		var ids []int64
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			ids = append(ids, id)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, id := range ids {
+			x, err := s.store.GetAgentByID(id)
+			if err != nil {
+				return err
+			}
+			if x == nil || x.ProjectID != root.ProjectID {
+				return errors.New("invalid dependent")
+			}
+			if err = visit(x); err != nil {
+				return err
+			}
+		}
+		order = append(order, a)
+		return nil
+	}
+	if err := visit(root); err != nil {
+		return err
+	}
+	for _, a := range order {
+		if err := s.removeAgent(a, uid); err != nil {
+			return err
+		}
+		if a != root {
+			s.nativeActivity(root.ProjectID, "agent.deleted", a.ID, uid, "", sdk.NativeActivity{ActorUserID: uid, Operation: "creator removed"})
+		}
+	}
+	return nil
+}
+
 // removeAgent stops an agent and deletes what belongs to it. Apps hear about it
 // after the process has ended and before the rows are gone.
 func (s *Server) removeAgent(inst *Agent, uid int64) error {
@@ -324,4 +398,50 @@ func (s *Server) startHired(inst *Agent) error {
 	}
 	s.notifyAgentSubscriptionStartup(inst)
 	return s.store.UpdateAgent(inst)
+}
+
+// Member-specific bindings are opt-in through the group's {{member}}
+// template. Provision only catalog services that explicitly require no
+// credentials. An OAuth or API-key binding needs its own authorized account.
+func (s *Server) provisionMemberConnections(uid int64, pid string, doc spec.System, name string) (created []int64, err error) {
+	if doc.Bindings == nil || doc.GroupOf(name) == "" {
+		return nil, nil
+	}
+	for _, k := range doc.Resolve(name).Capabilities {
+		template := doc.Bindings.Capabilities[k]
+		if !template.EachMember() || template.Type != "connection" || template.Scope == "global" {
+			continue
+		}
+		b, ok := doc.Binding(name, k)
+		if !ok {
+			continue
+		}
+		var count int
+		if err = s.store.dbQueryRow("SELECT COUNT(*) FROM connections WHERE project_id=? AND user_id=? AND app_slug=? AND name=?", pid, uid, b.Service, b.Name).Scan(&count); err != nil {
+			return
+		}
+		if count > 0 {
+			continue
+		} // planSystem validates authorization and uniqueness.
+		if s.catalog == nil {
+			return created, invalidRoute("missing connection catalog")
+		}
+		app := s.catalog.Get(b.Service)
+		if app == nil || !slices.Equal(app.Auth.Types, []string{"none"}) || len(app.Auth.CredentialFields) != 0 {
+			return created, invalidRoute("authorize a separate connection for " + b.Name)
+		}
+		encrypted, e := Encrypt(s.secret, "{}")
+		if e != nil {
+			return created, e
+		}
+		conn, e := s.store.CreateConnection(uid, b.Service, app.Name, b.Name, "none", encrypted, pid)
+		if e != nil {
+			return created, e
+		}
+		created = append(created, conn.ID)
+		if _, err = s.connectionMCPServer(uid, conn.ID, pid, true); err != nil {
+			return
+		}
+	}
+	return
 }

@@ -19,6 +19,12 @@ func (s *Store) migrateProjectSystems() error {
  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
  agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
  alias TEXT NOT NULL, PRIMARY KEY(project_id,agent_id), UNIQUE(project_id,alias));
+ CREATE TABLE IF NOT EXISTS system_dependents(
+ project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+ creator INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+ child INTEGER PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
+ CHECK (creator<>child));
+ CREATE INDEX IF NOT EXISTS system_creator ON system_dependents(project_id,creator);
  CREATE TABLE IF NOT EXISTS system_mcp_index(
  agent_id INTEGER PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE, servers TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS system_revisions(

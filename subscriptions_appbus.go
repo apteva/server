@@ -253,7 +253,7 @@ func appSubscriptionMessage(ev AppEvent) string {
 func (d *AppEventDispatcher) deliver(sub *Subscription, ev AppEvent) error {
 	// Events about messages must not become messages, or they never end.
 	if ev.App != "apteva-server" {
-		if sent, err := d.server.sendEvent(context.Background(), sub, ev.deliveryID, "app:"+ev.App+":"+ev.Topic, ev.Data); sent {
+		if sent, err := d.server.sendEvent(context.Background(), sub, ev.deliveryID, "app:"+ev.App+":"+ev.Topic, ev.Data, ev.Topic); sent {
 			return err
 		}
 	}

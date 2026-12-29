@@ -163,6 +163,7 @@ type TelemetryStats struct {
 	TotalTokensIn  int     `json:"total_tokens_in"`
 	TotalTokensOut int     `json:"total_tokens_out"`
 	TotalCost      float64 `json:"total_cost"`
+	UnpricedCalls  int64   `json:"unpriced_calls,omitempty"`
 	AvgDurationMs  float64 `json:"avg_duration_ms"`
 	ThreadsSpawned int     `json:"threads_spawned"`
 	ThreadsDone    int     `json:"threads_done"`

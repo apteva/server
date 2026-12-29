@@ -52,8 +52,26 @@ func (d *requestDrain) begin() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.draining = true
-	for _, cancel := range d.active {
-		cancel()
+	for r, cancel := range d.active {
+		// Cancelling a tool before its Core stops can start another model turn
+		// against a half-closed Server. Let Core disconnect on shutdown instead.
+		if !inFlightCoreTool(r) {
+			cancel()
+		}
+	}
+}
+
+func inFlightCoreTool(r *http.Request) bool {
+	return r.Method == http.MethodPost && requestFromLoopback(r) && (strings.HasPrefix(r.URL.Path, "/mcp/") || r.URL.Path == systemMCPPath)
+}
+
+func (d *requestDrain) finishTools() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for r, cancel := range d.active {
+		if inFlightCoreTool(r) {
+			cancel()
+		}
 	}
 }
 
@@ -64,7 +82,12 @@ func (d *requestDrain) wait(timeout time.Duration) {
 	defer tick.Stop()
 	for {
 		d.mu.Lock()
-		n := len(d.active)
+		n := 0
+		for r := range d.active {
+			if !inFlightCoreTool(r) {
+				n++
+			}
+		}
 		d.mu.Unlock()
 		if n == 0 {
 			return

@@ -51,14 +51,15 @@ func (c triggerChange) schedule() bool {
 
 // eventTrigger is what a subscription keeps about the message that it sends.
 type eventTrigger struct {
-	Key          string `json:"key"`
-	Group        string `json:"group,omitempty"`
-	Message      string `json:"message,omitempty"`
-	Title        string `json:"title,omitempty"`
-	Conversation string `json:"conversation,omitempty"`
-	Urgent       bool   `json:"urgent,omitempty"`
-	Expires      string `json:"expires,omitempty"`
-	Own          bool   `json:"own,omitempty"`
+	Key              string `json:"key"`
+	Group            string `json:"group,omitempty"`
+	Message          string `json:"message,omitempty"`
+	Title            string `json:"title,omitempty"`
+	Conversation     string `json:"conversation,omitempty"`
+	ConversationName string `json:"conversation_name,omitempty"`
+	Urgent           bool   `json:"urgent,omitempty"`
+	Expires          string `json:"expires,omitempty"`
+	Own              bool   `json:"own,omitempty"`
 }
 
 // sameSource reports whether two triggers wait for the same events. The rest
@@ -137,6 +138,7 @@ func (st *systemState) readTriggers(tx *sql.Tx, pid string) error {
 				return fmt.Errorf("%s: invalid stored trigger", x.name)
 			}
 			t.Message, t.Title, t.Conversation, t.Urgent, t.Expires = v.Message, v.Title, v.Conversation, v.Urgent, v.Expires
+			t.ConversationName = v.ConversationName
 			x.key, x.row.Own = v.Key, v.Own
 			if _, ok := st.Doc.Groups[v.Group]; ok {
 				t.Agent = v.Group
@@ -397,7 +399,7 @@ func (p *systemPlan) applyTriggers(tx *sql.Tx, pid string, rows map[string]*Agen
 			continue
 		}
 		b := p.Target.Bindings.Capabilities[c.Next.Capability]
-		more := eventTrigger{Key: c.Key, Message: c.Next.Message, Title: c.Next.Title, Conversation: c.Next.Conversation, Urgent: c.Next.Urgent, Expires: c.Next.Expires}
+		more := eventTrigger{Key: c.Key, Message: c.Next.Message, Title: c.Next.Title, Conversation: c.Next.Conversation, ConversationName: c.Next.ConversationName, Urgent: c.Next.Urgent, Expires: c.Next.Expires}
 		more.Own = c.Row == nil && b.Type != "app" || c.Row != nil && c.Row.Own
 		if _, ok := p.Target.Groups[c.Next.Agent]; ok {
 			more.Group = c.Next.Agent

@@ -1,7 +1,7 @@
 github.com/Masterminds/semver/v3 v3.2.1 h1:RN9w6+7QoMeJVGyfmbcgs28Br8cvmnucEXnY0rYXWg0=
 github.com/Masterminds/semver/v3 v3.2.1/go.mod h1:qvl/7zhW3nngYb5+80sSMF+FG2BjYrf8m9wsX0PNOMQ=
-github.com/apteva/app-sdk v0.135.1-0.20261229110858-1006ba1a34f7 h1:FKIGy+Dpr6QHEvOghFcIRioKuK3bs8QSNS5L471R13M=
-github.com/apteva/app-sdk v0.135.1-0.20261229110858-1006ba1a34f7/go.mod h1:Z49czKFBxCEHI/i5xWLOPQoGQd70l7Q09rYJoIQVdmY=
+github.com/apteva/app-sdk v0.135.1-0.20261229123008-f17a50723eb6 h1:gO70WZP39K2g6glOPNE1I2XIVvO0k9mJHYp4UOAjlCE=
+github.com/apteva/app-sdk v0.135.1-0.20261229123008-f17a50723eb6/go.mod h1:Z49czKFBxCEHI/i5xWLOPQoGQd70l7Q09rYJoIQVdmY=
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/decred/dcrd/crypto/blake256 v1.1.0 h1:zPMNGQCm0g4QTY27fOCorQW7EryeQ/U0x++OzVrdms8=

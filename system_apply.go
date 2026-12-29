@@ -27,8 +27,14 @@ func (s *Server) applySystem(ctx context.Context, pid string, uid int64, prior *
 			ids = append(ids, u.ID)
 		}
 	}
+	limitChanged := parallelLimit(prior.Doc) != parallelLimit(p.Target)
+	if limitChanged {
+		for _, row := range prior.Rows {
+			ids = append(ids, row.ID)
+		}
+	}
 	slices.Sort(ids)
-	for _, id := range ids {
+	for _, id := range slices.Compact(ids) {
 		defer s.lockAgentConfig(id)()
 	}
 	tx, err := s.store.dbBeginTx(ctx, nil)
@@ -42,6 +48,13 @@ func (s *Server) applySystem(ctx context.Context, pid string, uid int64, prior *
 	}
 	if current.Revision != prior.Revision || current.Tests != prior.Tests {
 		return nil, errSystemConflict
+	}
+	if limitChanged {
+		for _, a := range current.Rows {
+			if a.Status != "stopped" || s.agents != nil && s.agents.IsRunning(a.ID) {
+				return nil, errSystemConflict
+			}
+		}
 	}
 	// Verify all inputs including local settings that never appear in a document.
 	for _, u := range p.Updates {
@@ -96,6 +109,14 @@ func (s *Server) applySystem(ctx context.Context, pid string, uid int64, prior *
 			rollback, e := insertAgent(tx, row, setup, true)
 			if e != nil {
 				return nil, e
+			}
+			if p.hiredBy > 0 {
+				if _, err = tx.Exec("INSERT INTO system_dependents(project_id,creator,child) VALUES(?,?,?)", pid, p.hiredBy, row.ID); err != nil {
+					if rollback != nil {
+						rollback()
+					}
+					return nil, err
+				}
 			}
 			if rollback != nil {
 				undo = append(undo, rollback)

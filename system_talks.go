@@ -47,7 +47,7 @@ func (s *Server) openTalkThread(a *Agent, thread string) error {
 	}
 	// Only the main thread has a page of its own to write to.
 	names = slices.DeleteFunc(names, func(k string) bool { return k == "agent-output" || k == "apteva-agent-output" })
-	_, err = s.resolver().EnsureOpaqueThread(*info, thread, talkDirective, []string{"send", "spawn", "pace"}, names, false, nil, systemDigest([]any{talkDirective, names})[:32])
+	_, err = s.resolver().EnsureOpaqueThread(*info, thread, talkDirective, []string{"pace"}, names, false, nil, systemDigest([]any{talkDirective, names})[:32])
 	return err
 }
 

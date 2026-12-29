@@ -58,13 +58,14 @@ func (s *Store) TelemetryStats(id int64, since time.Time) (*TelemetryStats, erro
 func (s *Store) TelemetryStatsContext(ctx context.Context, id int64, since time.Time) (*TelemetryStats, error) {
 	result := &TelemetryStats{}
 	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(samples),0),
+ COALESCE(SUM(CASE WHEN type IN ('llm.done','realtime.usage') THEN valid_samples-cost_samples ELSE 0 END),0),
  COALESCE(SUM(CASE WHEN type IN ('llm.done','realtime.usage') THEN valid_samples ELSE 0 END),0),
  COALESCE(SUM(CASE WHEN type IN ('llm.done','realtime.usage') THEN tokens_in ELSE 0 END),0),
  COALESCE(SUM(CASE WHEN type IN ('llm.done','realtime.usage') THEN tokens_out ELSE 0 END),0),
  COALESCE(SUM(CASE WHEN type IN ('llm.done','realtime.usage') THEN cost ELSE 0 END),0),
  COALESCE(SUM(CASE WHEN type IN ('llm.done','realtime.usage') THEN duration_sum ELSE 0 END)/NULLIF(SUM(CASE WHEN type IN ('llm.done','realtime.usage') THEN duration_samples ELSE 0 END),0),0),
  COALESCE(SUM(CASE WHEN type='thread.spawn' THEN samples ELSE 0 END),0),COALESCE(SUM(CASE WHEN type='thread.done' THEN samples ELSE 0 END),0),COALESCE(SUM(CASE WHEN type='tool.call' THEN samples ELSE 0 END),0),COALESCE(SUM(`+windowErrors+`),0)
- FROM `+metricsWindow(since)+` WHERE agent_id=? AND time>=?`, id, since.UTC().Format(metricTimeLayout)).Scan(&result.TotalEvents, &result.LLMCalls, &result.TotalTokensIn, &result.TotalTokensOut, &result.TotalCost, &result.AvgDurationMs, &result.ThreadsSpawned, &result.ThreadsDone, &result.ToolCalls, &result.Errors)
+ FROM `+metricsWindow(since)+` WHERE agent_id=? AND time>=?`, id, since.UTC().Format(metricTimeLayout)).Scan(&result.TotalEvents, &result.UnpricedCalls, &result.LLMCalls, &result.TotalTokensIn, &result.TotalTokensOut, &result.TotalCost, &result.AvgDurationMs, &result.ThreadsSpawned, &result.ThreadsDone, &result.ToolCalls, &result.Errors)
 	return result, err
 }
 

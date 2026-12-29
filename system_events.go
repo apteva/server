@@ -24,9 +24,11 @@ import (
 // maxEventText is how much of an event an agent gets to read.
 const maxEventText = 8000
 
+var errEventRejected = errors.New("invalid event payload")
+
 // sendEvent delivers an event of a lasting subscription. It reports false if
 // the subscription is not one.
-func (s *Server) sendEvent(ctx context.Context, sub *Subscription, id, tag string, content []byte) (bool, error) {
+func (s *Server) sendEvent(ctx context.Context, sub *Subscription, id, tag string, content []byte, event ...string) (bool, error) {
 	if sub.DeleteOnMatch || sub.ExpiresAt != "" || sub.ThreadID != "" && sub.ThreadID != "main" {
 		return false, nil
 	}
@@ -62,11 +64,31 @@ func (s *Server) sendEvent(ctx context.Context, sub *Subscription, id, tag strin
 		return false, nil
 	}
 	tell := func(problem string) error {
-		return s.tellOwner(ctx, pid, st, "event-"+sub.ID, "The trigger "+t.Key+" got an event that it could not pass on to "+to+": "+problem+". It started with: "+truncateText(string(content), 300))
+		return s.tellOwner(ctx, pid, st, "event-"+sub.ID, "The trigger "+t.Key+" got an event that it could not pass on to "+to+": "+problem)
 	}
 	var payload map[string]any
-	_ = json.Unmarshal(content, &payload)
-	conversation, err := spec.Conversation(t.Conversation, payload)
+	decodeErr := json.Unmarshal(content, &payload)
+	trigger := st.Doc.Triggers[t.Key]
+	if defs := st.Doc.Capabilities[trigger.Capability].Events; len(defs) > 0 {
+		name := ""
+		if len(event) > 0 {
+			name = event[0]
+		}
+		if name == "" && len(trigger.Events) == 1 {
+			name = trigger.Events[0]
+		}
+		def, ok := defs[name]
+		if !ok || (def.Payload != nil && (decodeErr != nil || payload == nil || validateDeviceSchemaValue(def.Payload, payload, "payload", 0) != nil)) {
+			if !ok {
+				name = "unrecognized event"
+			}
+			if err := tell(name + " failed event validation"); err != nil {
+				return true, err
+			}
+			return true, errEventRejected
+		}
+	}
+	conversation, err := (spec.Trigger{Conversation: t.Conversation, ConversationName: t.ConversationName}).ConversationID(payload)
 	if err != nil {
 		return true, tell(err.Error())
 	}

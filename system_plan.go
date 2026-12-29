@@ -336,6 +336,14 @@ func (s *Server) planCandidate(ctx context.Context, pid string, uid int64, st *s
 	if target.Bindings != nil && len(target.Bindings.Models)+len(target.Bindings.Capabilities)+len(target.Bindings.People) == 0 {
 		target.Bindings = nil
 	}
+	if parallelLimit(old) != parallelLimit(target) {
+		for _, row := range st.Rows {
+			if row.Status != "stopped" || s.agents != nil && s.agents.IsRunning(row.ID) {
+				p.problem("stop the project agents before changing the simultaneous turn limit")
+				break
+			}
+		}
+	}
 	p.Target = target
 	old.Agents = nil
 	target.Agents = nil

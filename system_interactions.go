@@ -403,6 +403,9 @@ func (s *Server) interact(ctx context.Context, pid string, actor interactionActo
 			group, chosen, target, ok = st.Doc.Groups[in.Agent].Agents, in.Agent, in.Agent, true
 		}
 		if !ok {
+			if in.Agent != "" && in.Interface == "" {
+				return nil, deniedRoute()
+			}
 			return nil, invalidRoute("select exactly one known agent, group or named interface")
 		}
 		if actor.expectedTarget != 0 && (st.Rows[target] == nil || st.Rows[target].ID != actor.expectedTarget) {

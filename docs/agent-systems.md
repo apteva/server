@@ -175,6 +175,60 @@ Use a unique `key` per logical operation and 1–32,768 bytes of message text. R
 Run `GOWORK=off go test -short -run '^TestInteraction' .`. Set `APTEVA_SYSTEM_TEST_CORE` to the absolute path of a compatible Core checkout for the additional round trip. It uses a temporary Go overlay, a recording provider, real Core tracked events and the HTTP MCP client. It leaves the Core checkout unchanged.
 
 
+### Runtime compatibility and recovery
+
+Use a matched Server and Core. Read `GET /api/projects/{id}/system/runtime` with the operator's own credentials before attaching a client. The response includes the project ID, revision, server and Core versions, supported features, current agent IDs and groups. Check `protocol` and every required feature. Older binaries that only print a version cannot advertise Core features. The SDK's `Client.Attach` checks these values. Store only the project ID, revision and required features for reconnect. Keep each person's bearer token or authenticated transport separate. Use that person's session for their decisions.
+
+Bind models to configured providers and capabilities to authorized project connections in the document. Use `Client.Diff` for preview and `Client.ApplyReviewed` with the same document, plan and revision after review. If the connection drops during a write, reload the project and check its revision and history before deciding whether to retry. Applying a system never starts agents. Proposals still require verification against the current project and test revisions. Permission changes require an owner.
+
+A project may set `policies.parallel` to a positive integer. Stop the project's agents before changing it. The limit covers concurrent agent turns across local Core processes. Queued tools retain the turn while executing. A pending approval holds no turn. A process exit releases its slots. Multiple independent Server hosts do not share these local locks.
+
+A dollar budget pauses work and asks the owner when usage includes a call with no price. Token-only budgets stay independent. Pricing and spend are checked on the budget monitor's cycle. A budget cannot cancel charges already in flight.
+
+On shutdown, Server lets Core finish or disconnect from in-flight tools. At startup Core resumes interrupted turns and reports unknown outcomes. An identical uncertain MCP operation in that session stays blocked. Reconcile the original call ID against the service before authorizing any follow-up. For irreversible operations the downstream service should also enforce idempotency.
+
+### Customer events
+
+A trigger may use a payload field and a separate namespace. For example, two shops can use the same customer number with different `conversation_name` values.
+
+```yaml
+capabilities:
+  shop:
+    events:
+      message.received:
+        payload:
+          type: object
+          required: [customer, text]
+          properties:
+            customer: {type: integer}
+            text: {type: string}
+triggers:
+  incoming:
+    agent: support
+    capability: shop
+    events: [message.received]
+    conversation: customer
+    conversation_name: boots-customer
+```
+
+Declare each event under its bound name. Payload schemas use the same subset as work results. Invalid data produces an owner notice without the payload and creates no work. A customer thread has separate recall and cannot use native cross-thread messages, history search or helpers. Give external services scoped credentials and enforce customer access there as well.
+
+Adding a member to a group with a project connection named using `{{member}}` can create the connection automatically for services that explicitly require no credentials. Preauthorize separate accounts for other members. Removing a creator also removes the dependents recorded during system hiring. This ownership record is separate from proposal authorship. Older agents without explicit ownership records remain independent.
+
+### Running the portable conformance suite
+
+Use a clean export of `apteva/agent-system-spec` at `ee869a04979785ace372b2d7349bf98d309155e1`. Set `SPEC` to the export directory and `BIN` to a directory containing the matched Server and Core binaries. Run from the Server repository.
+
+```sh
+bash tools/agsys/build.sh "$SPEC" "$BIN/agsys-apteva"
+"$BIN/agsys-apteva" test --on apteva --command "$BIN/apteva-server"
+"$BIN/agsys-apteva" test --control --on apteva --command "$BIN/apteva-server"
+```
+
+This build uses a Go overlay for the two Apteva adapter sources. The case files, assertions, control protocol and runner stay unchanged. The stock adapter discards event schemas and blocks named conversations, turn limits and cost budgets before deployment. Report results for the two adapters separately. A summary of “none failed” can include unsupported cases and behavioral differences.
+
+The adapter maps reasoning effort and imports local skill instructions from `SKILL.md` under an explicitly configured `APTEVA_SKILLS_DIR`. It does not execute skill scripts or fetch remote folders. The upstream CLI's live Apteva gate remains closed. The local HTTP control tests use scripted models and mock tools.
+
 ## Simulations
 
 Open **Testing → Scenarios** to edit the input, participants, assertions, scripted steps, mock responses and limits. Choose **Save scenario** for an individual test. When editing several tests or changing the team, review the combined draft in **Team**. In **Testing → Runs**, choose a saved revision and a scenario to run. Unsaved definition edits are excluded. Saving a scenario creates a revision with an optimistic concurrency check. The latest 50 runs appear in history. Open a finished run to inspect its checks, individual messages, correlated tool steps and Live Team replay. Compare two runs to see the score and usage differences. A changed scenario, agent override or mode is flagged.
