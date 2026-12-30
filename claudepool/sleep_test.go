@@ -90,7 +90,10 @@ func TestSleepingAgentIsParkedAndResumed(t *testing.T) {
 	if state := processState(tp, "a"); state != "waiting_tool" {
 		t.Fatalf("state before the idle timeout = %q, want the call held", state)
 	}
-	waitFor(t, "the sleeping process to close", func() bool { return tp.Status().Running == 0 })
+	// parkSleeping publishes the closed process state before calling the observer.
+	waitFor(t, "the sleeping process to close and report its park", func() bool {
+		return tp.Status().Running == 0 && parks() > 0
+	})
 	if st := tp.Status(); st.Sessions != 1 || parks() != 1 {
 		t.Fatalf("status = %+v, parks = %d, want the session kept", st, parks())
 	}

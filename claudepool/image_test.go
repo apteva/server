@@ -165,7 +165,10 @@ func TestReseedSendsTheMostRecentImages(t *testing.T) {
 func TestWakeSendsImages(t *testing.T) {
 	tp, parks := newSleepPool(t, Limits{IdleTimeout: 200 * time.Millisecond})
 	req, r := sleepRequest(t, tp, "a")
-	waitFor(t, "the sleeping process to close", func() bool { return tp.Status().Running == 0 })
+	// parkSleeping publishes the closed process state before calling the observer.
+	waitFor(t, "the sleeping process to close and report its park", func() bool {
+		return tp.Status().Running == 0 && parks() > 0
+	})
 	if parks() != 1 {
 		t.Fatalf("parks = %d", parks())
 	}
