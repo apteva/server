@@ -151,7 +151,9 @@ The project system API adds the following suffixes.
 | GET | `/conversations?agent_id=…&q=…` | Personal conversations with this agent, including empty chats and the original unnamed conversation. Optional search covers titles and messages. |
 | POST | `/conversations?agent_id=…` | Use `{"action":"create","title":"Weekly memo"}`. Keep the returned `conversation` for `rename`, `archive`, `restore` or `read`. For `read`, supply the last visible message ID as `message`. |
 | GET | `/interactions?agent_id=…&mine=1&conversation=…` | Personal history in one native conversation. Use `default` for the original unnamed history. Omitting the filter returns all visible conversations. |
-| GET | `/requests?answered=1` | Recent answered questions and their replies, subject to the same address rules as open requests. Pass `next` as `after`. |
+| GET | `/news?inbox=1` | Reports, alerts, unread proactive messages, work problems and personal read positions. Combine with pending items from `/requests` by interaction ID. |
+| POST | `/news` | Record a personal read receipt with `{"id":"…"}`. Add `"request":true` when opening a review or `"dismiss":true` to dismiss a notice. A request receipt cannot dismiss or decide the request. |
+| GET | `/requests?answered=1` | Add `&closed=1` to include questions dismissed without an answer. Recent answered questions and their replies, subject to the same address rules as open requests. Pass `next` as `after`. |
 | GET | `/work?open=1&agent=files` | Filter work by status and agent. Both filters are optional. Pass `next` as `before` for older items. |
 | GET | `/work?id=…` | One item in `items`, with up to 200 recent events in chronological order. |
 | POST | `/work` | Create with `{"action":"create","title":"Review","agent":"files"}`. Use the returned `id` for `assign`, `due`, `finish`, `cancel` or `reopen`. Supply `reason` for the result, cancellation or reopening. |
@@ -162,6 +164,10 @@ The project system API adds the following suffixes.
 ### Native Chat and Inbox
 
 Use the returned conversation ID on each new `receive`. The ID stays stable when the user renames or archives the chat. Each participating agent gets its own Core thread for that conversation. The title, archive flag and read position belong to the signed-in user. Marking a chat read leaves pending questions and approvals open.
+
+Inbox and its dashboard widget show open requests, proposals, approvals, problems, alerts and reports. The bell uses the same rows and also shows proactive messages and app notifications. An app notification for an existing request shares its row and count. Normal replies stay in Chat. Use Work for routine progress and completed results.
+
+Open **Inbox → History** for past answers, decisions and dismissed items. Reopening a dismissed proposal brings it back for review. Reading a notice is personal. Resolving a request updates everyone who can see it.
 
 Chat, the bell, Inbox and the dashboard widgets answer the same request ID through `POST /requests`. An ordinary message starts a new exchange. A tool decision needs an explicit approval or rejection. Repeating an identical answer returns the original receipt. A conflicting answer fails. Work keeps its own lifecycle, including when it was tracked from a message.
 

@@ -381,6 +381,15 @@ func TestNativeChatApprovalRace(t *testing.T) {
 		t.Fatal(q)
 	}
 	chatRequest(t, s, pid, a.ID, 1, "conversations", "", systemJSON(map[string]string{"action": "read", "message": q.ID, "conversation": name}), 200)
+	// The bell may acknowledge a review, but cannot resolve or dismiss it.
+	chatRequest(t, s, pid, a.ID, 1, "news", "", systemJSON(map[string]any{"id": q.ID, "request": true}), 200)
+	chatRequest(t, s, pid, a.ID, 1, "news", "", systemJSON(map[string]any{"id": q.ID, "request": true, "dismiss": true}), 403)
+	chatRequest(t, s, pid, a.ID, 1, "news", "", systemJSON(map[string]any{"id": q.ID, "dismiss": true}), 403)
+	var feed inboxNews
+	raw = chatRequest(t, s, pid, a.ID, 1, "news", "&inbox=1", "", 200)
+	if json.Unmarshal([]byte(raw), &feed) != nil || !feed.Read[q.ID] || feed.Dismissed[q.ID] {
+		t.Fatal(raw)
+	}
 	if fresh, err := ask(); fresh || err == nil {
 		t.Fatal("reading must leave the approval pending")
 	}

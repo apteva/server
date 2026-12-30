@@ -93,9 +93,11 @@ try {
   await button("Mark done").click();
   await row.waitFor({state:"hidden"});
   await page.goto("/inbox?project=" + project);
-  await row.click();
+  await page.getByText("You’re all caught up.", {exact:true}).waitFor();
+  assert.equal(await row.count(), 0);
+  // Use the item permalink to check the same work after the restart.
+  await page.goto("/work?project=" + project + "&item=" + work[0].id);
   await page.getByText("Ready to read", {exact:true}).first().waitFor();
-  await page.getByRole("link",{name:"Open work",exact:true}).first().click();
   await page.getByLabel("Reason to reopen").fill("One more pass");
   await button("Reopen").click();
   await button("Mark done").waitFor();
@@ -104,7 +106,7 @@ try {
   await page.reload();
   await button("Mark done").waitFor();
   assert.equal((await api(system + "/work")).items[0].id, work[0].id);
-  console.log("Opened the result in Inbox, reopened the work and restarted Server");
+  console.log("Confirmed an empty Inbox, opened the result in Work, reopened the work and restarted Server");
   const stopped = await api("/agents", {
     name: "Writer", directive: "Write reports.", project_id: project, start: false,
     mode: "cautious", include_channels: false, bound_app_install_ids: []

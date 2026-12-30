@@ -302,7 +302,11 @@ try {
   await page.getByRole("heading",{name:"How can I help?"}).waitFor();
   assert.equal(await goal.inputValue(),"");
   assert.equal(await button("Create an agent").count(),0);
-  assert.equal(await page.getByRole("link",{name:/^(New agent|Manage)$/i}).count(),0);
+  const navigation = page.getByRole("navigation", { name: "Main navigation" });
+  assert.equal(await navigation.getByRole("link", { name: "New agent", exact: true }).getAttribute("href"), "/agents/new");
+  assert.equal(await navigation.locator("a[data-tour]").first().getAttribute("href"), "/dashboard");
+  assert.equal(await navigation.locator('a[aria-current="page"]').first().getAttribute("href"), "/conversations");
+  assert.equal(await page.getByRole("main").getByRole("link",{name:/^(New agent|Manage)$/i}).count(),0);
   assert.equal(await button("New conversation").count(),1);
   const composer = goal.locator("xpath=ancestor::form");
   assert.equal(await button("Refresh").count(),0);
@@ -375,7 +379,7 @@ try {
   await notifications.click();
   const panel = page.getByRole("region",{name:"Notifications"});
   await panel.getByRole("button",{name:"Review your agent"}).click();
-  await panel.getByRole("button",{name:"Dismiss",exact:true}).click();
+  await page.getByRole("dialog").getByRole("button",{name:"Dismiss",exact:true}).click();
   await panel.getByText("Planner revised",{exact:true}).waitFor({state:"hidden"});
   await notifications.click();
   await button("Create and start agent").waitFor({state:"hidden",timeout:8000});
@@ -466,6 +470,7 @@ try {
   await tray.getByText("Which day?", { exact: true }).waitFor();
   await snap("05-inbox", true);
   if (process.env.TRAY) {
+    await tray.getByText("Which day?",{exact:true}).click();
     await tray.getByLabel("Your answer").fill("Use Tuesday");
     await tray.getByRole("button", { name: "Send answer" }).click();
     await tray.getByText("Which day?", { exact: true }).waitFor({ state: "hidden" });
@@ -502,6 +507,10 @@ try {
   await chat.fill("Submit my memo");
   await button("Send message").click();
   await page.goto("/inbox?project=" + project);
+  await page.getByText("You’re all caught up.",{exact:true}).waitFor();
+  assert.equal(await page.getByText("Draft my memo",{exact:true}).count(),0);
+  await page.goto("/work?project="+project);
+  await button("All").click();
   await page.getByText("Draft my memo", { exact: true }).first().click({ timeout: 30000 });
   await page.getByText("Tuesday final memo", { exact: true }).first().waitFor();
   await snap("07-result");
@@ -539,7 +548,7 @@ try {
   console.log("Isolated, renamed, archived, searched and restored named chat");
 
   assert.equal((await api(system + "/work?id=" + finalID)).items[0].status, "done");
-  console.log("Left Chat during completion, found final result once on original Chat via Inbox");
+  console.log("Left Chat during completion, found final result once on original Chat via Work");
   assert.deepEqual(await api("/apps?project_id=" + project), []);
   assert.deepEqual(await api("/apps?scope=global"), []);
   await page.goto("/dashboard");
@@ -556,16 +565,34 @@ try {
   await page.getByLabel("Contact email").waitFor({timeout:18000});
   assert.equal(await button("Save contact").isDisabled(),true);
   assert.equal(await button("Approve").count(),0);
+  const layout=await page.request.patch("/api/ui-layout/projects/"+encodeURIComponent(project)+"/surfaces/dashboard.home",{
+    data:{value:[{id:"inbox",component:"native:inbox",size:"half"}]}
+  });
+  assert.ok(layout.ok(), "could not add the Inbox widget: "+layout.status());
+  const widget=await page.context().newPage();
+  await widget.goto("/dashboard");
+  const widgetRow=widget.getByRole("button",{name:/Contact proposal/});
+  await widgetRow.waitFor({timeout:12000});
+  assert.equal(await widgetRow.count(),1);
+  if(process.env.SHOTS)await widget.screenshot({path:join(process.env.SHOTS,"inbox-widget.png")});
   const review = await page.context().newPage();
   await review.goto(inbox);
+  const reviewRow=review.getByRole("button",{name:/Contact proposal/});
+  await reviewRow.waitFor();
+  assert.equal(await reviewRow.count(),1);
+  assert.equal(await review.getByRole("button",{name:"Save contact"}).count(),0);
+  assert.equal(await review.getByRole("navigation",{name:"Inbox"}).getByText("Updates",{exact:true}).count(),0);
+  assert.equal(await review.getByText(/helper:[0-9]+/).count(),0);
+  if(process.env.SHOTS)await review.screenshot({path:join(process.env.SHOTS,"inbox-page.png")});
+  await reviewRow.click();
   await review.getByRole("button",{name:"Save contact"}).waitFor();
   assert.equal(await review.getByRole("button",{name:"Save contact"}).count(),1);
   const [contact] = (await api(system+"/requests")).requests;
   if (process.env.TRAY) {
     await notifications.click();
     await panel.getByRole("button",{name:"Contact proposal"}).click();
-    await panel.getByLabel("Contact email").fill("anna@example.test");
-    await panel.getByRole("button",{name:"Save contact"}).click();
+    await page.getByRole("dialog").getByLabel("Contact email").fill("anna@example.test");
+    await page.getByRole("dialog").getByRole("button",{name:"Save contact"}).click();
     await panel.getByText("Contact proposal").waitFor({state:"hidden"});
     await notifications.click();
   } else {
@@ -573,6 +600,8 @@ try {
     await review.getByRole("button",{name:"Save contact"}).click();
   }
   await review.getByRole("button",{name:"Save contact"}).waitFor({state:"hidden",timeout:10000});
+  await widgetRow.waitFor({state:"hidden",timeout:10000});
+  await widget.close();
   await review.close();
   await page.getByText("Received the contact details",{exact:true}).waitFor({timeout:18000});
   assert.equal(await button("Save contact").count(),0);

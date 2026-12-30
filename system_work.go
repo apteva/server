@@ -314,12 +314,12 @@ func (w workRow) asMessage() interactionRow {
 }
 
 type workFilter struct {
-	run                         string
-	agent, install              int64
-	open, attention, showActors bool
-	id, before                  string
-	conversation                string
-	now                         time.Time
+	run                                   string
+	agent, install                        int64
+	open, attention, problems, showActors bool
+	id, before                            string
+	conversation                          string
+	now                                   time.Time
 }
 
 // waitsFor names whom the worker of an item still waits for: for an answer
@@ -350,7 +350,10 @@ func (s *Store) listWork(ctx context.Context, pid string, f workFilter) (spec.Wo
 	if f.id != "" {
 		where("id=?", f.id)
 	}
-	if f.attention {
+	if f.problems {
+		where("status NOT IN ('done','cancelled')")
+	}
+	if f.attention || f.problems {
 		where("(status IN ('done','failed') OR problem<>'' OR EXISTS (SELECT 1 FROM system_interactions m WHERE m.id=system_work_items.message_id AND m.status IN ('delivering','unknown') AND m.problem<>'') OR (status IN ('open','working','waiting') AND due<>'' AND due<=?))", f.now.UTC().Format(time.RFC3339))
 	}
 	if f.open {

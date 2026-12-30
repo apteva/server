@@ -163,7 +163,7 @@ func systemHTTPRoute(method, op string) (systemRoute, bool) {
 		return systemRoute{family: interactionOps}, true
 	case "GET /work", "POST /work", "GET /budgets", "GET /schedules", "POST /schedules":
 		return systemRoute{family: interactionOps}, true
-	case "GET /requests", "POST /requests", "GET /approvals", "GET /news":
+	case "GET /requests", "POST /requests", "GET /approvals", "GET /news", "POST /news":
 		return systemRoute{family: interactionOps, people: true}, true
 	case "GET /scenarios", "POST /scenarios", "GET /simulations", "POST /simulations":
 		return systemRoute{family: simulationOps}, true

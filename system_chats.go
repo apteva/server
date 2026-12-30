@@ -177,5 +177,8 @@ func (s *Server) handleConversations(w http.ResponseWriter, r *http.Request, pid
 		writeRouteError(w, err)
 		return
 	}
+	if s.appBus != nil {
+		s.appBus.Publish("apteva-server", pid, 0, "system.conversations", []byte("{}"))
+	}
 	writeJSON(w, map[string]string{"conversation": name})
 }

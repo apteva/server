@@ -151,6 +151,9 @@ func changeReview(tx *sql.Tx, pid string, uid int64, id string, c reviewChange, 
 		if state.Status != "dismissed" {
 			return x, stale
 		}
+		if _, err := tx.Exec("DELETE FROM system_notice_reads WHERE message_id=?", id); err != nil {
+			return x, err
+		}
 		state.Status = "pending"
 		if x.Action == "request" {
 			status = "pending"

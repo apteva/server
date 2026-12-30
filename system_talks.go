@@ -16,6 +16,12 @@ import (
 const talkPrefix = "talk-"
 
 const talkSchema = `
+-- Only per-reader state. The original interaction remains the sole message.
+CREATE TABLE IF NOT EXISTS system_notice_reads(
+ message_id TEXT NOT NULL REFERENCES system_interactions(id) ON DELETE CASCADE,
+ user_id INTEGER NOT NULL, dismissed INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(message_id,user_id));
+
 CREATE TABLE IF NOT EXISTS system_chat_preferences(
  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
  agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,

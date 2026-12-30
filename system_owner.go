@@ -528,13 +528,16 @@ func (s *Server) answeredRequests(w http.ResponseWriter, r *http.Request, pid st
 		Items []pair `json:"items"`
 		Next  string `json:"next,omitempty"`
 	}{Items: []pair{}}
-	rows, err := s.store.dbQueryContext(r.Context(), `SELECT q.envelope,a.envelope,a.seq FROM system_interactions a
- JOIN system_interactions q ON q.id=a.parent_id AND q.project_id=a.project_id
- WHERE a.project_id=? AND a.action='reply' AND q.action='request' AND q.recipient_id=0
+	// Dismissals never fabricate an answer or include a tool approval.
+	rows, err := s.store.dbQueryContext(r.Context(), `SELECT q.envelope,coalesce(a.envelope,''),coalesce(a.seq,q.seq),q.updated_at FROM system_interactions q
+ LEFT JOIN system_interactions a ON q.id=a.parent_id AND q.project_id=a.project_id AND a.action='reply'
+ WHERE q.project_id=? AND q.action='request' AND q.recipient_id=0
+ AND (a.id IS NOT NULL OR (? AND q.status='cancelled' AND json_extract(q.state,'$.reason')='Dismissed without an answer'))
  AND json_extract(q.envelope,'$.simulation_id') IS NULL AND json_extract(q.envelope,'$.approval') IS NULL
  AND (? OR json_extract(q.envelope,'$.from') LIKE 'helper:%' OR json_extract(q.envelope,'$.to') IN (SELECT value FROM json_each(?)))
  AND (json_extract(q.envelope,'$.from') NOT LIKE 'helper:%' OR json_extract(q.envelope,'$.user_id')=?)
- AND (?=0 OR a.seq<?) ORDER BY a.seq DESC LIMIT 51`, pid, own == nil, systemJSON(append([]string{}, own...)), uid, before, before)
+ AND NOT EXISTS(SELECT 1 FROM system_chat_retired r WHERE r.project_id=q.project_id AND r.agent_id=q.sender_id AND r.user_id=? AND r.conversation=coalesce(json_extract(q.envelope,'$.conversation'),''))
+ AND (?=0 OR coalesce(a.seq,q.seq)<?) ORDER BY coalesce(a.seq,q.seq) DESC LIMIT 51`, pid, r.URL.Query().Get("closed") == "1", own == nil, systemJSON(append([]string{}, own...)), uid, uid, before, before)
 	if err != nil {
 		writeRouteError(w, err)
 		return
@@ -547,11 +550,11 @@ func (s *Server) answeredRequests(w http.ResponseWriter, r *http.Request, pid st
 			break
 		}
 		var v pair
-		var q, a string
-		if err = rows.Scan(&q, &a, &last); err == nil {
+		var q, a, updated string
+		if err = rows.Scan(&q, &a, &last, &updated); err == nil {
 			err = json.Unmarshal([]byte(q), &v.Question)
 		}
-		if err == nil {
+		if err == nil && a != "" {
 			err = json.Unmarshal([]byte(a), &v.Answer)
 		}
 		if err != nil {
@@ -559,7 +562,12 @@ func (s *Server) answeredRequests(w http.ResponseWriter, r *http.Request, pid st
 			return
 		}
 		v.Question.Status = "completed"
-		v.Answer.Status = "delivered"
+		if a == "" {
+			v.Question.Status = "cancelled"
+			v.Question.UpdatedAt = updated
+		} else {
+			v.Answer.Status = "delivered"
+		}
 		out.Items = append(out.Items, v)
 	}
 	if err = rows.Err(); err != nil {

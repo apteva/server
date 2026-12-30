@@ -137,6 +137,10 @@ func (s *Server) handleSystemRuntime(w http.ResponseWriter, r *http.Request, pid
 			writeRouteError(w, e)
 			return
 		}
+		if r.Method == http.MethodPost || r.URL.Query().Get("inbox") == "1" {
+			s.handleInboxNews(w, r, pid, uid, own)
+			return
+		}
 		v, e := s.store.ownerNews(r.Context(), pid, own, uid)
 		if e != nil {
 			writeRouteError(w, e)
@@ -230,10 +234,8 @@ func (s *Server) handleSystemRuntime(w http.ResponseWriter, r *http.Request, pid
 // chat. With addresses it is only for these.
 func (s *Store) ownerNews(ctx context.Context, pid string, addresses []string, viewer ...int64) (spec.History, error) {
 	out := spec.History{Interactions: []spec.Interaction{}}
-	rows, err := s.dbQueryContext(ctx, `SELECT `+interactionColumns+` FROM system_interactions WHERE project_id=? AND recipient_id=0
- AND (action='send' AND (? OR json_extract(envelope,'$.from') LIKE 'helper:%' OR json_extract(envelope,'$.to') IN (SELECT value FROM json_each(?)))
-  OR action='reply' AND ? AND (json_extract(envelope,'$.to') IN ('`+spec.Scheduler+`','`+spec.Events+`') OR parent_id=''))
- AND json_extract(envelope,'$.simulation_id') IS NULL`+helperVisibility+` ORDER BY seq DESC LIMIT 20`, pid, addresses == nil, systemJSON(append([]string{}, addresses...)), addresses == nil, helperViewer(viewer))
+	scope, args := newsScope(pid, addresses, helperViewer(viewer), false)
+	rows, err := s.dbQueryContext(ctx, "SELECT "+interactionColumns+scope+" ORDER BY seq DESC LIMIT 20", args...)
 	if err != nil {
 		return out, err
 	}
@@ -250,6 +252,19 @@ func (s *Store) ownerNews(ctx context.Context, pid string, addresses []string, v
 
 func (s *Store) interactionHistory(ctx context.Context, pid, trace, before string, agent int64) (spec.History, error) {
 	return s.filteredInteractionHistory(ctx, pid, trace, before, agent, 0, "")
+}
+
+func newsScope(pid string, addresses []string, uid int64, inbox bool) (string, []any) {
+	extra := ""
+	args := []any{pid, addresses == nil, systemJSON(append([]string{}, addresses...)), addresses == nil}
+	if inbox && addresses == nil {
+		extra = " OR (action='reply' AND " + inboxCardSQL + operatorScope("system_interactions.sender_id") + ")"
+		args = append(args, uid, uid)
+	}
+	return ` FROM system_interactions WHERE project_id=? AND recipient_id=0
+ AND (action='send' AND (? OR json_extract(envelope,'$.from') LIKE 'helper:%' OR json_extract(envelope,'$.to') IN (SELECT value FROM json_each(?)))
+  OR action='reply' AND ? AND (json_extract(envelope,'$.to') IN ('` + spec.Scheduler + `','` + spec.Events + `') OR parent_id='')` + extra + `)
+ AND json_extract(envelope,'$.simulation_id') IS NULL` + helperVisibility, append(args, uid)
 }
 
 // formerUser is the sender of what a person entered, in older rows.
@@ -269,17 +284,23 @@ func historyScope(pid string, agent, operator int64) (string, []any) {
 	// What the agent tells or asks people, and the work of its triggers, belongs
 	// to the same conversation.
 	if operator > 0 {
-		const others = "substr(%[1]s,1,1)='@' AND %[1]s NOT IN ('" + spec.User + "','" + formerUser + "','" + spec.App + "','" + systemSender + "')"
-		query += ` AND (` + fmt.Sprintf(others, "json_extract(envelope,'$.to')") + ` OR ` + fmt.Sprintf(others, "json_extract(envelope,'$.from')") + ` OR EXISTS (SELECT 1 FROM system_interactions root
-			WHERE root.project_id=system_interactions.project_id AND root.trace_id=system_interactions.trace_id
-			AND root.action='receive' AND root.recipient_id=? AND root.sender_id=0
-			AND json_extract(root.envelope,'$.from') IN ('` + spec.User + `','` + formerUser + `') AND json_extract(root.envelope,'$.user_id')=?))`
-		query += ` AND NOT EXISTS(SELECT 1 FROM system_chat_retired retired WHERE
- retired.project_id=system_interactions.project_id AND retired.agent_id=? AND retired.user_id=?
- AND retired.conversation=coalesce(json_extract(system_interactions.envelope,'$.conversation'),''))`
+		query += operatorScope("?")
 		args = append(args, agent, operator, agent, operator)
 	}
 	return query, args
+}
+
+// agentExpr is either a bound agent ID or the incoming row's sender_id.
+func operatorScope(agentExpr string) string {
+	const others = "substr(%[1]s,1,1)='@' AND %[1]s NOT IN ('" + spec.User + "','" + formerUser + "','" + spec.App + "','" + systemSender + "')"
+	query := ` AND (` + fmt.Sprintf(others, "json_extract(envelope,'$.to')") + ` OR ` + fmt.Sprintf(others, "json_extract(envelope,'$.from')") + ` OR EXISTS (SELECT 1 FROM system_interactions root
+			WHERE root.project_id=system_interactions.project_id AND root.trace_id=system_interactions.trace_id
+			AND root.action='receive' AND root.recipient_id=` + agentExpr + ` AND root.sender_id=0
+			AND json_extract(root.envelope,'$.from') IN ('` + spec.User + `','` + formerUser + `') AND json_extract(root.envelope,'$.user_id')=?))`
+	query += ` AND NOT EXISTS(SELECT 1 FROM system_chat_retired retired WHERE
+ retired.project_id=system_interactions.project_id AND retired.agent_id=` + agentExpr + ` AND retired.user_id=?
+ AND retired.conversation=coalesce(json_extract(system_interactions.envelope,'$.conversation'),''))`
+	return query
 }
 
 func (s *Store) filteredInteractionHistory(ctx context.Context, pid, trace, before string, agent, operator int64, conversation string, viewer ...int64) (spec.History, error) {
