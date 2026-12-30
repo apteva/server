@@ -1,10 +1,12 @@
 {
   "slug": "gemini",
   "name": "Google Gemini & Veo",
-  "description": "Google AI platform - Gemini text generation, Veo video generation, Imagen image generation, and embeddings",
+  "description": "Google AI platform - Gemini text generation, Lyria 4 music generation and editing, Veo video generation, Imagen image generation, and embeddings",
   "logo": "https://www.gstatic.com/lamda/images/gemini_favicon_f069958c85030456e93de685481c559f160ea06b.png",
   "categories": [
     "ai",
+    "music-generation",
+    "lyria",
     "video-generation",
     "text-generation",
     "image-generation",
@@ -139,6 +141,81 @@
         "required": [
           "contents"
         ]
+      }
+    },
+    {
+      "name": "generate_music",
+      "description": "Generate or edit music with Lyria 4 on the Gemini paid tier. Provide a user turn with a text prompt and optional instrumental audio. For edits, include the previous model audio part unchanged with its thoughtSignature, followed by the new user instruction. Each turn is billable. Read candidates[0].content.parts for text and inlineData audio, and preserve the signed part for follow-up edits.",
+      "method": "POST",
+      "path": "/models/lyria-4:generateContent",
+      "timeout_ms": 300000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "contents": {
+            "type": "array",
+            "minItems": 1,
+            "description": "Ordered Gemini conversation. Request duration and section timing in the prompt.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "role": { "type": "string", "enum": ["user", "model"] },
+                "parts": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "text": { "type": "string" },
+                      "inlineData": {
+                        "type": "object",
+                        "properties": {
+                          "mimeType": { "type": "string" },
+                          "data": { "type": "string", "description": "Base64 audio." }
+                        },
+                        "required": ["mimeType", "data"]
+                      },
+                      "fileData": {
+                        "type": "object",
+                        "properties": {
+                          "mimeType": { "type": "string" },
+                          "fileUri": { "type": "string" }
+                        },
+                        "required": ["mimeType", "fileUri"]
+                      },
+                      "thoughtSignature": { "type": "string", "description": "Copy this opaque value from the returned audio part." }
+                    },
+                    "oneOf": [
+                      { "required": ["text"] },
+                      { "required": ["inlineData"] },
+                      { "required": ["fileData"] }
+                    ]
+                  }
+                }
+              },
+              "required": ["parts"]
+            }
+          },
+          "generationConfig": {
+            "type": "object",
+            "description": "Omit for MP3. Select AUDIO_WAV for uncompressed WAV.",
+            "properties": {
+              "responseFormat": {
+                "type": "object",
+                "properties": {
+                  "audio": {
+                    "type": "object",
+                    "properties": { "mimeType": { "type": "string", "enum": ["AUDIO_WAV"] } },
+                    "required": ["mimeType"]
+                  }
+                },
+                "required": ["audio"]
+              }
+            }
+          }
+        },
+        "required": ["contents"],
+        "additionalProperties": false
       }
     },
     {

@@ -267,24 +267,37 @@
     },
     {
       "name": "generate_music",
-      "description": "Compose music from a prompt or composition plan using ElevenLabs Music. Returns binary audio wrapped as {_binary, base64, mimeType}. Use create_composition_plan for structured control.",
+      "description": "Compose music with Eleven Music v2.5 by default. Supply either a prompt or a composition plan for the selected model. Returns binary audio wrapped as {_binary, base64, mimeType}. Generation uses credits.",
       "method": "POST",
       "path": "/music",
       "timeout_ms": 600000,
+      "request_transform": {
+        "type": "json_wrap",
+        "constants": { "model_id": "music_v2_5" },
+        "fields": [
+          "model_id", "prompt", "composition_plan", "music_length_ms", "force_instrumental", "seed",
+          "finetune_id", "finetune_strength", "respect_sections_durations", "store_for_inpainting", "sign_with_c2pa"
+        ]
+      },
       "query_params": [
-        "output_format"
+        "output_format", "enable_logging"
       ],
       "input_schema": {
         "type": "object",
         "properties": {
           "prompt": {
             "type": "string",
+            "minLength": 1,
+            "maxLength": 4100,
             "description": "Music prompt. Mutually exclusive with composition_plan."
           },
           "composition_plan": {
             "type": "object",
-            "description": "Detailed composition plan. Mutually exclusive with prompt."
+            "description": "Use the plan returned by create_composition_plan. Music v2.5 uses chunks. For a legacy sections plan explicitly select music_v1."
           },
+          "force_instrumental": { "type": "boolean", "description": "Require an instrumental track. Only valid with a prompt." },
+          "seed": { "type": "integer", "minimum": 0, "maximum": 2147483647, "description": "Optional generation seed for a composition plan." },
+          "store_for_inpainting": { "type": "boolean", "description": "Opt in to provider storage for subsequent edits." },
           "music_length_ms": {
             "type": "integer",
             "minimum": 3000,
@@ -293,28 +306,44 @@
           },
           "model_id": {
             "type": "string",
-            "default": "music_v1",
-            "description": "Music model ID."
+            "enum": ["music_v2_5", "music_v2", "music_v1"],
+            "default": "music_v2_5",
+            "description": "Select the same model used to create the plan."
           },
           "output_format": {
             "type": "string",
             "default": "mp3_44100_128",
             "description": "Query parameter output format."
           }
-        }
+        },
+        "oneOf": [
+          { "required": ["prompt"] },
+          { "required": ["composition_plan"] }
+        ],
+        "if": { "required": ["composition_plan"] },
+        "then": { "properties": { "music_length_ms": false, "force_instrumental": false } },
+        "else": { "properties": { "seed": false } }
       }
     },
     {
       "name": "create_composition_plan",
-      "description": "Create an ElevenLabs music composition plan from a text prompt. The returned JSON can be edited and passed to generate_music as composition_plan.",
+      "description": "Create or revise an editable Eleven Music v2.5 plan. Pass the resulting chunks to generate_music as a composition_plan using the same model. Select music_v1 for legacy section-based plans.",
       "method": "POST",
       "path": "/music/plan",
       "timeout_ms": 180000,
+      "request_transform": {
+        "type": "json_wrap",
+        "constants": { "model_id": "music_v2_5" },
+        "fields": ["model_id", "prompt", "music_length_ms", "source_composition_plan"]
+      },
+      "query_params": ["enable_logging"],
       "input_schema": {
         "type": "object",
         "properties": {
           "prompt": {
             "type": "string",
+            "minLength": 1,
+            "maxLength": 4100,
             "description": "Prompt to turn into a structured composition plan."
           },
           "music_length_ms": {
@@ -329,8 +358,9 @@
           },
           "model_id": {
             "type": "string",
-            "default": "music_v1",
-            "description": "Music model ID."
+            "enum": ["music_v2_5", "music_v2", "music_v1"],
+            "default": "music_v2_5",
+            "description": "Select the same model for plan creation and audio generation."
           }
         },
         "required": [

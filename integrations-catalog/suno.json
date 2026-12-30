@@ -1,0 +1,38 @@
+{
+  "slug": "suno",
+  "name": "Suno",
+  "description": "Create and extend music using Suno's official hosted MCP server. Tools and model options are discovered after authorization. Generation uses Suno credits and saves songs to your library.",
+  "logo": "https://www.google.com/s2/favicons?domain=suno.com&sz=128",
+  "categories": ["ai", "audio", "music", "music-generation", "suno", "mcp"],
+  "kind": "remote_mcp",
+  "base_url": "https://api.suno.com",
+  "mcp": {
+    "transport": "http",
+    "url": "https://api.suno.com/mcp",
+    "auth_header": { "name": "Authorization", "value": "Bearer {{token}}" }
+  },
+  "auth": {
+    "types": ["oauth2"],
+    "headers": { "Authorization": "Bearer {{token}}" },
+    "credential_fields": [
+      { "name": "token", "label": "Access token", "type": "password", "source": "oauth", "hidden": true },
+      { "name": "refresh_token", "label": "Refresh token", "type": "password", "source": "oauth", "hidden": true }
+    ],
+    "oauth2": {
+      "authorize_url": "https://studio-api-prod.suno.com/api/v2/external/oauth/authorize/",
+      "token_url": "https://studio-api-prod.suno.com/api/v2/external/oauth/token/",
+      "client_id_required": true,
+      "client_secret_required": false,
+      "pkce": true,
+      "scopes": ["library:read", "library:write", "library:search", "credits:spend", "download", "offline_access"],
+      "extra_authorize_params": { "resource": "https://api.suno.com/mcp" },
+      "setup_url": "https://suno.com/mcp",
+      "setup_steps": [
+        "Use an OAuth client registered for the exact Apteva callback URL. Suno publishes its client registration endpoint at https://studio-api-prod.suno.com/.well-known/oauth-authorization-server/api/v2/external/oauth.",
+        "Register a public client with authorization_code and refresh_token grants, response type code and token_endpoint_auth_method none. Supply its client ID and use S256 PKCE.",
+        "Sign in to Suno and review library access and credit spending before approving. Inspect the discovered tools for supported model versions."
+      ]
+    }
+  },
+  "tools": []
+}

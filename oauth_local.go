@@ -1167,6 +1167,9 @@ func (s *Server) standardOAuthTokenRequest(cfg *OAuthConfig, tokenURL, code, pkc
 	}
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
+	if cfg.ExtraAuthorizeParams["resource"] == sunoEndpoint {
+		form.Set("resource", sunoEndpoint)
+	}
 	form.Set("code", code)
 	form.Set("redirect_uri", s.localOAuthRedirectURI())
 	useBasicOnly := cfg.TokenAuthBasicOnly && clientSecret != ""
