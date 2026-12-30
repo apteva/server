@@ -230,8 +230,21 @@ func (s *Server) handleMCPPost(w http.ResponseWriter, r *http.Request, app *AppT
 		w.Header().Set("Mcp-Session-Id", sessionID)
 
 	case "tools/list":
-		var tools []map[string]any
+		tools := []map[string]any{}
+		// Intersect the connection catalog with the calling agent's policy.
+		// Never turn an unreadable policy into an unfiltered discovery response.
+		var visible func(string) bool
+		if conn != nil && r.URL.Query().Get("file_auth") != "" {
+			visible, err = s.connectionVisibility(r, app, conn)
+			if err != nil {
+				rpcErr = &jsonRPCError{Code: -32603, Message: "connection permissions unavailable"}
+				break
+			}
+		}
 		for _, t := range app.Tools {
+			if visible != nil && !visible(t.Name) {
+				continue
+			}
 			// Apply allowed_tools filter. When the MCP server row has a
 			// populated allowed_tools list, any tool not in the set is
 			// hidden from the client entirely — it can't see it, can't

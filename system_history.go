@@ -111,7 +111,7 @@ func (s *Server) handleSystemRuntime(w http.ResponseWriter, r *http.Request, pid
 		runtime.Protocol = spec.RuntimeProtocol
 		runtime.ServerVersion = Version
 		runtime.ProjectID = pid
-		runtime.Features = []string{"work", "approvals", "event_checks", "conversation_names", "budget_cost", "budget_tokens", "effort"}
+		runtime.Features = []string{"work", "approvals", "event_checks", "conversation_names", "budget_cost", "budget_tokens", "effort", "connection_tool_filter"}
 		if st.Doc.Policies != nil && st.Doc.Policies.Parallel != nil {
 			runtime.Parallel = *st.Doc.Policies.Parallel
 		}

@@ -360,3 +360,23 @@ func (s *Server) gateConnection(r *http.Request, app *AppTemplate, conn *Connect
 	}
 	return s.gateTool(r.Context(), agent, r.Header.Get(sdk.HeaderFileReferenceThread), connectionToolRules(conn.ID, name, app), tool, args)
 }
+
+// Discovery and execution share the same effect calculation. Approval is
+// enforced on the call, never as a side effect of listing the catalog.
+func (s *Server) connectionVisibility(r *http.Request, app *AppTemplate, conn *Connection) (func(string) bool, error) {
+	agent, err := s.fileReferenceAgent(r)
+	if err != nil {
+		return nil, err
+	}
+	t := connectionToolRules(conn.ID, app.Slug, app)
+	p, err := s.toolPolicy(agent, t)
+	if err != nil || p == nil {
+		return nil, err
+	}
+	return func(name string) bool { return t.visible(*p, name) }, nil
+}
+
+func (t toolRules) visible(p spec.PermissionSet, name string) bool {
+	effect, err := t.effect(p, name, nil)
+	return err == nil && effect != "deny"
+}
