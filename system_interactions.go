@@ -106,11 +106,11 @@ func writeRouteError(w http.ResponseWriter, e error) {
 // Simulation can supply a transport on an isolated Server and clock the same
 // lifecycle transitions without starting a Core or granting tools.
 type interactionTransport interface {
-	Deliver(context.Context, *Agent, string, string, string) (*sdk.AgentEventReceipt, error)
+	Deliver(context.Context, *Agent, string, string, any) (*sdk.AgentEventReceipt, error)
 }
 type coreInteractionTransport struct{ s *Server }
 
-func (t coreInteractionTransport) Deliver(ctx context.Context, a *Agent, id, thread, message string) (*sdk.AgentEventReceipt, error) {
+func (t coreInteractionTransport) Deliver(ctx context.Context, a *Agent, id, thread string, message any) (*sdk.AgentEventReceipt, error) {
 	if isTalkThread(thread) {
 		if a.Kind == "platform_helper" {
 			if _, err := t.s.store.BindAgentThreadScope(a.ID, thread, a.ProjectID, 0); err != nil {
@@ -145,7 +145,11 @@ type interactionRow struct {
 // rowState holds what may still change after delivery. The envelope of a row
 // never changes.
 type rowState struct {
-	Review *reviewState `json:"review,omitempty"`
+	// Freeze the event format on admission so a Core upgrade cannot change
+	// the payload hash of an already accepted message during redelivery.
+	ToolReceipt  string       `json:"tool_receipt,omitempty"`
+	ChatPreviews bool         `json:"chat_previews,omitempty"`
+	Review       *reviewState `json:"review,omitempty"`
 	// Reason says why the row was cancelled.
 	Reason string `json:"reason,omitempty"`
 	// Card is the chat message that shows a request to the owner.
@@ -625,6 +629,9 @@ func (s *Server) interact(ctx context.Context, pid string, actor interactionActo
 		target := st.Rows[to]
 		x.RecipientID = ids[i]
 		x.nativeChat = actor.expectedTarget != 0 && actor.user > 0 && in.Action == "receive" && in.Title == "" && actor.install == 0 && actor.sim == nil
+		if x.nativeChat && len(x.Files) > 0 && s.agents != nil && x.From == spec.User && x.Trigger == "" {
+			x.state.ChatPreviews = slices.Contains(s.agents.systemCapabilities().Features, "chat_image_previews")
+		}
 		x.simulationOneWay = actor.sim != nil && actor.simulationOneWay
 		x.route = route
 		if in.Action == "reply" {
@@ -884,7 +891,11 @@ func (s *Server) deliverInteraction(ctx context.Context, pid string, x *interact
 		var receipt *sdk.AgentEventReceipt
 		var e error
 		if !full {
-			receipt, e = transport.Deliver(ctx, target, x.ID, x.recipientThread, prompt)
+			message, err := s.store.chatEventMessage(ctx, pid, x, prompt)
+			if err != nil {
+				return err
+			}
+			receipt, e = transport.Deliver(ctx, target, x.ID, x.recipientThread, message)
 		}
 		switch {
 		case full:

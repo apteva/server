@@ -325,6 +325,46 @@ func (s *Server) readFile(ctx context.Context, pid string, actor interactionActo
 	return []map[string]any{{"type": "text", "text": systemJSON(info)}}, nil
 }
 
+// chatEventMessage projects a human Chat upload into the same tracked event.
+// The ledger and its file handles remain authoritative. Read only the files
+// linked to this message, in upload order, including on restart (x.files is
+// empty on redelivery). No model choice enters the durable event hash.
+func (s *Store) chatEventMessage(ctx context.Context, pid string, x *interactionRow, prompt string) (any, error) {
+	if !x.state.ChatPreviews {
+		return prompt, nil
+	}
+	// Leave room for base64 expansion, the prompt and the event envelope
+	// under Core's 16 MiB request limit. Larger files stay available by ref.
+	remaining := int64(10 << 20)
+	var parts []map[string]any
+	for _, f := range x.Files {
+		if !inlineImage(f.MIMEType) || f.Size <= 0 || f.Size > maxReadImage || f.Size > remaining {
+			continue
+		}
+		var data []byte
+		err := s.db.QueryRowContext(ctx, `SELECT f.data FROM system_files f
+            JOIN system_interaction_files l ON l.file_id=f.id
+            WHERE l.interaction_id=? AND f.project_id=? AND f.id=? AND f.mime_type=? AND f.size=?`,
+			x.ID, pid, strings.TrimPrefix(f.Ref, sdk.FileReferencePrefix), f.MIMEType, f.Size).Scan(&data)
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(data)) != f.Size || http.DetectContentType(data) != f.MIMEType {
+			continue
+		}
+		if parts == nil {
+			parts = append(parts, map[string]any{"type": "text", "text": prompt + "\nUse the attached pictures directly when visible. File handles remain available for other tools."})
+		}
+		parts = append(parts, map[string]any{"type": "image_url", "optional_image": true,
+			"image_url": map[string]string{"url": "data:" + f.MIMEType + ";base64," + base64.StdEncoding.EncodeToString(data)}})
+		remaining -= f.Size
+	}
+	if parts == nil {
+		return prompt, nil
+	}
+	return parts, nil
+}
+
 func inlineImage(media string) bool {
 	return slices.Contains([]string{"image/png", "image/jpeg", "image/gif", "image/webp"}, media)
 }

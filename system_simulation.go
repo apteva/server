@@ -222,7 +222,7 @@ func (r *simulationRun) standIn(alias string) bool {
 	_, ok := r.c.Scope.Substitutes[alias]
 	return ok
 }
-func (r *simulationRun) Deliver(ctx context.Context, a *Agent, id, thread, message string) (*sdk.AgentEventReceipt, error) {
+func (r *simulationRun) Deliver(ctx context.Context, a *Agent, id, thread string, message any) (*sdk.AgentEventReceipt, error) {
 	if a.ProjectID != r.env.ID || a.Kind != "environment_agent" {
 		return nil, deniedRoute()
 	}

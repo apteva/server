@@ -15,7 +15,7 @@ import (
 // stoppedDelivery refuses agents that do not run, like the live transport.
 type stoppedDelivery struct{ h *handoffTest }
 
-func (w stoppedDelivery) Deliver(ctx context.Context, a *Agent, id, thread, message string) (*sdk.AgentEventReceipt, error) {
+func (w stoppedDelivery) Deliver(ctx context.Context, a *Agent, id, thread string, message any) (*sdk.AgentEventReceipt, error) {
 	if w.h.stopped[a.ID] {
 		return nil, errors.New("agent is not running")
 	}

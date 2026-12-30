@@ -23,7 +23,7 @@ type scriptedDelivery struct {
 	err   error
 }
 
-func (m *scriptedDelivery) Deliver(ctx context.Context, a *Agent, id, thread, msg string) (*sdk.AgentEventReceipt, error) {
+func (m *scriptedDelivery) Deliver(ctx context.Context, a *Agent, id, thread string, msg any) (*sdk.AgentEventReceipt, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.calls = append(m.calls, fmt.Sprintf("%d:%s:%s:%s", a.ID, thread, id, msg))

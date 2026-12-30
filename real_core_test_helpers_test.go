@@ -294,7 +294,7 @@ func loadXAIAPIKey(t *testing.T) string {
 	return ""
 }
 
-func setupRealServerWithProviderState(t *testing.T, corePath, agentName, agentDirective string, providerTypeID int64, providerType, providerName string, providerData map[string]any) (*Server, int64, *Agent) {
+func setupRealServerWithProviderState(t *testing.T, corePath, agentName, agentDirective string, providerTypeID int64, providerType, providerName string, providerData map[string]any, systemMiddleware ...func(http.HandlerFunc) http.HandlerFunc) (*Server, int64, *Agent) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -325,7 +325,11 @@ func setupRealServerWithProviderState(t *testing.T, corePath, agentName, agentDi
 	apiMux := http.NewServeMux()
 	apiMux.HandleFunc("/environment-app-gateway/", s.handleEnvironmentAppGateway)
 	apiMux.HandleFunc("/environment-mcp", s.handleEnvironmentMCP)
-	apiMux.HandleFunc("/apps/apteva-system/mcp", s.handleSystemMCP)
+	systemHandler := s.handleSystemMCP
+	for _, wrap := range systemMiddleware {
+		systemHandler = wrap(systemHandler)
+	}
+	apiMux.HandleFunc("/apps/apteva-system/mcp", systemHandler)
 	apiMux.HandleFunc("/apps/apteva-server/mcp", s.handlePlatformMCP)
 	apiMux.HandleFunc("/telemetry/live", s.handleLiveTelemetry)
 	apiMux.HandleFunc("/telemetry", s.handleIngestTelemetry)

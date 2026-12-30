@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/hmac"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -115,7 +116,7 @@ func runtimeTools(helper bool) []toolDef {
 		def := tool(action, desc[action], args, required...)
 		if action == "reply" {
 			// The receipt of a delivered answer asks for nothing.
-			def.Meta = map[string]any{"io.apteva/wakeOnResult": "on_error"}
+			def.Meta = map[string]any{"io.apteva/wakeOnResult": "on_error", "io.apteva/toolReceipt": true}
 		}
 		list = append(list, def)
 	}
@@ -155,8 +156,18 @@ type systemRPC struct {
 	Method string `json:"method"`
 	Params struct {
 		Name      string          `json:"name"`
+		Thread    string          `json:"thread"`
+		Receipt   string          `json:"receipt"`
 		Arguments json.RawMessage `json:"arguments"`
 	} `json:"params"`
+}
+
+func validToolReceipt(id string) bool {
+	if len(id) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(id)
+	return err == nil
 }
 
 func (s *Server) handleSystemMCP(w http.ResponseWriter, r *http.Request) {
@@ -241,6 +252,29 @@ func (s *Server) handleSystemMCP(w http.ResponseWriter, r *http.Request) {
 			list = append(list, sim.tools()...)
 		}
 		result = map[string]any{"tools": list}
+	case "io.apteva/toolReceipt":
+		// Never execute the requested tool or expose message contents.
+		// Match only the authenticated sender's committed delivery.
+		confirmed := false
+		thread := rpc.Params.Thread
+		if sim == nil && rpc.Params.Name == "system_reply" && thread != "" && validToolReceipt(rpc.Params.Receipt) {
+			pid := a.ProjectID
+			if a.Kind == "platform_helper" {
+				pid, e = s.store.AgentThreadProjectForUser(a.UserID, a.ID, thread)
+				if e != nil || pid == "" || !isTalkThread(thread) || s.nativeHelperScope(a, pid, thread) != nil {
+					pid = ""
+				}
+			}
+			if pid != "" {
+				err := s.store.dbQueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM system_interactions
+                    WHERE project_id=? AND sender_id=? AND sender_thread=? AND action='reply'
+                    AND recipient_id=0 AND status='delivered' AND json_extract(state,'$.tool_receipt')=?)`, pid, a.ID, thread, rpc.Params.Receipt).Scan(&confirmed)
+				if err != nil {
+					confirmed = false
+				}
+			}
+		}
+		result = map[string]bool{"confirmed": confirmed}
 	case "tools/call":
 		thread := r.Header.Get("X-Apteva-Caller-Thread")
 		if thread == "" {
@@ -555,6 +589,9 @@ func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []
 			result, e = s.updateWork(r.Context(), pid, actor, update.WorkUpdate)
 		case "system_receive", "system_send", "system_request", "system_delegate", "system_reply":
 			args.Action = strings.TrimPrefix(rpc.Params.Name, "system_")
+			if id := r.Header.Get("X-Apteva-Receipt-ID"); args.Action == "reply" && validToolReceipt(id) {
+				actor.state.ToolReceipt = id
+			}
 			if args.Files != nil {
 				if actor.files, e = s.openFiles(r.Context(), pid, actor, args.Files); e != nil {
 					break
