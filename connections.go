@@ -1791,6 +1791,9 @@ func refreshOAuthAccessToken(app *AppTemplate, credentials map[string]string, pa
 	}
 	form := neturl.Values{}
 	form.Set("grant_type", "refresh_token")
+	if cfg.ExtraAuthorizeParams["resource"] == sunoEndpoint {
+		form.Set("resource", sunoEndpoint)
+	}
 	form.Set("refresh_token", rt)
 	useBasicOnly := cfg.TokenAuthBasicOnly && clientSecret != ""
 	if !useBasicOnly {
@@ -2099,6 +2102,10 @@ func executeIntegrationToolOnce(app *AppTemplate, tool *AppToolDef, credentials 
 			return &ExecuteResult{Success: true, Status: 200, Data: data}, nil
 		}
 		return &ExecuteResult{Success: true, Status: 200, Data: map[string]any{"ok": true, "_stub": true}}, nil
+	}
+
+	if app != nil && app.Slug == "suno" && app.Kind == "remote_mcp" {
+		return executeSunoMusic(requestCtx, app, tool, credentials, input)
 	}
 
 	if app != nil && app.Slug == "open-banking-io" {
@@ -2632,7 +2639,10 @@ func executeIntegrationToolOnce(app *AppTemplate, tool *AppToolDef, credentials 
 	ct := resp.Header.Get("Content-Type")
 	binary := isBinaryContentType(ct) || (tool.ResponseType == "binary" && resp.StatusCode >= 200 && resp.StatusCode < 300)
 	maxBytes := int64(10_000_000)
-	if binary {
+	if app.Slug == "gemini" && tool.Name == "generate_music" && resp.StatusCode/100 == 2 {
+		// Five minutes of 48 kHz stereo WAV in a base64 Gemini JSON part.
+		maxBytes = 96 << 20
+	} else if binary {
 		maxBytes = 200_000_000
 	} else if tool.ResponseTransform != nil && tool.ResponseTransform.Type == "base64_to_binary" && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		// JSON carrying encoded files needs space for base64 plus metadata.

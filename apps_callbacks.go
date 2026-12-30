@@ -939,7 +939,12 @@ func (s *Server) handleCallbackIntegrations(w http.ResponseWriter, r *http.Reque
 	// any input larger than ~700 KB raw → cryptic "invalid json"
 	// errors with no body info. The error includes err.Error() now
 	// so EOF mid-decode is distinguishable from real malformed JSON.
-	if err := json.NewDecoder(io.LimitReader(r.Body, 50<<20)).Decode(&body); err != nil {
+	limit := int64(50 << 20)
+	if r.ContentLength > limit && s.callerAppName(installID) == "media-studio" && appBindingContains(bindingsForInstall(s, installID)["music_provider"], connID) {
+		// Lyria edits echo signed audio from earlier turns.
+		limit = 192 << 20
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, limit)).Decode(&body); err != nil {
 		http.Error(w, "invalid json: "+err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -1038,6 +1043,9 @@ func (s *Server) handleCallbackIntegrations(w http.ResponseWriter, r *http.Reque
 			tool = &app.Tools[i]
 			break
 		}
+	}
+	if tool == nil && bound && role == "music_provider" && s.callerAppName(installID) == "media-studio" {
+		tool = sunoCallbackTool(app, body.Tool)
 	}
 	if tool == nil {
 		http.Error(w, "tool not found on integration: "+body.Tool, http.StatusNotFound)

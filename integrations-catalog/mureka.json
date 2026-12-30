@@ -1,0 +1,111 @@
+{
+  "slug": "mureka",
+  "name": "Mureka",
+  "description": "Mureka V9.6 music generation. Draft lyrics, submit vocal songs or instrumentals and check asynchronous jobs.",
+  "logo": "https://www.google.com/s2/favicons?domain=mureka.ai&sz=128",
+  "categories": ["ai", "audio", "music", "music-generation", "lyrics", "mureka"],
+  "base_url": "https://api.mureka.ai/v1",
+  "auth": {
+    "types": ["api_key"],
+    "headers": {
+      "Authorization": "Bearer {{api_key}}",
+      "Content-Type": "application/json"
+    },
+    "credential_fields": [
+      {
+        "name": "api_key",
+        "label": "Mureka API key",
+        "description": "Create a key in the Mureka API Platform at https://platform.mureka.ai/.",
+        "type": "password",
+        "required": true
+      }
+    ]
+  },
+  "tools": [
+    {
+      "name": "generate_lyrics",
+      "description": "Generate a title and lyrics from a prompt. Review the lyrics before submitting them to generate_song.",
+      "method": "POST",
+      "path": "/lyrics/generate",
+      "timeout_ms": 120000,
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "prompt": { "type": "string", "minLength": 1 }
+        },
+        "required": ["prompt"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "generate_song",
+      "description": "Submit a paid Mureka V9.6 vocal song job. Each requested song consumes credits. Save the returned id and poll get_song_task with that task_id. Do not resubmit to check progress.",
+      "method": "POST",
+      "path": "/song/generate",
+      "request_transform": {
+        "type": "json_wrap",
+        "constants": { "model": "mureka-9.6", "n": 1 },
+        "fields": ["lyrics", "prompt", "gender", "duration", "n", "stream"]
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "lyrics": { "type": "string", "minLength": 1, "maxLength": 5000 },
+          "prompt": { "type": "string", "maxLength": 1024, "description": "Style, instruments, tempo and vocal direction." },
+          "gender": { "type": "string", "enum": ["female", "male"] },
+          "duration": { "type": "integer", "minimum": 120, "maximum": 300, "description": "Target length in seconds. Omit for automatic timing." },
+          "n": { "type": "integer", "minimum": 1, "maximum": 3, "default": 1, "description": "Number of billable songs." },
+          "stream": { "type": "boolean", "description": "Request a stream_url during generation." }
+        },
+        "required": ["lyrics"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_song_task",
+      "description": "Check a vocal song job by id. Read choices when succeeded. Stop polling on succeeded, failed, timeouted or cancelled. Inspect failed_reason on failure.",
+      "method": "GET",
+      "path": "/song/query/{task_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": { "task_id": { "type": "string", "minLength": 1 } },
+        "required": ["task_id"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "generate_instrumental",
+      "description": "Submit a paid Mureka V9.6 instrumental job. Each requested track consumes credits. Save the returned id and poll get_instrumental_task with that task_id.",
+      "method": "POST",
+      "path": "/instrumental/generate",
+      "request_transform": {
+        "type": "json_wrap",
+        "constants": { "model": "mureka-9.6", "n": 1 },
+        "fields": ["prompt", "duration", "n", "stream"]
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "prompt": { "type": "string", "minLength": 1, "maxLength": 1024, "description": "Describe style, instruments, tempo and mood." },
+          "duration": { "type": "integer", "minimum": 120, "maximum": 300, "description": "Target length in seconds. Omit for automatic timing." },
+          "n": { "type": "integer", "minimum": 1, "maximum": 3, "default": 1, "description": "Number of billable tracks." },
+          "stream": { "type": "boolean", "description": "Request a stream_url during generation." }
+        },
+        "required": ["prompt"],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "get_instrumental_task",
+      "description": "Check an instrumental job by id. Read choices when succeeded. Stop polling on succeeded, failed, timeouted or cancelled. Inspect failed_reason on failure.",
+      "method": "GET",
+      "path": "/instrumental/query/{task_id}",
+      "input_schema": {
+        "type": "object",
+        "properties": { "task_id": { "type": "string", "minLength": 1 } },
+        "required": ["task_id"],
+        "additionalProperties": false
+      }
+    }
+  ]
+}
