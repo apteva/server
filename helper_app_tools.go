@@ -184,6 +184,9 @@ func (s *Server) helperOperatorScope(r *http.Request, agent *Agent, thread, proj
 			return fmt.Errorf("project editor access required")
 		}
 	}
+	if isTalkThread(thread) {
+		return s.nativeHelperScope(agent, project, thread)
+	}
 	var install int64
 	var app string
 	err := s.store.dbQueryRowContext(r.Context(), `SELECT i.id,a.name FROM agent_thread_scopes t JOIN app_installs i ON i.id=t.source_install_id JOIN apps a ON a.id=i.app_id WHERE t.agent_id=? AND t.thread_id=? AND t.project_id=? AND i.status='running'`, agent.ID, thread, project).Scan(&install, &app)

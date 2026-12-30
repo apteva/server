@@ -137,7 +137,7 @@ func (s *Server) handleSystemRuntime(w http.ResponseWriter, r *http.Request, pid
 			writeRouteError(w, e)
 			return
 		}
-		v, e := s.store.ownerNews(r.Context(), pid, own)
+		v, e := s.store.ownerNews(r.Context(), pid, own, uid)
 		if e != nil {
 			writeRouteError(w, e)
 			return
@@ -181,7 +181,7 @@ func (s *Server) handleSystemRuntime(w http.ResponseWriter, r *http.Request, pid
 				}
 				operator = uid
 			}
-			h, e := s.store.filteredInteractionHistory(r.Context(), pid, q.Get("trace_id"), q.Get("before"), agent, operator, q.Get("conversation"))
+			h, e := s.store.filteredInteractionHistory(r.Context(), pid, q.Get("trace_id"), q.Get("before"), agent, operator, q.Get("conversation"), uid)
 			if e != nil {
 				writeRouteError(w, e)
 				return
@@ -228,12 +228,12 @@ func (s *Server) handleSystemRuntime(w http.ResponseWriter, r *http.Request, pid
 // ownerNews is what agents told people while nobody waited for it: messages,
 // answers to schedules and events, and results of work that was agreed on in a
 // chat. With addresses it is only for these.
-func (s *Store) ownerNews(ctx context.Context, pid string, addresses []string) (spec.History, error) {
+func (s *Store) ownerNews(ctx context.Context, pid string, addresses []string, viewer ...int64) (spec.History, error) {
 	out := spec.History{Interactions: []spec.Interaction{}}
 	rows, err := s.dbQueryContext(ctx, `SELECT `+interactionColumns+` FROM system_interactions WHERE project_id=? AND recipient_id=0
- AND (action='send' AND (? OR json_extract(envelope,'$.to') IN (SELECT value FROM json_each(?)))
+ AND (action='send' AND (? OR json_extract(envelope,'$.from') LIKE 'helper:%' OR json_extract(envelope,'$.to') IN (SELECT value FROM json_each(?)))
   OR action='reply' AND ? AND (json_extract(envelope,'$.to') IN ('`+spec.Scheduler+`','`+spec.Events+`') OR parent_id=''))
- AND json_extract(envelope,'$.simulation_id') IS NULL ORDER BY seq DESC LIMIT 20`, pid, addresses == nil, systemJSON(append([]string{}, addresses...)), addresses == nil)
+ AND json_extract(envelope,'$.simulation_id') IS NULL`+helperVisibility+` ORDER BY seq DESC LIMIT 20`, pid, addresses == nil, systemJSON(append([]string{}, addresses...)), addresses == nil, helperViewer(viewer))
 	if err != nil {
 		return out, err
 	}
@@ -274,15 +274,22 @@ func historyScope(pid string, agent, operator int64) (string, []any) {
 			WHERE root.project_id=system_interactions.project_id AND root.trace_id=system_interactions.trace_id
 			AND root.action='receive' AND root.recipient_id=? AND root.sender_id=0
 			AND json_extract(root.envelope,'$.from') IN ('` + spec.User + `','` + formerUser + `') AND json_extract(root.envelope,'$.user_id')=?))`
-		args = append(args, agent, operator)
+		query += ` AND NOT EXISTS(SELECT 1 FROM system_chat_retired retired WHERE
+ retired.project_id=system_interactions.project_id AND retired.agent_id=? AND retired.user_id=?
+ AND retired.conversation=coalesce(json_extract(system_interactions.envelope,'$.conversation'),''))`
+		args = append(args, agent, operator, agent, operator)
 	}
 	return query, args
 }
 
-func (s *Store) filteredInteractionHistory(ctx context.Context, pid, trace, before string, agent, operator int64, conversation string) (spec.History, error) {
+func (s *Store) filteredInteractionHistory(ctx context.Context, pid, trace, before string, agent, operator int64, conversation string, viewer ...int64) (spec.History, error) {
 	out := spec.History{Interactions: []spec.Interaction{}}
 	scope, args := historyScope(pid, agent, operator)
-	query := "SELECT " + interactionColumns + scope
+	if operator > 0 {
+		viewer = []int64{operator}
+	}
+	args = append(args, helperViewer(viewer))
+	query := "SELECT " + interactionColumns + scope + helperVisibility
 	if trace != "" {
 		query += " AND trace_id=?"
 		args = append(args, trace)
@@ -326,6 +333,11 @@ func (s *Store) filteredInteractionHistory(ctx context.Context, pid, trace, befo
 	if e = s.showApprovals(ctx, out.Interactions); e != nil {
 		return out, e
 	}
+	if operator > 0 {
+		if e = s.linkHelperCreations(ctx, pid, operator, out.Interactions); e != nil {
+			return out, e
+		}
+	}
 	// Expanding a trace joins only telemetry explicitly tagged with the Core
 	// execution. Never infer ownership from a thread, an agent or elapsed time.
 	if trace != "" {
@@ -341,6 +353,47 @@ func (s *Store) filteredInteractionHistory(ctx context.Context, pid, trace, befo
 		}
 	}
 	return out, nil
+}
+
+// Only a confirmed gateway creation by this Helper can produce a shortcut.
+// Resolve the entire page together, independent of model-supplied result text.
+func (s *Store) linkHelperCreations(ctx context.Context, pid string, uid int64, items []spec.Interaction) error {
+	results := map[string]*spec.Interaction{}
+	var roots []string
+	for i := range items {
+		x := &items[i]
+		if x.Action == "reply" && x.SenderID > 0 && x.From == helperAddress(x.SenderID) && x.UserID == uid && x.Parent != "" {
+			results[x.Parent] = x
+			roots = append(roots, x.Parent)
+		}
+	}
+	if len(roots) == 0 {
+		return nil
+	}
+	rows, e := s.dbQueryContext(ctx, `SELECT q.parent_id,q.sender_id,a.id,a.name FROM system_interactions q
+    JOIN agent_creation_keys k ON k.project_id=q.project_id AND k.scope_user_id=0 AND k.idempotency_key='review-'||q.id
+    JOIN agents a ON a.id=k.agent_id AND a.project_id=k.project_id
+    JOIN agent_meta m ON m.agent_id=a.id AND m.created_via='helper' AND m.created_by_agent_id=q.sender_id
+    WHERE q.project_id=? AND q.parent_id IN (SELECT value FROM json_each(?)) AND json_extract(q.state,'$.review.claimed')=1
+    AND json_extract(q.envelope,'$.user_id')=?`, pid, systemJSON(roots), uid)
+	if e != nil {
+		return e
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var parent, name string
+		var sender, id int64
+		if e = rows.Scan(&parent, &sender, &id, &name); e != nil {
+			return e
+		}
+		if x := results[parent]; x != nil && x.SenderID == sender {
+			if x.Data == nil {
+				x.Data = map[string]any{}
+			}
+			x.Data["created_agent"] = map[string]any{"id": id, "name": name}
+		}
+	}
+	return rows.Err()
 }
 func (s *Store) interactionSteps(ctx context.Context, pid string, x spec.Interaction) ([]spec.Step, error) {
 	rows, e := s.dbQueryContext(ctx, `SELECT t.time,t.type,

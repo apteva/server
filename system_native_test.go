@@ -126,11 +126,16 @@ func TestNativePerson(t *testing.T) {
 }
 
 func TestNativeSetupReview(t *testing.T) {
-	v, err := parseSetupAdvice(`{"name":"Writer","instructions":"Draft a plan","answer":"Review the plan","apps":["crm"]}`)
-	if err != nil || v.Name != "Writer" || strings.Contains(systemJSON(v), "crm") {
-		t.Fatal(v, err)
+	valid := agentCard("Writer", "Draft a plan", "")
+	if e := validateNativeCard(valid); e != nil {
+		t.Fatal(e)
 	}
-	if _, err := parseSetupAdvice(`{"instructions":"invalid"}`); err == nil {
-		t.Fatal("empty name")
+	extra := agentCard("Writer", "Draft a plan", "")
+	extra.Fields = append(extra.Fields, cardField{Key: "apps", Type: "text", Label: "Apps"})
+	for _, invalid := range []messageCard{extra, agentCard("", "invalid", ""), agentCard("Writer", " ", "")} {
+		if validateNativeCard(invalid) == nil {
+			t.Fatal("unsafe or incomplete proposal", invalid)
+		}
 	}
+
 }

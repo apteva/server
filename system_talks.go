@@ -24,6 +24,14 @@ CREATE TABLE IF NOT EXISTS system_chat_preferences(
  seen INTEGER NOT NULL DEFAULT 0, creator INTEGER NOT NULL DEFAULT 0,
  PRIMARY KEY(project_id,agent_id,user_id,conversation));
 
+-- A retired conversation cannot be recreated by a stale tab, a late delivery,
+-- or a link from an independent work item. No transcript is stored here.
+CREATE TABLE IF NOT EXISTS system_chat_retired(
+ project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+ agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+ user_id INTEGER NOT NULL, conversation TEXT NOT NULL,
+ PRIMARY KEY(project_id,agent_id,user_id,conversation));
+
 CREATE INDEX IF NOT EXISTS system_conversations ON system_interactions(project_id,json_extract(envelope,'$.conversation'),seq) WHERE json_extract(envelope,'$.conversation') IS NOT NULL;
 CREATE INDEX IF NOT EXISTS system_received ON system_interactions(recipient_id,seq) WHERE recipient_id>0;
 `
@@ -55,7 +63,11 @@ func (s *Server) openTalkThread(a *Agent, thread string) error {
 	}
 	// Only the main thread has a page of its own to write to.
 	names = slices.DeleteFunc(names, func(k string) bool { return k == "agent-output" || k == "apteva-agent-output" })
-	_, err = s.resolver().EnsureOpaqueThread(*info, thread, talkDirective, []string{"pace"}, names, false, nil, systemDigest([]any{talkDirective, names})[:32])
+	guide := talkDirective
+	if a.Kind == "platform_helper" {
+		guide += nativeHelperGuide
+	}
+	_, err = s.resolver().EnsureOpaqueThread(*info, thread, guide, []string{"pace"}, names, false, nil, systemDigest([]any{guide, names})[:32])
 	return err
 }
 
@@ -65,7 +77,7 @@ func (s *Server) openTalkThread(a *Agent, thread string) error {
 func (s *Store) threadWork(pid, run string, agent int64, thread string) (interactionRow, error) {
 	if isTalkThread(thread) {
 		x, err := scanInteraction(s.dbQueryRow(`SELECT `+interactionColumns+` FROM system_interactions WHERE project_id=? AND recipient_id=? AND recipient_thread=?
- AND json_extract(envelope,'$.conversation') IS NOT NULL ORDER BY seq DESC LIMIT 1`, pid, agent, thread))
+ ORDER BY seq DESC LIMIT 1`, pid, agent, thread))
 		if errors.Is(err, sql.ErrNoRows) {
 			return x, deniedRoute()
 		}

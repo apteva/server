@@ -259,6 +259,7 @@ type Server struct {
 	// so the whole feature can be turned off with a single env var
 	// without redeploying. Set once at startApps boot.
 	liveTelemetryHook func([]TelemetryEvent)
+	chatStreams       chatStreams
 	latestLLMDone     latestLLMDoneCache
 
 	appTokenMu sync.Mutex

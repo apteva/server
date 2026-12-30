@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 )
 
 // Onboarding uses the user's own workspace and the same provider resolution as
@@ -47,44 +46,12 @@ func (s *Server) handleOnboardingStatus(w http.ResponseWriter, r *http.Request) 
 		"provider_configured":   len(s.GetProviderPool(userID, projectID)) > 0,
 		"can_manage_provider":   s.capabilityAllowed(userID, "provider_management"),
 		"starter_agent_id":      starterID,
-		"workspace_preparation": s.interfacePreparationStatus(),
+		"workspace_preparation": map[string]string{"status": "ready"},
 	})
 }
 
 // Expose a small product status, not build logs, credentials, or private app data.
-func (s *Server) interfacePreparationStatus() map[string]string {
-	var status, message string
-	err := s.store.dbQueryRow(`SELECT i.status, COALESCE(i.status_message,'') FROM app_installs i JOIN apps a ON a.id=i.app_id WHERE a.name=? AND i.is_default=1 AND COALESCE(i.project_id,'')='' ORDER BY i.id LIMIT 1`, defaultConversationsApp).Scan(&status, &message)
-	if err != nil {
-		return map[string]string{"status": "not_installed", "message": "Conversations is not installed"}
-	}
-	text := "Preparing your workspace…"
-	switch {
-	case status == "running":
-		text = "Your workspace is ready"
-	case status == "error":
-		text = "Workspace preparation needs a retry"
-	case strings.HasPrefix(message, "Downloading"):
-		text = "Downloading Conversations…"
-	case strings.HasPrefix(message, "Verifying cached"):
-		text = "Checking downloaded Conversations…"
-	case strings.HasPrefix(message, "Verifying"), strings.HasPrefix(message, "Extracting"):
-		text = "Unpacking Conversations…"
-	case strings.HasPrefix(message, "Cloning"):
-		text = "Fetching Conversations…"
-	case strings.HasPrefix(message, "Compiling"), strings.HasPrefix(message, "Building"), strings.HasPrefix(message, "Linking"):
-		text = "Building Conversations…"
-	case strings.HasPrefix(message, "Queued"):
-		text = "Waiting for workspace preparation…"
-	case strings.HasPrefix(message, "Starting"), strings.HasPrefix(message, "Migrat"):
-		text = "Starting Conversations…"
-	}
-	return map[string]string{"status": status, "message": text}
-}
-
-// Prepare AI-assisted onboarding only after that route is explicitly selected,
-// without choosing an interface or
-// completing onboarding. Retry uses the existing installation and preserves data.
+// Older clients may still request preparation. Native Chat needs no app.
 func (s *Server) handlePrepareOnboarding(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
@@ -111,9 +78,6 @@ func (s *Server) handlePrepareOnboarding(w http.ResponseWriter, r *http.Request)
 	case "ai":
 	default:
 		http.Error(w, "mode must be ai or manual", http.StatusBadRequest)
-		return
-	}
-	if !s.prepareHelperConversations(w, userID) {
 		return
 	}
 	writeJSON(w, map[string]string{"status": "ready"})

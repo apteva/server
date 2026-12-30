@@ -38,10 +38,10 @@ func TestStarterPresetsApplyAndCreateScopedSpecialist(t *testing.T) {
 		}
 		t.Run(preset.ID, func(t *testing.T) {
 			want := 1
-			required := []string{"tasks", "notes", "a2a", "conversations"}
+			required := []string{"tasks", "notes", "a2a"}
 			if preset.ID == "mission-control" {
 				want = 2
-				required = []string{"tasks", "storage", "a2a", "conversations", "missions"}
+				required = []string{"tasks", "storage", "a2a", "missions"}
 			}
 			if len(preset.Agents) != want {
 				t.Fatalf("expected %d initial agents", want)
@@ -115,7 +115,7 @@ func TestStarterPresetsApplyAndCreateScopedSpecialist(t *testing.T) {
 			}
 			var cfg map[string]any
 			json.Unmarshal([]byte(starter.Config), &cfg)
-			if !hasMCPName(mcpMaps(cfg["mcp_servers"]), "a2a") || !hasMCPName(mcpMaps(cfg["mcp_servers"]), "conversations") {
+			if !hasMCPName(mcpMaps(cfg["mcp_servers"]), "a2a") || hasMCPName(mcpMaps(cfg["mcp_servers"]), "conversations") {
 				t.Fatal("missing normal app attachments")
 			}
 			apply()
@@ -147,7 +147,7 @@ func TestStarterPresetsApplyAndCreateScopedSpecialist(t *testing.T) {
 				return json.Marshal(map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "result": result})
 			}
 			attachments := []int64{}
-			for _, name := range []string{"a2a", "conversations"} {
+			for _, name := range []string{"a2a"} {
 				var id int64
 				s.store.db.QueryRow(`SELECT i.id FROM app_installs i JOIN apps a ON a.id=i.app_id WHERE a.name=? AND i.project_id='fresh'`, name).Scan(&id)
 				attachments = append(attachments, id)
@@ -177,7 +177,7 @@ func TestStarterPresetsApplyAndCreateScopedSpecialist(t *testing.T) {
 				}
 				var c map[string]any
 				json.Unmarshal([]byte(child.Config), &c)
-				if !hasMCPName(mcpMaps(c["mcp_servers"]), "conversations") || !hasMCPName(mcpMaps(c["mcp_servers"]), "a2a") {
+				if hasMCPName(mcpMaps(c["mcp_servers"]), "conversations") || !hasMCPName(mcpMaps(c["mcp_servers"]), "a2a") {
 					t.Fatal("child cannot converse/coordinate")
 				}
 			}

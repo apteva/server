@@ -706,6 +706,7 @@ func (s *Server) handleLiveTelemetry(w http.ResponseWriter, r *http.Request) {
 
 	s.broadcaster.Broadcast(events)
 
+	s.ingestChat(events)
 	// Channelchat streaming tap. Set by startApps when the channelchat
 	// app is loaded. Skipped when CHANNELCHAT_STREAMING=0 (the hook
 	// itself isn't installed in that mode). Runs sync because the

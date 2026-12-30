@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"database/sql"
 	"errors"
 	"log"
 	"net/http"
@@ -27,10 +26,11 @@ const (
 )
 
 type appQuestion struct {
-	Key     string   `json:"key"`
-	Message string   `json:"message"`
-	Choices []string `json:"choices"`
-	Notify  bool     `json:"notify"`
+	Card    *messageCard `json:"card,omitempty"`
+	Key     string       `json:"key"`
+	Message string       `json:"message"`
+	Choices []string     `json:"choices"`
+	Notify  bool         `json:"notify"`
 }
 
 func validChoices(choices []string) bool {
@@ -178,6 +178,23 @@ func (s *Server) askForApp(ctx context.Context, pid string, install int64, app *
 	x := interactionRow{Interaction: spec.Interaction{ID: rand.Text(), TraceID: owner[:32], Revision: st.Revision, Action: "request", From: "@app", To: spec.Owner,
 		InstallID: install, App: name, Message: in.Message, Choices: in.Choices, CreatedAt: systemNow()},
 		senderThread: "main", recipientThread: "main", key: appExchangeKey(pid, install, in.Key), digest: systemDigest([]any{"ask", in.Message, in.Choices}), route: appRoute{Notify: in.Notify}}
+	if in.Card != nil {
+		if in.Card.Component != "" {
+			if !slices.ContainsFunc(app.manifest.Provides.UIComponents, func(c sdk.UIComponent) bool {
+				return c.Name == in.Card.Component && slices.Contains(c.Slots, sdk.UIComponentSlotChatMessageAttachment)
+			}) {
+				return none, deniedRoute()
+			}
+		}
+		if len(in.Choices) > 0 {
+			return none, invalidRoute("choose actions or choices")
+		}
+		if _, err := parseCard(in.Card, true); err != nil {
+			return none, err
+		}
+		x.Data = map[string]any{"card": in.Card}
+		x.digest = systemDigest([]any{"ask", in.Message, in.Card})
+	}
 	// A repeated question must still return the first one, so only new ones count.
 	var known, open int
 	if err = s.store.dbQueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM system_interactions WHERE project_id=? AND source_key=?),
@@ -220,14 +237,39 @@ func (s *Server) withdrawQuestion(ctx context.Context, pid string, install int64
 
 // withdraw closes a question that needs no answer any more.
 func (s *Server) withdraw(ctx context.Context, st *systemState, pid string, x interactionRow, reason string) error {
-	res, err := s.store.dbExec("UPDATE system_interactions SET status=?,problem='',state=json_set(state,'$.reason',?),updated_at=? WHERE project_id=? AND id=? AND "+openQuestion, spec.StatusCancelled, reason, systemNow(), pid, x.ID)
+	return s.closeQuestion(ctx, st, pid, x, reason, 0)
+}
+func (s *Server) dismissQuestion(ctx context.Context, st *systemState, pid string, x interactionRow, uid int64) error {
+	return s.closeQuestion(ctx, st, pid, x, "Dismissed without an answer", uid)
+}
+func (s *Server) closeQuestion(ctx context.Context, st *systemState, pid string, x interactionRow, reason string, uid int64) error {
+	tx, err := s.store.dbBegin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec("UPDATE system_interactions SET status=?,problem='',state=json_set(state,'$.reason',?),updated_at=? WHERE project_id=? AND id=? AND "+openQuestion+`
+ AND NOT EXISTS(SELECT 1 FROM system_interactions r WHERE r.project_id=system_interactions.project_id AND r.parent_id=system_interactions.id AND r.action='reply')`, spec.StatusCancelled, reason, systemNow(), pid, x.ID)
 	if err != nil {
 		return err
 	}
 	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		return errors.Join(err, routeError{409, "this question is already answered"})
 	}
+	var n interactionRow
+	if uid > 0 && !x.state.Silent && x.SimulationID == "" {
+		n, err = reviewNotice(tx, pid, x, uid, "dismissed", 1)
+		if err != nil {
+			return err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
 	s.questionClosed(ctx, st, pid, x, reason)
+	if n.ID != "" {
+		s.publishReviewNotice(ctx, pid, n)
+	}
 	return nil
 }
 
@@ -285,7 +327,7 @@ func (s *Server) notifyOwners(pid string, x interactionRow) error {
 			return err
 		}
 		if _, err = s.store.dbExec(`INSERT OR IGNORE INTO user_notifications(user_id,install_id,project_id,type,event_key,app,title,body,url,group_key,channels,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-			uid, x.InstallID, pid, ownerNotification, x.ID, app.name, x.App+" asks", truncateText(x.workTitle(), 500), "/work?"+url.Values{"project": {pid}}.Encode(), x.ID, notificationJSON(channels), time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			uid, x.InstallID, pid, ownerNotification, x.ID, app.name, x.App+" asks", truncateText(x.workTitle(), 500), "/inbox?"+url.Values{"project": {pid}}.Encode(), x.ID, notificationJSON(channels), time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 			return err
 		}
 	}
@@ -297,7 +339,7 @@ func (s *Server) settleQuestion(x interactionRow) {
 	if !isAppQuestion(x) {
 		return
 	}
-	if _, err := s.store.dbExec(`UPDATE user_notifications SET is_read=1 WHERE install_id=? AND type=? AND event_key=?`, x.InstallID, ownerNotification, x.ID); err != nil {
+	if _, err := s.store.dbExec(`UPDATE user_notifications SET is_read=1,dismissed=1 WHERE install_id=? AND type=? AND event_key=?`, x.InstallID, ownerNotification, x.ID); err != nil {
 		log.Printf("[AGENT-EVENTS] settle question %s: %v", x.ID, err)
 	}
 }
@@ -314,15 +356,19 @@ func (s *Server) checkAppQuestion(pid string, install int64, x interactionRow) e
 
 func (s *Server) appQuestionHistory(ctx context.Context, pid string, x interactionRow) (spec.History, error) {
 	out := spec.History{Interactions: []spec.Interaction{x.Interaction}}
-	reply, err := scanInteraction(s.store.dbQueryRowContext(ctx, "SELECT "+interactionColumns+" FROM system_interactions WHERE project_id=? AND parent_id=? AND action='reply'", pid, x.ID))
-	if errors.Is(err, sql.ErrNoRows) {
-		return out, nil
-	}
+	rows, err := s.store.dbQueryContext(ctx, "SELECT "+interactionColumns+" FROM system_interactions WHERE project_id=? AND parent_id=? AND (action='reply' OR (action='notice' AND json_extract(envelope,'$.install_id')=?)) ORDER BY seq", pid, x.ID, x.InstallID)
 	if err != nil {
 		return out, err
 	}
-	out.Interactions = append(out.Interactions, reply.Interaction)
-	return out, nil
+	defer rows.Close()
+	for rows.Next() {
+		reply, e := scanInteraction(rows)
+		if e != nil {
+			return out, e
+		}
+		out.Interactions = append(out.Interactions, reply.Interaction)
+	}
+	return out, rows.Err()
 }
 
 // questionInstall names the app that gets the answer. Answers to agents go to

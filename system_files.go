@@ -260,11 +260,12 @@ func (s *Server) authorizeSystemFile(f *storedFileReference, caller fileCaller) 
 	} else if _, project, install, err = s.blobScope(caller); err != nil {
 		return err
 	}
+	requireThread := install != 0 || agent.Kind == "platform_helper" || isTalkThread(caller.threadID)
 	var ok bool
 	err = s.store.dbQueryRow(`SELECT EXISTS(SELECT 1 FROM system_interaction_files l JOIN system_interactions x ON x.id=l.interaction_id
  WHERE l.file_id=? AND x.project_id=? AND coalesce(json_extract(x.envelope,'$.simulation_id'),'')=?
- AND (x.recipient_id=? AND (?=0 OR x.recipient_thread=?) OR x.sender_id=? AND (?=0 OR x.sender_thread=?)))`,
-		f.id, project, run, caller.agentID, install, caller.threadID, caller.agentID, install, caller.threadID).Scan(&ok)
+ AND (x.recipient_id=? AND (NOT ? OR x.recipient_thread=?) OR x.sender_id=? AND (NOT ? OR x.sender_thread=?)))`,
+		f.id, project, run, caller.agentID, requireThread, caller.threadID, caller.agentID, requireThread, caller.threadID).Scan(&ok)
 	if err != nil {
 		return err
 	}
@@ -335,8 +336,8 @@ func (s *Server) handleSystemFile(w http.ResponseWriter, r *http.Request, pid, i
 	var data []byte
 	err := s.store.db.QueryRowContext(r.Context(), `SELECT f.filename,f.mime_type,f.sha256,f.data FROM system_files f WHERE f.id=? AND f.project_id=?
  AND (EXISTS(SELECT 1 FROM system_interaction_files l JOIN system_interactions x ON x.id=l.interaction_id
-  WHERE l.file_id=f.id AND json_extract(x.envelope,'$.simulation_id') IS NULL)
- OR EXISTS(SELECT 1 FROM system_work_files l JOIN system_work_items x ON x.id=l.work_id WHERE l.file_id=f.id AND x.run_id=''))`, id, pid).Scan(&name, &media, &sha, &data)
+  WHERE l.file_id=f.id AND json_extract(x.envelope,'$.simulation_id') IS NULL`+helperVisibility+`)
+ OR EXISTS(SELECT 1 FROM system_work_files l JOIN system_work_items x ON x.id=l.work_id WHERE l.file_id=f.id AND x.run_id=''))`, id, pid, getUserID(r)).Scan(&name, &media, &sha, &data)
 	if errors.Is(err, sql.ErrNoRows) {
 		http.Error(w, "file no longer available", http.StatusNotFound)
 		return

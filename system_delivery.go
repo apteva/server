@@ -76,6 +76,7 @@ func (s *Server) followDeliveries(ctx context.Context, scope handoffScope, now t
 }
 
 func (s *Server) followDelivery(ctx context.Context, scope handoffScope, st *systemState, x openHandoff, now time.Time) error {
+	s.restoreHelper(st, x.project, x.interactionRow)
 	created, _ := time.Parse(time.RFC3339Nano, x.CreatedAt)
 	to := st.alias(x.RecipientID)
 	switch {

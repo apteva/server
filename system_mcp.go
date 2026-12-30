@@ -35,7 +35,7 @@ func (s *Server) authorizeRuntimeMCPs(a *Agent, cfg map[string]any) error {
 			out = append(out, m)
 		}
 	}
-	if a.ProjectID != "" && (a.Kind == "user" || a.Kind == "") && !strings.HasPrefix(a.Name, "__environment_") {
+	if a.Kind == "platform_helper" || a.ProjectID != "" && (a.Kind == "user" || a.Kind == "") && !strings.HasPrefix(a.Name, "__environment_") {
 		out = append(out, map[string]any{"name": systemMCPName, "transport": "http",
 			"url":          addQueryParam("http://127.0.0.1:"+s.port+systemMCPPath, "mcp_token", s.systemToken(a)),
 			"tool_loading": map[string]any{"default": "always"}})
@@ -64,7 +64,7 @@ func runtimeTools(helper bool) []toolDef {
 		"send":     "Send a one-way message to a permitted agent, to all of a group, or to @owner. Write to @owner when a result or problem matters to the owner and nobody asked for it. Do not report routine steps, and answer a received message with system_reply instead.",
 		"request":  "Ask a permitted agent, or @owner, for an asynchronous answer. Ask @owner only for decisions, approvals or facts that nobody else can give, and ask before you report work as blocked. If a rule makes a tool wait for the owner, just call the tool: the Server holds the call and asks for you. " + noApprovalNeeded + " when your role instructions call for this handoff. Wait for a system reply event.",
 		"delegate": "Delegate work to a permitted agent. With the name of a group, one of it that is free gets the work. " + noApprovalNeeded + " when your role instructions call for this handoff. Actions the teammate takes keep their own approval rules. Wait for its reply before reporting completion.",
-		"reply":    "Return one answer to the original requester of a received request, delegation or input. Use its ID as parent_id. For a work item this hands in the result and ends the work. Finish all other work on it first: a successful reply does not wake you again, only a failed one does. Call pace in the same step to set how you wait. " + noApprovalNeeded + " for the answer itself.",
+		"reply":    "Return one answer to the original requester of a received request, delegation or input. Write parent_id first, before message, using the original input ID so its recipient can see the reply as you write. For a work item this hands in the result and ends the work. Finish all other work on it first: a successful reply does not wake you again, only a failed one does. Call pace in the same step to set how you wait. " + noApprovalNeeded + " for the answer itself.",
 		"receive":  "In a project conversation, deliver an operator request to exactly one agent or named interface. Check system_history with the returned trace_id for its reply.",
 	}
 	actions := []string{"send", "request", "delegate", "reply"}
@@ -89,7 +89,7 @@ func runtimeTools(helper bool) []toolDef {
 			args["title"], args["due"] = str("Set a short name to track the request as work."), str("Deadline of titled work, RFC 3339.")
 		case "reply":
 			args["outcome"] = str("completed or failed")
-			args["data"] = toolParam{Type: "object", Description: "Data of the result. Needed when the request came with a JSON schema."}
+			args["data"] = toolParam{Type: "object", Description: "Data of the result. Needed when the request came with a JSON schema. For a person, optional card: {type: report, alert or resource, title, fields: [{key,label,type,value}]}."}
 			required = append(required, "parent_id")
 		case "delegate":
 			args["to"], args["title"], args["due"] = str("Recipient agent key."), str("Short name of the work."), str("Deadline, RFC 3339. Only if one is needed.")
@@ -104,6 +104,13 @@ func runtimeTools(helper bool) []toolDef {
 		default:
 			args["to"] = str("Recipient agent key.")
 			required = append(required, "to")
+		}
+		if action == "send" || action == "request" {
+			kind := "report, alert or resource. No actions."
+			if action == "request" {
+				kind = "form, proposal or confirmation. Include actions [{id,label}]. Use decline to skip required fields. Returns data.action and data.values. Never grants tool permissions."
+			}
+			args["data"] = toolParam{Type: "object", Description: "Optional for a person only: {card:{type,title,fields:[{key,label,type,value,required}]}}. Field type text, email or textarea. Card type " + kind}
 		}
 		def := tool(action, desc[action], args, required...)
 		if action == "reply" {
@@ -164,7 +171,7 @@ func (s *Server) handleSystemMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	a, e := s.store.GetAgentByIDContext(r.Context(), id)
 	sim := s.simulationCaller(a)
-	if e != nil || a == nil || (a.Kind != "user" && sim == nil) || a.ProjectID == "" || s.instanceSecret == "" || !hmac.Equal([]byte(s.systemToken(a)), []byte(r.URL.Query().Get("mcp_token"))) {
+	if e != nil || a == nil || (a.Kind != "platform_helper" && ((a.Kind != "user" && sim == nil) || a.ProjectID == "")) || s.instanceSecret == "" || !hmac.Equal([]byte(s.systemToken(a)), []byte(r.URL.Query().Get("mcp_token"))) {
 		http.Error(w, "invalid system capability", 403)
 		return
 	}
@@ -212,6 +219,17 @@ func (s *Server) handleSystemMCP(w http.ResponseWriter, r *http.Request) {
 	case "ping":
 		result = map[string]any{}
 	case "tools/list":
+		if a.Kind == "platform_helper" {
+			tools := slices.DeleteFunc(runtimeTools(false), func(t toolDef) bool { return !helperChatTool(t.Name) })
+			for i, t := range tools {
+				if t.Name == "system_work_update" {
+					tools[i].Description = "Create a reviewed work item. Only after a structured create_work reply."
+					tools[i].InputSchema = toolSchema{Type: "object", Properties: map[string]toolParam{"action": {Type: "string", Description: "create"}, "key": {Type: "string", Description: "Reviewed request ID"}}, Required: []string{"action", "key"}}
+				}
+			}
+			result = map[string]any{"tools": tools}
+			break
+		}
 		if sim != nil && sim.isReviewer(a.ID) {
 			result = map[string]any{"tools": []toolDef{sim.reviewTool()}}
 			break
@@ -229,6 +247,20 @@ func (s *Server) handleSystemMCP(w http.ResponseWriter, r *http.Request) {
 			thread = "main"
 		}
 		pid := a.ProjectID
+		if a.Kind == "platform_helper" {
+			pid, e = s.store.AgentThreadProjectForUser(a.UserID, a.ID, thread)
+			if e != nil || pid == "" || !helperChatTool(rpc.Params.Name) || !isTalkThread(thread) || s.nativeHelperScope(a, pid, thread) != nil {
+				writePlatformGatewayToolError(w, body, deniedRoute())
+				return
+			}
+			h, err := s.chatHelper(pid, a.UserID, a.ID)
+			if err != nil {
+				writePlatformGatewayToolError(w, body, err)
+				return
+			}
+			s.callRuntimeTool(w, r, body, rpc, pid, interactionActor{agent: h, thread: thread})
+			return
+		}
 		if sim != nil {
 			if sim.isReviewer(a.ID) {
 				sim.callReviewer(w, body, rpc, thread)
@@ -447,6 +479,9 @@ func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []
 		var x interactionRow
 		x, e = s.store.threadWork(pid, actor.runID(), id, actor.thread)
 		conversation = x.Conversation
+		if actor.agent.Kind == "platform_helper" && actor.thread != helperThread(pid, conversation) {
+			e = deniedRoute()
+		}
 	}
 	if e == nil {
 		switch rpc.Params.Name {
@@ -500,6 +535,23 @@ func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []
 		case "system_work":
 			result, e = s.store.listWork(r.Context(), pid, workFilter{run: actor.runID(), agent: id, before: args.Before, open: !args.All, conversation: conversation, now: actor.now()})
 		case "system_work_update":
+			if actor.agent != nil && actor.agent.Kind == "platform_helper" {
+				id := update.Key
+				if update.Action != "create" || systemJSON(update.WorkUpdate) != systemJSON(spec.WorkUpdate{Key: id, Action: "create"}) {
+					e = deniedRoute()
+					break
+				}
+				var v map[string]string
+				v, e = s.reviewedValues(pid, actor.thread, actor.agent, id, "create_work")
+				if e != nil {
+					break
+				}
+				if e = s.claimReview(pid, id); e != nil {
+					break
+				}
+				update.WorkUpdate = spec.WorkUpdate{Action: "create", Key: "review-" + id, Title: v["title"], Message: v["instructions"]}
+				actor = interactionActor{user: actor.agent.UserID, reviewedHelper: actor.agent.ID, thread: actor.thread}
+			}
 			result, e = s.updateWork(r.Context(), pid, actor, update.WorkUpdate)
 		case "system_receive", "system_send", "system_request", "system_delegate", "system_reply":
 			args.Action = strings.TrimPrefix(rpc.Params.Name, "system_")

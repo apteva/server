@@ -129,6 +129,14 @@ Under `/api/projects/{id}/system`, use `GET /work?attention=1` for results and p
 
 Core prefixes the agent tools with `apteva-system_` and Helper tools with `apteva-server_`. The agent endpoint uses a dedicated loopback capability bound to the project and agent. It grants no platform management privileges. Helper cannot supply a sender or change its bound project. Native agents use explicit directed permissions by default. `policies.communication: allow` allows all pairs of distinct project agents. The legacy management MCP tool `agents_send_event` is blocked for project agents and project-bound Helper calls. Existing app channels, external protocols and operator APIs keep their separate authorization checks.
 
+### Interactive messages in Chat and Inbox
+
+Use `system_request` with `to: "@owner"`, the original `parent_id` and `data.card` to collect a decision. A proposal can include editable fields and named buttons. Apps can ask the same question with `AskCard`. Chat, Inbox and the bell share one request ID. Submitting a button sends a normal `reply` with the selected `choice` and validated `data.values`. Dismiss and reopen send `notice` messages to the same recipient. A dismissed proposal can be reopened in Inbox history.
+
+The recipient acts through its existing tools and reports the result separately. For example, Helper waits for the edited answer, then calls `apteva-server_agents_create` with the confirmed name and request ID as `idempotency_key`. The gateway loads the confirmed instructions from the reply. The server verifies the project, conversation, caller and answer, consumes the review once, and applies the normal creation policy. Managed changes still require their configured verification and review. For a reviewed work item Helper calls `apteva-system_system_work_update` with `action: "create"` and the request ID as `key`.
+
+Button labels and choices carry no tool permissions. When a tool needs approval, only a decision on its server-issued approval request allows the agent to retry that exact call once.
+
 ### Operator and app APIs
 
 The project system API adds the following suffixes.

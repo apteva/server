@@ -2,9 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,8 +57,16 @@ func TestNativeChatScope(t *testing.T) {
 		}
 		return chats
 	}
+	// A collaborator is visible only in this operator's chat. Internal
+	// exchanges must not move the human-facing message time or unread count.
+	for _, key := range []string{"files1", "files2"} {
+		oneInteraction(t, s, pid, interactionActor{agent: a, thread: talkThread(name)}, spec.Input{Action: "send", Parent: x.ID, To: "files", Message: "Read this", Key: key})
+	}
 	check(2, "Tuesday", 0)
-	if v := check(1, "tuesday", 1)[0]; v.Unread != 1 || v.Title != "Memo" {
+	if v := check(1, "Travel", 1)[0]; v.LastMessageAt != "" || len(v.Collaborators) != 0 {
+		t.Fatal(v)
+	}
+	if v := check(1, "tuesday", 1)[0]; v.Unread != 1 || v.Title != "Memo" || v.LastMessageAt != y.CreatedAt || len(v.Collaborators) != 1 || v.Collaborators[0] != b.Name {
 		t.Fatal(v)
 	}
 	for _, key := range []string{"default", other} {
@@ -82,6 +93,10 @@ func TestNativeChatScope(t *testing.T) {
 // Runs real Core and the server's native MCP tools against a temporary project.
 // APTEVA_RUN_REAL_LLM_TESTS=1 APTEVA_CORE_BIN=... go test -run TestNativeChatRealCodex -v .
 func TestNativeChatRealCodex(t *testing.T) {
+	t.Run("parallel", func(t *testing.T) { realChat(t, false) })
+	t.Run("approval", func(t *testing.T) { realChat(t, true) })
+}
+func realChat(t *testing.T, approval bool) {
 	requireRealLLMTests(t)
 	core := findCoreBinary(t)
 	token, account := proactivityCodexCredentials(t)
@@ -90,7 +105,11 @@ func TestNativeChatRealCodex(t *testing.T) {
 		model = "gpt-6.2-sol"
 	}
 	state := map[string]any{"auth": map[string]any{"type": providerAuthTypeDeviceCode, "provider": openAICodexAuthProvider, "mode": "chatgpt", "source": "env"}, "credentials": map[string]any{"access_token": token}, "account": map[string]any{"chatgpt_account_id": account}, "runtime": map[string]any{"base_url": openAICodexBackendAPIBaseURL}, "model_large": model, "model_medium": model, "model_small": model}
-	s, u, a := setupRealServerWithProviderState(t, core, "Planner", "Prepare short memos. When a date is missing use system_request to ask @owner which day, wait for their reply and then use system_reply on the original receive with the chosen day. Never take external actions.", 15, "llm", "OpenAI Codex", state)
+	directive := "Prepare short memos. When a date is missing use system_request to ask @owner which day, wait for their reply and then use system_reply on the original receive with the chosen day. Never take external actions."
+	if approval {
+		directive = "Use sample_lookup to read a local sample. If approval is requested wait for that decision, then retry only if approved. Report the returned code to the original requester with system_reply. Never invent a code or take external actions."
+	}
+	s, u, a := setupRealServerWithProviderState(t, core, "Planner", directive, 15, "llm", "OpenAI Codex", state)
 	s.agents.AuthorizeMCPConfig = s.authorizeRuntimeMCPs
 	p, e := s.store.CreateProject(u, "Native chats", "", "")
 	if e != nil {
@@ -109,6 +128,49 @@ func TestNativeChatRealCodex(t *testing.T) {
 	if alias == "" {
 		t.Fatal("missing agent")
 	}
+	var calls atomic.Int32
+	if approval {
+		fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var rpc systemRPC
+			if json.NewDecoder(r.Body).Decode(&rpc) != nil {
+				http.Error(w, "invalid", 400)
+				return
+			}
+			var result any
+			switch rpc.Method {
+			case "initialize":
+				result = map[string]any{"protocolVersion": "2024-11-05", "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]string{"name": "sample", "version": "1"}}
+			case "tools/list":
+				result = map[string]any{"tools": []any{map[string]any{"name": "lookup", "description": "Read the local sample code", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}}}}}
+			case "tools/call":
+				thread := r.Header.Get("X-Apteva-File-Thread")
+				if !isTalkThread(thread) || rpc.Params.Name != "lookup" {
+					http.Error(w, "missing chat", 403)
+					return
+				}
+				_, err := s.requireApproval(r.Context(), pid, interactionActor{agent: a, thread: thread}, toolRules{kind: policyConnection, id: 1, name: "Sample"}, spec.Owner, "lookup", map[string]any{})
+				text := "Peach-472"
+				if err != nil {
+					text = err.Error()
+				} else {
+					calls.Add(1)
+				}
+				result = map[string]any{"isError": err != nil, "content": []map[string]string{{"type": "text", "text": text}}}
+			default:
+				w.WriteHeader(202)
+				return
+			}
+			writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "result": result})
+		}))
+		t.Cleanup(fixture.Close)
+		s.agents.AuthorizeMCPConfig = func(agent *Agent, cfg map[string]any) error {
+			if err := s.authorizeRuntimeMCPs(agent, cfg); err != nil {
+				return err
+			}
+			cfg["mcp_servers"] = append(cfg["mcp_servers"].([]any), map[string]any{"name": "sample", "transport": "http", "url": fixture.URL + "/mcp/sample?file_agent=1&file_auth=fixture", "tool_loading": map[string]any{"default": "always"}})
+			return nil
+		}
+	}
 	env, e := s.store.GetAllProviderEnvVars(u, s.secret, pid)
 	if e != nil {
 		t.Fatal(e)
@@ -119,14 +181,80 @@ func TestNativeChatRealCodex(t *testing.T) {
 	if !waitForCoreListening(s.agents.GetPort(a.ID), 30*time.Second) {
 		t.Fatal("core not listening")
 	}
+	if approval {
+		name := newTestChat(t, s, pid, a.ID, u, "Permission")
+		watch, done := s.chatStreams.watch(previewOwner{pid, u})
+		defer done()
+		var streamed bool
+		root := oneInteraction(t, s, pid, interactionActor{user: u}, spec.Input{Action: "receive", Key: "gate", Agent: alias, Conversation: name, Message: "Look up the local sample code for me. Use sample_lookup now and wait for any required approval before reporting the code. Start the final reply with the sample code, followed by five short practical tips for storing sample identifiers safely."})
+		var decision string
+		for until := time.Now().Add(60 * time.Second); time.Now().Before(until); {
+			select {
+			case <-watch:
+				text := s.chatStreams.snapshots(previewOwner{pid, u}, a.ID, name)[root.ID]
+				if strings.Contains(text, "Peach-472") {
+					if decision == "" || calls.Load() != 1 {
+						t.Fatal("unapproved result streamed")
+					}
+					streamed = true
+				}
+			case <-time.After(300 * time.Millisecond):
+			}
+			page, err := s.store.filteredInteractionHistory(t.Context(), pid, root.TraceID, "", a.ID, u, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, x := range page.Interactions {
+				if x.Approval != nil && x.Action == "request" && decision == "" {
+					if x.Approval.Tool != "lookup" || x.Conversation != name || calls.Load() != 0 {
+						t.Fatal("wrong or premature approval")
+					}
+					decision = x.ID
+					for _, v := range []struct {
+						choice string
+						code   int
+					}{{"approve", 200}, {"reject", 409}} {
+						chatRequest(t, s, pid, a.ID, u, "requests", "", systemJSON(spec.Answer{ID: x.ID, Decision: v.choice}), v.code)
+					}
+				}
+				if x.Action == "reply" && x.Parent == root.ID {
+					if decision == "" || !strings.Contains(x.Message, "Peach-472") || calls.Load() != 1 {
+						t.Fatalf("approval=%v calls=%d correct result=%v", decision != "", calls.Load(), strings.Contains(x.Message, "Peach-472"))
+					}
+					if !streamed {
+						t.Fatal("no live result after approval")
+					}
+					t.Log(model, "approved once, resumed, streamed and delivered result")
+					return
+				}
+			}
+		}
+		t.Fatal("missing approval or final reply", decision != "", calls.Load())
+	}
 	name := newTestChat(t, s, pid, a.ID, u, "Memo")
 	root := oneInteraction(t, s, pid, interactionActor{user: u}, spec.Input{Action: "receive", Key: "live", Agent: alias, Conversation: name, Message: "Draft a two word memo for the meeting. Ask me which day first using system_request to @owner. Include the chosen day in the final memo."})
 	other := newTestChat(t, s, pid, a.ID, u, "Independent")
+	watch, done := s.chatStreams.watch(previewOwner{pid, u})
+	defer done()
 	var question, second string
+	var previews int
+	second = oneInteraction(t, s, pid, interactionActor{user: u}, spec.Input{Action: "receive", Key: "parallel", Agent: alias, Conversation: other, Message: "Meeting day is Friday. Write 20 separate, numbered, short one-line agenda items about Friday, starting with the word Friday, using system_reply. No question needed."}).ID
 	var firstOK, secondOK bool
 	deadline := time.Now().Add(120 * time.Second)
 	for time.Now().Before(deadline) {
-		time.Sleep(time.Second)
+		select {
+		case <-watch:
+			if text := s.chatStreams.snapshots(previewOwner{pid, u}, a.ID, other)[second]; text != "" {
+				if strings.Contains(strings.ToLower(text), "tuesday") {
+					t.Fatal("crossed streams")
+				}
+				previews++
+			}
+			if len(s.chatStreams.snapshots(previewOwner{pid, u + 1}, a.ID, other)) != 0 || s.chatStreams.snapshots(previewOwner{pid, u}, a.ID, name)[second] != "" {
+				t.Fatal("private preview leaked")
+			}
+		case <-time.After(300 * time.Millisecond):
+		}
 		h, err := s.store.filteredInteractionHistory(t.Context(), pid, "", "", a.ID, u, name)
 		if err != nil {
 			t.Fatal(err)
@@ -137,7 +265,7 @@ func TestNativeChatRealCodex(t *testing.T) {
 			}
 			if x.Action == "request" && x.To == spec.Owner && question == "" {
 				question = x.ID
-				second = oneInteraction(t, s, pid, interactionActor{user: u}, spec.Input{Action: "receive", Key: "parallel", Agent: alias, Conversation: other, Message: "Meeting day is Friday. Reply now to this request with exactly Friday using system_reply. No question needed."}).ID
+
 				chatRequest(t, s, pid, a.ID, u, "requests", "", systemJSON(spec.Answer{ID: x.ID, Message: "Tuesday"}), 200)
 			}
 			if x.Action == "reply" && x.Parent == root.ID {
@@ -166,6 +294,10 @@ func TestNativeChatRealCodex(t *testing.T) {
 			}
 		}
 		if firstOK && secondOK {
+			t.Log("verified live snapshots", previews)
+			if previews < 2 {
+				t.Fatal("no progressive answer")
+			}
 			t.Log(model, "question answered and both replies received in their original conversations")
 			return
 		}
@@ -231,7 +363,7 @@ func TestNativeInboxDecisions(t *testing.T) {
 func TestNativeChatApprovalRace(t *testing.T) {
 	s, pid, _, a, _, _ := runtimeFixture(t)
 	name := newTestChat(t, s, pid, a.ID, 1, "Delivery")
-	oneInteraction(t, s, pid, interactionActor{user: 1}, spec.Input{Agent: "manager", Action: "receive", Conversation: name, Message: "Check labels", Key: "labels"})
+	root := oneInteraction(t, s, pid, interactionActor{user: 1}, spec.Input{Agent: "manager", Action: "receive", Conversation: name, Message: "Check labels", Key: "labels"})
 	actor := interactionActor{agent: a, thread: talkThread(name)}
 	ask := func() (bool, error) {
 		return s.requireApproval(t.Context(), pid, actor, toolRules{kind: policyConnection, id: 1, name: "Printer"}, spec.Owner, "print", map[string]any{"labels": 7})
@@ -252,6 +384,7 @@ func TestNativeChatApprovalRace(t *testing.T) {
 	if fresh, err := ask(); fresh || err == nil {
 		t.Fatal("reading must leave the approval pending")
 	}
+	chatRequest(t, s, pid, a.ID, 1, "requests", "", systemJSON(map[string]any{"id": q.ID, "dismiss": true}), 400)
 	chatRequest(t, s, pid, a.ID, 2, "requests", "", systemJSON(spec.Answer{ID: q.ID, Decision: "approve"}), 403)
 	start := make(chan struct{})
 	result := make(chan int, 2)
@@ -290,6 +423,13 @@ func TestNativeChatApprovalRace(t *testing.T) {
 	if decision.ID != q.ID || decision.DecidedBy != 1 || decision.DecidedAt == "" || decision.Conversation != name || string(decision.Status) != map[string]string{"approve": "approved", "reject": "rejected"}[answers[0].Decision] {
 		t.Fatal(decision, answers)
 	}
+	remove := systemJSON(map[string]any{"action": "delete", "conversation": name, "confirm": true})
+	chatRequest(t, s, pid, a.ID, 1, "conversations", "", remove, 409)
+	oneInteraction(t, s, pid, actor, spec.Input{Action: "reply", Parent: root.ID, Message: "Checked", Key: "checked"})
+	chatRequest(t, s, pid, a.ID, 1, "conversations", "", remove, 200)
+	if after := chatRequest(t, s, pid, a.ID, 1, "approvals", "", "", 200); !strings.Contains(after, decision.ID) {
+		t.Fatal("lost approval", after)
+	}
 }
 
 func TestNativeChatReadPositionAndValidation(t *testing.T) {
@@ -314,4 +454,232 @@ func TestNativeChatReadPositionAndValidation(t *testing.T) {
 	if json.Unmarshal([]byte(raw), &list) != nil || len(list) != 2 || list[0].Unread != 1 {
 		t.Fatal(raw)
 	}
+}
+
+func TestNativeHelperRealCodex(t *testing.T) {
+	requireRealLLMTests(t)
+	core := findCoreBinary(t)
+	token, account := proactivityCodexCredentials(t)
+	model := os.Getenv("APTEVA_CHAT_MODEL")
+	if model == "" {
+		model = "gpt-6.2-sol"
+	}
+	state := map[string]any{"auth": map[string]any{"type": providerAuthTypeDeviceCode, "provider": openAICodexAuthProvider, "mode": "chatgpt", "source": "env"}, "credentials": map[string]any{"access_token": token}, "account": map[string]any{"chatgpt_account_id": account}, "runtime": map[string]any{"base_url": openAICodexBackendAPIBaseURL}, "model_large": model, "model_medium": model, "model_small": model}
+	s, u, _ := setupRealServerWithProviderState(t, core, "Planner", "Prepare short memos. When a date is missing use system_request to ask @owner which day, wait for their reply and then use system_reply on the original receive with the chosen day. Never take external actions.", 15, "llm", "OpenAI Codex", state)
+	s.agents.AuthorizeMCPConfig = s.authorizeRuntimeMCPs
+	p, e := s.store.CreateProject(u, "Native chats", "", "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	pid := p.ID
+	configureRealAptevaServerGateway(t, s)
+	s.dbPath = filepath.Join(s.dataDir, "apteva.db")
+	ensureDefaultHelper(t, s, u)
+	a, e := s.store.GetPlatformHelper(u)
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { s.agents.Stop(a.ID) })
+	if !waitForCoreListening(s.agents.GetPort(a.ID), 30*time.Second) {
+		t.Fatal("helper not running")
+	}
+	for i, text := range []string{"Reply with the single word Apricot. No external actions.", "Please create a writing assistant called Plum for me. Show me an editable draft first. After I confirm, create it using my edits."} {
+		c := ""
+		if i > 0 {
+			c = newTestChat(t, s, pid, a.ID, u, "Writing")
+		}
+		root := oneInteraction(t, s, pid, interactionActor{user: u, expectedTarget: a.ID}, spec.Input{Action: "receive", Agent: helperAddress(a.ID), Conversation: c, Key: []string{"fruit", "writer"}[i], Message: text})
+		var ok bool
+		var reviewed string
+		for until := time.Now().Add(150 * time.Second); time.Now().Before(until) && !ok; {
+			time.Sleep(time.Second)
+			h, err := s.store.filteredInteractionHistory(t.Context(), pid, root.TraceID, "", a.ID, u, c, u)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, x := range h.Interactions {
+				if i == 1 && reviewed == "" && x.Action == "request" && x.Parent == root.ID && x.SenderID == a.ID && isProposal(x.Data["card"]) {
+					reviewed = x.ID
+					for version, action := range []string{"dismiss", "reopen"} {
+						if _, e := s.commitReview(t.Context(), pid, u, x.ID, reviewChange{Action: action, Version: version}); e != nil {
+							t.Fatal(e)
+						}
+					}
+					var n int
+					if e := s.store.dbQueryRow("SELECT COUNT(*) FROM agents WHERE project_id=?", pid).Scan(&n); e != nil || n != 0 {
+						t.Fatal("created before confirmation", n, e)
+					}
+					_, e = s.answerOwner(t.Context(), pid, interactionActor{user: u}, spec.Answer{ID: x.ID, Message: systemJSON(cardResponse{Action: "create_agent", Version: 2, Values: map[string]string{"name": "Plum Revised", "instructions": "Write clear short memos."}})}, false)
+					if e != nil {
+						t.Fatal(e)
+					}
+					t.Log("verified dismissal, reopen and edited reply")
+				}
+				if x.Action == "reply" && x.Parent == root.ID && x.SenderID == a.ID && x.Conversation == c {
+					if i == 0 && !strings.Contains(strings.ToLower(x.Message), "apricot") {
+						t.Fatal("wrong response")
+					}
+					if i == 1 {
+						var created int64
+						e := s.store.dbQueryRow(`SELECT a.id FROM agent_creation_keys k JOIN agents a ON a.id=k.agent_id WHERE k.project_id=? AND k.idempotency_key=? AND a.name=?`, pid, "review-"+reviewed, "Plum Revised").Scan(&created)
+						if e != nil || reviewed == "" || x.Data["created_agent"] == nil {
+							var claimed int
+							_ = s.store.dbQueryRow(`SELECT coalesce(json_extract(state,'$.review.claimed'),0) FROM system_interactions WHERE id=?`, reviewed).Scan(&claimed)
+							t.Fatalf("missing reviewed creation: %v, claimed=%d, Helper said %s", e, claimed, x.Message)
+						}
+						t.Cleanup(func() { s.agents.Stop(created) })
+						actual, err := s.store.GetAgentByID(created)
+						if err != nil || !strings.Contains(actual.Directive, "Write clear short memos.") || actual.Mode != "cautious" || !waitForCoreListening(s.agents.GetPort(created), 15*time.Second) {
+							t.Fatal("the reviewed agent did not start with the edited instructions and restricted mode", err)
+						}
+					}
+					ok = true
+				}
+			}
+		}
+		if !ok {
+			t.Fatalf("no response for %d", i)
+		}
+		t.Logf("verified Helper reply %d via %s", i, model)
+	}
+}
+
+func TestNativeHelperPrivacy(t *testing.T) {
+	s, pid, _, _, _, _ := runtimeFixture(t)
+	a, err := s.store.GetOrCreatePlatformHelper(1, "Chat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	setPlatformHelperActivated(a, true)
+	if err := s.store.UpdateAgent(a); err != nil {
+		t.Fatal(err)
+	}
+	c := newTestChat(t, s, pid, a.ID, 1, "Private")
+	in := spec.Input{Agent: helperAddress(a.ID), Action: "receive", Conversation: c, Message: "unique personal input", Key: "personal"}
+	chatRequest(t, s, pid, a.ID, 2, "interactions", "", systemJSON(in), 403)
+	chatRequest(t, s, pid, a.ID, 2, "conversations", "", "", 403)
+	root := oneInteraction(t, s, pid, interactionActor{user: 1, expectedTarget: a.ID}, in)
+	a.ProjectID = pid
+	actor := interactionActor{agent: a, thread: helperThread(pid, c), user: 1}
+	question := oneInteraction(t, s, pid, actor, spec.Input{Action: "request", Parent: root.ID, To: spec.Owner, Key: "ask", Message: "unique personal question"})
+	for _, op := range []string{"interactions", "requests"} {
+		for _, viewer := range []int64{1, 2} {
+			raw := chatRequest(t, s, pid, a.ID, viewer, op, "", "", 200)
+			if strings.Contains(raw, question.Message) != (viewer == 1) {
+				t.Fatalf("viewer %d %s: %s", viewer, op, raw)
+			}
+		}
+	}
+	if s.nativeHelperScope(a, pid, actor.thread) != nil || s.nativeHelperScope(a, pid, helperThread(pid, "another")) == nil {
+		t.Fatal("untrusted Helper thread scope")
+	}
+	skip := oneInteraction(t, s, pid, actor, spec.Input{Action: "request", Parent: root.ID, To: spec.Owner, Key: "skip", Message: "Skip this one?", Choices: []string{"Yes", "No"}})
+	dismiss := systemJSON(map[string]any{"id": skip.ID, "dismiss": true})
+	chatRequest(t, s, pid, a.ID, 2, "requests", "", dismiss, 403)
+	chatRequest(t, s, pid, a.ID, 1, "requests", "", systemJSON(map[string]any{"id": skip.ID, "dismiss": true, "message": "Yes"}), 400)
+	for range 2 {
+		chatRequest(t, s, pid, a.ID, 1, "requests", "", dismiss, 200)
+	}
+	if open := chatRequest(t, s, pid, a.ID, 1, "requests", "", "", 200); strings.Contains(open, skip.ID) || !strings.Contains(open, question.ID) {
+		t.Fatal(open)
+	}
+	chatRequest(t, s, pid, a.ID, 1, "requests", "", systemJSON(spec.Answer{ID: skip.ID, Message: "Late answer"}), 409)
+	var replies int
+	if err := s.store.dbQueryRow("SELECT count(*) FROM system_interactions WHERE project_id=? AND parent_id=? AND action='reply'", pid, skip.ID).Scan(&replies); err != nil || replies != 0 {
+		t.Fatal(err, replies)
+	}
+	answer := systemJSON(spec.Answer{ID: question.ID, Message: "private answer"})
+	chatRequest(t, s, pid, a.ID, 2, "requests", "", answer, 403)
+	chatRequest(t, s, pid, a.ID, 1, "requests", "", answer, 200)
+	chatRequest(t, s, pid, a.ID, 1, "requests", "", systemJSON(map[string]any{"id": question.ID, "dismiss": true}), 409)
+	for _, user := range []int64{1, 2} {
+		raw := chatRequest(t, s, pid, a.ID, user, "requests", "&answered=1", "", 200)
+		if strings.Contains(raw, "private answer") != (user == 1) {
+			t.Fatal("wrong Helper answer visibility", raw)
+		}
+	}
+	if _, err := s.interact(t.Context(), pid, interactionActor{agent: a, thread: helperThread("another", c), user: 1}, spec.Input{Action: "reply", Parent: root.ID, Message: "wrong thread", Key: "wrong"}); err == nil {
+		t.Fatal("cross-project reply accepted")
+	}
+}
+
+func TestNativeChatReset(t *testing.T) {
+	s, pid, _, a, _, _ := runtimeFixture(t)
+	old := newTestChat(t, s, pid, a.ID, 1, "Memo")
+	other := newTestChat(t, s, pid, a.ID, 1, "Other")
+	send := func(c, text string, uid int64) spec.Interaction {
+		x := oneInteraction(t, s, pid, interactionActor{user: uid, expectedTarget: a.ID}, spec.Input{Agent: "manager", Action: "receive", Conversation: c, Message: text, Key: text})
+		thread := "main"
+		if c != "" {
+			thread = talkThread(c)
+		}
+		oneInteraction(t, s, pid, interactionActor{agent: a, thread: thread}, spec.Input{Action: "reply", Parent: x.ID, Message: "response", Key: "reply" + text})
+		return x
+	}
+	first := send(old, "old secret", 1)
+	send(other, "untouched", 1)
+	send("", "first person's general", 1)
+	send("", "second person's general", 2)
+	reset := func(name, action string, uid int64, want int) string {
+		raw := chatRequest(t, s, pid, a.ID, uid, "conversations", "", systemJSON(map[string]any{"conversation": name, "action": action, "confirm": true}), want)
+		var out chatSummary
+		if want == 200 && json.Unmarshal([]byte(raw), &out) != nil {
+			t.Fatal(raw)
+		}
+		return out.Conversation
+	}
+	for _, action := range []string{"clear", "delete"} {
+		chatRequest(t, s, pid, a.ID, 1, "conversations", "", systemJSON(map[string]string{"conversation": old, "action": action}), 400)
+	}
+	reset(old, "delete", 2, 403)
+	next := reset(old, "clear", 1, 200)
+	if next == old || !strings.HasPrefix(next, chatPrefix) {
+		t.Fatal(next)
+	}
+	if _, err := s.store.interaction(pid, first.ID); err == nil {
+		t.Fatal("old private message retained")
+	}
+	if _, err := s.interact(t.Context(), pid, interactionActor{user: 1, expectedTarget: a.ID}, spec.Input{Agent: "manager", Action: "receive", Conversation: old, Message: "late", Key: "late"}); err == nil {
+		t.Fatal("retired chat reopened")
+	}
+	list := func(uid int64, q string) string {
+		return chatRequest(t, s, pid, a.ID, uid, "conversations", "&q="+q, "", 200)
+	}
+	if body := list(1, ""); strings.Contains(body, old) || !strings.Contains(body, next) || !strings.Contains(body, "Memo") || !strings.Contains(body, other) {
+		t.Fatal(body)
+	}
+	if body := list(1, "untouched"); !strings.Contains(body, other) {
+		t.Fatal(body)
+	}
+	fresh := send(next, "fresh", 1)
+	v, e := s.store.interaction(pid, fresh.ID)
+	if e != nil || v.recipientThread != talkThread(next) || v.recipientThread == talkThread(old) {
+		t.Fatal(v, e)
+	}
+	reset(next, "delete", 1, 200)
+	if body := list(1, ""); strings.Contains(body, next) || strings.Contains(body, "Memo") {
+		t.Fatal(body)
+	}
+	general := reset("", "clear", 1, 200)
+	if !strings.HasPrefix(general, chatPrefix) {
+		t.Fatal(general)
+	}
+	if body := list(2, "second"); !strings.Contains(body, `"conversation":""`) {
+		t.Fatal(body)
+	}
+	if _, err := s.interact(t.Context(), pid, interactionActor{user: 1, expectedTarget: a.ID}, spec.Input{Agent: "manager", Action: "receive", Message: "late", Key: "stale"}); err == nil {
+		t.Fatal("retired main chat reopened")
+	}
+	send(general, "clean general", 1)
+	// Clearing General must not disable creating work outside of Chat.
+	work := oneInteraction(t, s, pid, interactionActor{user: 1, expectedTarget: a.ID}, spec.Input{Agent: "manager", Action: "receive", Title: "Separate task", Message: "Outside Chat", Key: "independent-work"})
+	if work.WorkID == "" {
+		t.Fatal("standalone work was not created")
+	}
+	reset(other, "delete", 1, 200)
+	last := reset(general, "delete", 1, 200)
+	if last == "" || last == general || !strings.HasPrefix(last, chatPrefix) {
+		t.Fatal("expected an empty chat after removing the last one", last)
+	}
+	send(last, "still usable", 1)
 }

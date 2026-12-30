@@ -75,7 +75,7 @@ func TestDashboardHomeSurfaceResolvesNativeAppsAndPortableLayout(t *testing.T) {
 	if len(tasks.ProjectSurfaces) != 1 || tasks.ProjectSurfaces[0].ID != "tasks" {
 		t.Fatalf("tasks project surfaces=%+v", tasks.ProjectSurfaces)
 	}
-	if !builtins["native:agent-activity"] || !builtins["native:usage"] || !builtins["native:activity"] || builtins["native:inbox"] {
+	if !builtins["native:agent-activity"] || !builtins["native:usage"] || !builtins["native:activity"] || !builtins["native:inbox"] {
 		t.Fatalf("builtins=%+v", builtins)
 	}
 }
@@ -106,7 +106,7 @@ func TestDashboardHomeSurfaceKeepsExplicitEmptyLayout(t *testing.T) {
 func TestDashboardHomeSurfacePreservesExplicitLayoutWithoutMergingDefaults(t *testing.T) {
 	document := json.RawMessage(`{"projects":{"project-a":{"slots":{"dashboard.home":["native:inbox",{"id":"tasks","component":"tasks:overview","size":"full"}]}}}}`)
 	got := resolvedDashboardHomeLayout(document, "project-a")
-	if len(got) != 1 || got[0].Component != "tasks:overview" || got[0].Size != "full" {
+	if len(got) != 2 || got[0].Component != "native:inbox" || got[1].Component != "tasks:overview" || got[1].Size != "full" {
 		t.Fatalf("layout=%+v", got)
 	}
 }

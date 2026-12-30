@@ -2024,6 +2024,10 @@ func (s *Server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body.IdempotencyKey = strings.TrimSpace(body.IdempotencyKey)
+	if strings.HasPrefix(body.IdempotencyKey, "helper-chat-") {
+		http.Error(w, "reserved key", 400)
+		return
+	}
 	if len(body.IdempotencyKey) > 256 || strings.ContainsAny(body.IdempotencyKey, "\r\n\x00") {
 		http.Error(w, "idempotency_key must be at most 256 bytes and contain no control separators", http.StatusBadRequest)
 		return

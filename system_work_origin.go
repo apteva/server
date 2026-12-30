@@ -119,6 +119,9 @@ func (s *Server) beginWork(ctx context.Context, pid string, actor interactionAct
 // Track a commitment on its existing trace. Do not redeliver the prompt or
 // turn a pending question into a delegation.
 func (s *Server) trackInput(ctx context.Context, pid string, actor interactionActor, in spec.WorkUpdate, x interactionRow) (spec.WorkItem, error) {
+	if strings.HasPrefix(x.To, helperPrefix) {
+		return spec.WorkItem{}, deniedRoute()
+	}
 	title := in.Title
 	if title == "" {
 		title = titleOf(x.Message)

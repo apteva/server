@@ -81,21 +81,14 @@ func TestPlatformHelperActivationChecksRequirementsBeforeCreatingRow(t *testing.
 	if _, err := s.store.CreateProvider(user.ID, 0, "llm", "OpenAI", encrypted); err != nil {
 		t.Fatal(err)
 	}
-	withoutConversations := httptest.NewRecorder()
-	s.handlePlatformHelperActivate(withoutConversations, helperLifecycleRequest(http.MethodPost, "/platform/helper/activate", user.ID, `{}`))
-	if withoutConversations.Code != http.StatusConflict || !strings.Contains(withoutConversations.Body.String(), "conversations_required") {
-		t.Fatalf("without Conversations status=%d body=%s", withoutConversations.Code, withoutConversations.Body.String())
+	s.platformHelperStarter = func(id int64) (*Agent, error) { return s.store.GetPlatformHelper(id) }
+	ensureDefaultHelper(t, s, user.ID)
+	if _, err := s.store.GetPlatformHelper(user.ID); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := s.store.GetPlatformHelper(user.ID); err != sql.ErrNoRows {
-		t.Fatalf("failed Conversations check created a Helper row: %v", err)
-	}
-	installAttempt := httptest.NewRecorder()
-	s.handlePlatformHelperActivate(installAttempt, helperLifecycleRequest(http.MethodPost, "/platform/helper/activate", user.ID, `{"install_conversations":true}`))
-	if installAttempt.Code != http.StatusForbidden || !strings.Contains(installAttempt.Body.String(), "admin_required") {
-		t.Fatalf("non-admin install status=%d body=%s", installAttempt.Code, installAttempt.Body.String())
-	}
-	if _, err := s.store.GetPlatformHelper(user.ID); err != sql.ErrNoRows {
-		t.Fatalf("failed admin check created a Helper row: %v", err)
+	var n int
+	if err := s.store.db.QueryRow("SELECT COUNT(*) FROM app_installs").Scan(&n); err != nil || n != 0 {
+		t.Fatal(n, err)
 	}
 }
 
@@ -127,7 +120,7 @@ func TestPlatformHelperDeactivatePreservesRowAndDisablesLazyStart(t *testing.T) 
 	}
 }
 
-func TestPlatformHelperActivationBindsConversationsAndIsIdempotent(t *testing.T) {
+func TestPlatformHelperActivationIgnoresConversationsAndIsIdempotent(t *testing.T) {
 	s := newTestServer(t)
 	userID := ensureTestAdmin(t, s)
 	encrypted, err := Encrypt(s.secret, `{"api_key":"test"}`)
@@ -159,7 +152,7 @@ func TestPlatformHelperActivationBindsConversationsAndIsIdempotent(t *testing.T)
 		return status
 	}
 	first := activate()
-	if !first.Activated || first.ConversationsInstallID != installID || first.Agent == nil {
+	if !first.Activated || first.Agent == nil {
 		t.Fatalf("activation status=%+v", first)
 	}
 	helper, err := s.store.GetPlatformHelper(userID)
@@ -170,20 +163,20 @@ func TestPlatformHelperActivationBindsConversationsAndIsIdempotent(t *testing.T)
 	if err := s.store.db.QueryRow(`SELECT id FROM mcp_servers WHERE upstream_id=?`, appMCPUpstreamID(installID)).Scan(&mcpServerID); err != nil {
 		t.Fatal(err)
 	}
-	if !containsInt64(helperSelectedGlobalMCPServerIDs(helper), mcpServerID) {
-		t.Fatalf("Helper selected MCPs=%v want Conversations=%d", helperSelectedGlobalMCPServerIDs(helper), mcpServerID)
+	if containsInt64(helperSelectedGlobalMCPServerIDs(helper), mcpServerID) {
+		t.Fatalf("Helper selected MCPs=%v unwanted Conversations=%d", helperSelectedGlobalMCPServerIDs(helper), mcpServerID)
 	}
 	second := activate()
 	if second.Agent == nil || second.Agent.ID != helper.ID {
 		t.Fatalf("second activation created another Helper: first=%d second=%+v", helper.ID, second.Agent)
 	}
 	var bindings int
-	if err := s.store.db.QueryRow(`SELECT COUNT(*) FROM app_agent_bindings WHERE install_id=? AND agent_id=? AND enabled=1`, installID, helper.ID).Scan(&bindings); err != nil || bindings != 1 {
+	if err := s.store.db.QueryRow(`SELECT COUNT(*) FROM app_agent_bindings WHERE install_id=? AND agent_id=? AND enabled=1`, installID, helper.ID).Scan(&bindings); err != nil || bindings != 0 {
 		t.Fatalf("bindings=%d err=%v", bindings, err)
 	}
 }
 
-func TestPlatformHelperMemberUsesSharedConversationsWithoutOtherOwnerCapabilities(t *testing.T) {
+func TestPlatformHelperMemberIgnoresSharedConversationsAndPrivateCapabilities(t *testing.T) {
 	s := newTestServer(t)
 	admin := ensureTestAdmin(t, s)
 	user, _ := s.store.CreateUser("shared-helper-member@test.local", "hash")
@@ -203,15 +196,14 @@ func TestPlatformHelperMemberUsesSharedConversationsWithoutOtherOwnerCapabilitie
 	if err != nil {
 		t.Fatal(err)
 	}
-	ids := helperSelectedGlobalMCPServerIDs(helper)
-	if len(ids) != 1 {
+	if ids := helperSelectedGlobalMCPServerIDs(helper); len(ids) != 0 {
 		t.Fatalf("selected capabilities: %v", ids)
 	}
-	var owner int64
-	s.store.db.QueryRow("SELECT user_id FROM mcp_servers WHERE id=?", ids[0]).Scan(&owner)
-	if owner != admin {
-		t.Fatal("shared install ownership changed")
+	var bridge int64
+	if err := s.store.db.QueryRow("SELECT id FROM mcp_servers WHERE upstream_id=?", appMCPUpstreamID(installID)).Scan(&bridge); err != nil {
+		t.Fatal(err)
 	}
+	ids := []int64{bridge}
 	private, err := s.store.CreateMCPServerExt(MCPServerInput{UserID: admin, Name: "private-provider", Source: "remote", Transport: "http", URL: "https://example.com/mcp"})
 	if err != nil {
 		t.Fatal(err)

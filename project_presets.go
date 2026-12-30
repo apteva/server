@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -102,30 +103,28 @@ const (
 // presets: personal/shared presets remain an exact representation of what the
 // operator authored or captured.
 func applyBundledPresetDefaults(preset ProjectPreset) ProjectPreset {
-	for index := range preset.Agents {
-		if !containsString(preset.Agents[index].Apps, defaultConversationsApp) {
-			preset.Agents[index].Apps = append(preset.Agents[index].Apps, defaultConversationsApp)
-		}
+	for i := range preset.Agents {
+		preset.Agents[i].Apps = slices.DeleteFunc(preset.Agents[i].Apps, func(a string) bool { return a == defaultConversationsApp })
 	}
-
-	dashboard := make([]string, 0, len(preset.Dashboard)+1)
-	hasConversations := false
-	for _, component := range preset.Dashboard {
-		if component == "native:inbox" {
-			component = defaultConversationsWidget
+	if preset.Layouts != nil {
+		for i := range preset.Layouts.Home {
+			preset.Layouts.Home[i].Component = nativeChatWidget(preset.Layouts.Home[i].Component)
 		}
-		if component == defaultConversationsWidget {
-			if hasConversations {
-				continue
+		for _, list := range preset.Layouts.AgentOverview {
+			for i := range list {
+				list[i].Component = nativeChatWidget(list[i].Component)
 			}
-			hasConversations = true
 		}
-		dashboard = append(dashboard, component)
 	}
-	if !hasConversations {
-		dashboard = append(dashboard, defaultConversationsWidget)
+	for i := range preset.DashboardLayout {
+		preset.DashboardLayout[i].Component = nativeChatWidget(preset.DashboardLayout[i].Component)
 	}
-	preset.Dashboard = dashboard
+	for i := range preset.Dashboard {
+		preset.Dashboard[i] = nativeChatWidget(preset.Dashboard[i])
+	}
+	if !slices.Contains(preset.Dashboard, "native:inbox") {
+		preset.Dashboard = append(preset.Dashboard, "native:inbox")
+	}
 	return preset
 }
 

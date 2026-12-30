@@ -210,6 +210,7 @@ func (p *projectStates) of(project string) (*systemState, error) {
 }
 
 func (s *Server) followUpHandoff(ctx context.Context, scope handoffScope, st *systemState, x openHandoff, now time.Time) error {
+	s.restoreHelper(st, x.project, x.interactionRow)
 	w := x.work
 	switch {
 	case x.Approval != nil:

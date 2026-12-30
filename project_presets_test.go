@@ -77,12 +77,12 @@ func TestProjectPresetCatalogIsVersionedAndContainsFourCategories(t *testing.T) 
 			t.Fatalf("preset %s has no starter agent", preset.ID)
 		}
 		presetApps := projectPresetApps(preset)
-		if !containsString(presetApps, defaultConversationsApp) {
-			t.Fatalf("preset %s is missing the Conversations app: %v", preset.ID, presetApps)
+		if containsString(presetApps, defaultConversationsApp) {
+			t.Fatalf("preset %s requires the Conversations app: %v", preset.ID, presetApps)
 		}
 		for _, agent := range preset.Agents {
-			if !containsString(agent.Apps, defaultConversationsApp) {
-				t.Fatalf("preset %s agent %s is missing Conversations: %v", preset.ID, agent.Key, agent.Apps)
+			if containsString(agent.Apps, defaultConversationsApp) {
+				t.Fatalf("preset %s agent %s requires Conversations: %v", preset.ID, agent.Key, agent.Apps)
 			}
 		}
 		for _, app := range presetApps {
@@ -97,10 +97,10 @@ func TestProjectPresetCatalogIsVersionedAndContainsFourCategories(t *testing.T) 
 		}
 		conversationWidgets := 0
 		for _, component := range preset.Dashboard {
-			if component == "native:inbox" {
-				t.Fatalf("preset %s still exposes the retired native inbox", preset.ID)
+			if strings.HasPrefix(component, "conversations:") {
+				t.Fatalf("legacy widget %s", component)
 			}
-			if component == defaultConversationsWidget {
+			if component == "native:inbox" {
 				conversationWidgets++
 			}
 			if strings.HasPrefix(component, "tasks:") && component != "tasks:task-overview" {
@@ -108,7 +108,7 @@ func TestProjectPresetCatalogIsVersionedAndContainsFourCategories(t *testing.T) 
 			}
 		}
 		if conversationWidgets != 1 {
-			t.Fatalf("preset %s has %d Conversations widgets, want 1: %v", preset.ID, conversationWidgets, preset.Dashboard)
+			t.Fatalf("preset %s has %d native Inbox widgets, want 1: %v", preset.ID, conversationWidgets, preset.Dashboard)
 		}
 	}
 	// Work, development, and business each include a specialist preset.
@@ -274,8 +274,8 @@ func TestProjectPresetApplyUsesNormalAgentContractAndIsIdempotent(t *testing.T) 
 	if !strings.Contains(layout, `"dashboard.home"`) || !strings.Contains(layout, `"native:usage"`) || !strings.Contains(layout, `"native:activity"`) {
 		t.Fatalf("preset dashboard widgets were not applied: %s", layout)
 	}
-	if strings.Contains(layout, `"native:inbox"`) {
-		t.Fatalf("retired inbox widget was applied: %s", layout)
+	if !strings.Contains(layout, `"native:inbox"`) {
+		t.Fatalf("native inbox widget missing: %s", layout)
 	}
 	_, firstLayoutRevision := s.store.GetUserUILayoutWithRevision(1)
 	second := apply()
@@ -308,7 +308,7 @@ func TestMergeProjectPresetDashboardLayoutPreservesExistingWidgets(t *testing.T)
 	}
 	document, revision := s.store.GetUserUILayoutWithRevision(1)
 	got := resolvedDashboardHomeLayout(document, "merge-layout-project")
-	if len(got) != 3 {
+	if len(got) != 4 || got[3].Component != "native:inbox" {
 		t.Fatalf("layout=%+v", got)
 	}
 	if got[0].Component != "custom:overview" || got[0].Settings["mode"] != "mine" || got[1].Component != "native:usage" || got[2].Component != "native:activity" {
@@ -440,19 +440,12 @@ runtime:
 	if status != "running" {
 		t.Fatalf("install status = %q, want running", status)
 	}
-	var conversationsInstallID int64
-	if err := s.store.db.QueryRow(`
-		SELECT i.id FROM app_installs i JOIN apps a ON a.id=i.app_id
-		WHERE a.name='conversations' AND COALESCE(i.project_id,'')='' AND i.status='running'`).
-		Scan(&conversationsInstallID); err != nil {
-		t.Fatalf("Conversations was not installed globally: %v", err)
+	var legacy int
+	if err := s.store.db.QueryRow("SELECT COUNT(*) FROM app_installs i JOIN apps a ON a.id=i.app_id WHERE a.name='conversations'").Scan(&legacy); err != nil || legacy != 0 {
+		t.Fatal(legacy, err)
 	}
-	var conversationsBindings int
-	if err := s.store.db.QueryRow(`SELECT COUNT(*) FROM app_agent_bindings WHERE install_id=? AND enabled=1`, conversationsInstallID).Scan(&conversationsBindings); err != nil || conversationsBindings != 2 {
-		t.Fatalf("Conversations bindings=%d err=%v", conversationsBindings, err)
-	}
-	if layout := string(s.store.GetUserUILayout(1)); !strings.Contains(layout, defaultConversationsWidget) {
-		t.Fatalf("Conversations widget was not added: %s", layout)
+	if layout := string(s.store.GetUserUILayout(1)); !strings.Contains(layout, "native:inbox") || strings.Contains(layout, defaultConversationsWidget) {
+		t.Fatalf("expected native inbox: %s", layout)
 	}
 
 	var result map[string]any
@@ -570,7 +563,7 @@ func TestMissionControlApplyTwice(t *testing.T) {
 			if err = json.Unmarshal([]byte(fresh.Config), &cfg); err != nil {
 				t.Fatal(err)
 			}
-			for _, app := range []string{"missions", "a2a", "storage", "tasks", "conversations"} {
+			for _, app := range []string{"missions", "a2a", "storage", "tasks"} {
 				if !hasMCPName(mcpMaps(cfg["mcp_servers"]), app) {
 					t.Errorf("%s missing %s", a.Name, app)
 				}
@@ -579,9 +572,9 @@ func TestMissionControlApplyTwice(t *testing.T) {
 				t.Errorf("wrong permissions for %s", a.Name)
 			}
 		}
-		layout := string(s.store.GetUserUILayout(1))
-		for _, widget := range []string{"native:live-team", "missions:mission-progress", "conversations:project-conversations", "conversations:inbox-overview"} {
-			if strings.Count(layout, widget) != 1 {
+		layout := systemJSON(resolvedDashboardHomeLayout(s.store.GetUserUILayout(1), project))
+		for _, widget := range []string{"native:live-team", "missions:mission-progress", "native:agent-message", "native:inbox"} {
+			if strings.Count(layout, `"component":"`+widget+`"`) != 1 {
 				t.Errorf("expected one %s in %s", widget, layout)
 			}
 		}

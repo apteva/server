@@ -62,15 +62,15 @@ func (s *Store) ownerRequests(ctx context.Context, pid, run string, agent int64)
 	return s.requestPage(ctx, pid, run, agent, nil, 0, 200)
 }
 
-func (s *Store) requestPage(ctx context.Context, pid, run string, agent int64, addresses []string, after int64, limit int) ([]interactionRow, error) {
+func (s *Store) requestPage(ctx context.Context, pid, run string, agent int64, addresses []string, after int64, limit int, viewer ...int64) ([]interactionRow, error) {
 	rows, err := s.dbQueryContext(ctx, `SELECT `+interactionColumns+` FROM system_interactions
  WHERE project_id=? AND recipient_id=0 AND action='request' AND (?=0 OR sender_id=?)
  AND (`+openQuestion+` OR id IN (SELECT id FROM system_approvals WHERE status='waiting'))
  AND coalesce(json_extract(envelope,'$.simulation_id'),'')=?
  AND NOT EXISTS(SELECT 1 FROM system_interactions r WHERE r.parent_id=system_interactions.id AND r.action='reply')
  AND (sender_id>0 OR json_extract(envelope,'$.install_id') IS NULL OR EXISTS(SELECT 1 FROM app_installs i WHERE i.id=json_extract(envelope,'$.install_id')))
- AND seq>? AND (? OR json_extract(envelope,'$.to') IN (SELECT value FROM json_each(?)))
- ORDER BY seq LIMIT ?`, pid, agent, agent, run, after, addresses == nil, systemJSON(append([]string{}, addresses...)), limit)
+ AND seq>? AND (? OR json_extract(envelope,'$.from') LIKE 'helper:%' OR json_extract(envelope,'$.to') IN (SELECT value FROM json_each(?)))
+`+helperVisibility+` ORDER BY seq LIMIT ?`, pid, agent, agent, run, after, addresses == nil, systemJSON(append([]string{}, addresses...)), helperViewer(viewer), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -90,25 +90,49 @@ func (s *Store) requestPage(ctx context.Context, pid, run string, agent int64, a
 	return out, rows.Err()
 }
 
+// Opening, answering and dismissing a request must respect the same audience.
+func (s *Server) ownerRequestForAction(pid string, actor interactionActor, id string) (interactionRow, *systemState, error) {
+	var none interactionRow
+	x, err := s.store.interaction(pid, id)
+	_, legacy := proposalCard(x)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && (!isOwnerRequest(x) && !legacy || x.SimulationID != actor.runID()) {
+		return none, nil, routeError{404, "unknown request"}
+	}
+	if err != nil {
+		return none, nil, err
+	}
+	st, err := actor.routing(s, pid)
+	if err != nil {
+		return none, nil, err
+	}
+	personal := strings.HasPrefix(x.From, helperPrefix)
+	if personal {
+		if actor.user != x.UserID || actor.sim != nil {
+			return none, nil, deniedRoute()
+		}
+		s.restoreHelper(st, pid, x)
+		if st.alias(x.SenderID) == "" {
+			return none, nil, deniedRoute()
+		}
+	}
+	if actor.agent != nil || actor.user <= 0 || actor.sim == nil && !personal && s.effectiveRoleOnProject(actor.user, pid) != ProjectOwner && !slices.Contains(s.addresses(pid, st.Doc, actor.user), x.To) {
+		return none, nil, routeError{403, "only " + strings.TrimPrefix(x.To, "@") + " or the project owner can answer"}
+	}
+	return x, st, nil
+}
+
 // answerOwner records what a person says and passes it to the agent. Only the
 // person who was asked and a project owner can answer, so one answer never
 // widens what a member may do.
 // viaCard means that the chat delivers the decision itself.
 func (s *Server) answerOwner(ctx context.Context, pid string, actor interactionActor, in spec.Answer, viaCard bool) (spec.Interaction, error) {
 	var none spec.Interaction
-	x, err := s.store.interaction(pid, in.ID)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && (!isOwnerRequest(x) || x.SimulationID != actor.runID()) {
-		return none, routeError{404, "unknown request"}
-	}
+	x, st, err := s.ownerRequestForAction(pid, actor, in.ID)
 	if err != nil {
 		return none, err
 	}
-	st, err := actor.routing(s, pid)
-	if err != nil {
-		return none, err
-	}
-	if actor.agent != nil || actor.user <= 0 || actor.sim == nil && s.effectiveRoleOnProject(actor.user, pid) != ProjectOwner && !slices.Contains(s.addresses(pid, st.Doc, actor.user), x.To) {
-		return none, routeError{403, "only " + strings.TrimPrefix(x.To, "@") + " or the project owner can answer"}
+	if x.Approval == nil && in.Decision != "" {
+		return none, invalidRoute("only an approval takes a decision")
 	}
 	withdrawn := x.Status == spec.StatusCancelled
 	if x.Approval != nil {
@@ -122,6 +146,20 @@ func (s *Server) answerOwner(ctx context.Context, pid string, actor interactionA
 		return none, routeError{409, "this request was cancelled"}
 	}
 	in.Message = strings.TrimSpace(in.Message)
+	if isAppQuestion(x) && x.Data["card"] != nil {
+		if err := s.checkAppQuestion(pid, x.InstallID, x); err != nil {
+			return none, err
+		}
+	}
+	var submission cardResponse
+	if x.Data["card"] != nil {
+		_ = json.Unmarshal([]byte(in.Message), &submission)
+	}
+	responseVersion := submission.Version
+	response, err := cardAnswer(x, &in)
+	if err != nil {
+		return none, err
+	}
 	budget, isBudget := budgetOfRequest(x)
 	switch {
 	case isBudget && in.Message == continueBudget && !slices.Contains(x.Choices, continueBudget):
@@ -140,6 +178,17 @@ func (s *Server) answerOwner(ctx context.Context, pid string, actor interactionA
 	reply := interactionRow{Interaction: spec.Interaction{SimulationID: x.SimulationID, ID: rand.Text(), TraceID: x.TraceID, Revision: st.Revision, Action: "reply",
 		From: x.To, To: x.From, Conversation: x.Conversation, Urgent: x.Urgent, Parent: x.ID, RecipientID: x.SenderID, UserID: actor.user, Message: in.Message, Decision: in.Decision, WorkID: x.WorkID, Choice: chosen(x.Choices, in.Message), InstallID: questionInstall(x), Outcome: "completed", CreatedAt: systemNow()},
 		senderThread: "main", recipientThread: x.senderThread, key: "answer-" + x.ID, digest: systemDigest(in)}
+	if response != nil {
+		reply.Data = response
+		reply.Choice = response["action"].(string)
+		reply.digest = systemDigest([]any{in, response})
+		if _, ok := proposalCard(x); ok {
+			reply.then = func(tx *sql.Tx) error {
+				_, e := changeReview(tx, pid, actor.user, x.ID, reviewChange{Action: "answer", Choice: reply.Choice, Version: responseVersion}, nil)
+				return e
+			}
+		}
+	}
 	if x.Approval != nil {
 		status := spec.ApprovalApproved
 		if in.Decision == "reject" {
@@ -186,11 +235,52 @@ func (s *Server) answerOwner(ctx context.Context, pid string, actor interactionA
 
 func (s *Server) handleOwnerRequests(w http.ResponseWriter, r *http.Request, pid string, uid int64) {
 	if r.Method == http.MethodPost {
-		var in spec.Answer
-		if !decodeInteraction(w, r, &in) {
+		var body struct {
+			spec.Answer
+			Review  *reviewChange `json:"review"`
+			Dismiss bool          `json:"dismiss"`
+		}
+		if !decodeInteraction(w, r, &body) {
 			return
 		}
-		v, err := s.answerOwner(r.Context(), pid, interactionActor{user: uid}, in, false)
+		if body.Dismiss {
+			if body.Review != nil || body.Message != "" || body.Decision != "" {
+				writeRouteError(w, invalidRoute("choose one action"))
+				return
+			}
+			x, st, err := s.ownerRequestForAction(pid, interactionActor{user: uid}, body.ID)
+			if err == nil && x.Approval != nil {
+				err = invalidRoute("approve or reject this tool call")
+			}
+			if err == nil && x.Status != spec.StatusCancelled {
+				if _, proposal := proposalCard(x); proposal {
+					err = invalidRoute("review this proposal with its version")
+				} else {
+					err = s.dismissQuestion(r.Context(), st, pid, x, uid)
+				}
+			}
+			if err != nil {
+				writeRouteError(w, err)
+				return
+			}
+			x.Status, x.Problem = spec.StatusCancelled, ""
+			writeJSON(w, x.Interaction)
+			return
+		}
+		if body.Review != nil {
+			if body.Decision != "" || body.Message != "" {
+				writeRouteError(w, invalidRoute("choose one action"))
+				return
+			}
+			v, e := s.reviewProposal(r, pid, uid, body.ID, *body.Review)
+			if e != nil {
+				writeRouteError(w, e)
+				return
+			}
+			writeJSON(w, v)
+			return
+		}
+		v, err := s.answerOwner(r.Context(), pid, interactionActor{user: uid}, body.Answer, false)
 		if err != nil {
 			writeRouteError(w, err)
 			return
@@ -212,15 +302,35 @@ func (s *Server) handleOwnerRequests(w http.ResponseWriter, r *http.Request, pid
 		return
 	}
 	if r.URL.Query().Get("answered") == "1" {
-		s.answeredRequests(w, r, pid, own, after)
+		s.answeredRequests(w, r, pid, own, after, uid)
 		return
 	}
-	rows, err := s.store.requestPage(r.Context(), pid, "", 0, own, after, 201)
+	rows, err := s.store.requestPage(r.Context(), pid, "", 0, own, after, 201, uid)
 	if err != nil {
 		writeRouteError(w, err)
 		return
 	}
-	out := spec.Requests{Requests: []spec.Interaction{}}
+	out := struct {
+		Requests  []spec.Interaction `json:"requests"`
+		Next      string             `json:"next,omitempty"`
+		Alerts    []attentionAlert   `json:"alerts,omitempty"`
+		Proposals []spec.Interaction `json:"proposals,omitempty"`
+	}{Requests: []spec.Interaction{}}
+	if after == 0 && uid > 0 && r.URL.Query().Get("attention") == "1" {
+		out.Alerts, err = s.store.attentionAlerts(r.Context(), pid, uid)
+		if err != nil {
+			writeRouteError(w, err)
+			return
+		}
+		out.Proposals, err = s.store.reviewInbox(r.Context(), pid, uid, own)
+		if err == nil {
+			err = s.decisionAccess(pid, uid, out.Proposals)
+		}
+		if err != nil {
+			writeRouteError(w, err)
+			return
+		}
+	}
 	if len(rows) > 200 {
 		rows = rows[:200]
 		out.Next = strconv.FormatInt(rows[199].seq, 10)
@@ -238,7 +348,7 @@ func (s *Server) handleOwnerRequests(w http.ResponseWriter, r *http.Request, pid
 // showOwnerRequest puts the request in the inbox that agents already use. The
 // request stays valid without it, and the Work page always lists it.
 func (s *Server) showOwnerRequest(pid string, x interactionRow) {
-	if x.SimulationID != "" || x.state.Card != 0 || s.agents == nil {
+	if x.SimulationID != "" || x.state.Card != 0 || s.agents == nil || x.Data["card"] != nil {
 		return
 	}
 	channels := s.agents.GetChannels(x.SenderID)
@@ -399,6 +509,9 @@ func (s *Server) decisionAccess(pid string, uid int64, items []spec.Interaction)
 			addresses = append([]string{}, s.addresses(pid, st.Doc, uid)...)
 		}
 		can := owner || slices.Contains(addresses, x.To)
+		if strings.HasPrefix(x.From, helperPrefix) {
+			can = x.UserID == uid
+		}
 		x.CanAnswer = &can
 	}
 	return nil
@@ -406,7 +519,7 @@ func (s *Server) decisionAccess(pid string, uid int64, items []spec.Interaction)
 
 // Answer history follows the same address rules as pending questions. Use
 // the reply sequence for pagination so delayed replies appear at the top.
-func (s *Server) answeredRequests(w http.ResponseWriter, r *http.Request, pid string, own []string, before int64) {
+func (s *Server) answeredRequests(w http.ResponseWriter, r *http.Request, pid string, own []string, before, uid int64) {
 	type pair struct {
 		Question spec.Interaction `json:"question"`
 		Answer   spec.Interaction `json:"answer"`
@@ -419,8 +532,9 @@ func (s *Server) answeredRequests(w http.ResponseWriter, r *http.Request, pid st
  JOIN system_interactions q ON q.id=a.parent_id AND q.project_id=a.project_id
  WHERE a.project_id=? AND a.action='reply' AND q.action='request' AND q.recipient_id=0
  AND json_extract(q.envelope,'$.simulation_id') IS NULL AND json_extract(q.envelope,'$.approval') IS NULL
- AND (? OR json_extract(q.envelope,'$.to') IN (SELECT value FROM json_each(?)))
- AND (?=0 OR a.seq<?) ORDER BY a.seq DESC LIMIT 51`, pid, own == nil, systemJSON(append([]string{}, own...)), before, before)
+ AND (? OR json_extract(q.envelope,'$.from') LIKE 'helper:%' OR json_extract(q.envelope,'$.to') IN (SELECT value FROM json_each(?)))
+ AND (json_extract(q.envelope,'$.from') NOT LIKE 'helper:%' OR json_extract(q.envelope,'$.user_id')=?)
+ AND (?=0 OR a.seq<?) ORDER BY a.seq DESC LIMIT 51`, pid, own == nil, systemJSON(append([]string{}, own...)), uid, before, before)
 	if err != nil {
 		writeRouteError(w, err)
 		return

@@ -196,7 +196,11 @@ func (s *Server) createWork(ctx context.Context, pid string, actor interactionAc
 	if actor.about != nil {
 		w.Parent, w.TraceID, w.Conversation = actor.about.ID, actor.about.TraceID, actor.about.Conversation
 	}
-	if err := s.store.addWork(&w, workEvent{action: workCreated, who: spec.Owner, user: actor.user, at: actor.now()}); err != nil {
+	by := spec.Owner
+	if actor.reviewedHelper != 0 {
+		by = helperAddress(actor.reviewedHelper)
+	}
+	if err := s.store.addWork(&w, workEvent{action: workCreated, who: by, user: actor.user, at: actor.now()}); err != nil {
 		return none, err
 	}
 	s.notifyWork(w)

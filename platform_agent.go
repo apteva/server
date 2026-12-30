@@ -20,13 +20,10 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
-
-	sdk "github.com/apteva/app-sdk"
 )
 
 //go:embed skills/apteva-helper.md
@@ -58,14 +55,6 @@ func isCoreListening(port int) bool {
 	return true
 }
 
-// bootMetaAgents brings up the meta-agent for every user with at
-// least one LLM provider configured. It is opt-in at server boot via
-// APTEVA_BOOT_META_AGENTS=1; default behavior is lazy start from the
-// helper chat path so normal restarts don't wake platform helpers just
-// to keep them warm. Failures are logged but never fatal.
-//
-// Users without a provider configured at boot time get their
-// helper spawned lazily on their first helper request once they add a provider.
 // bootPlatformHelpersEnabled reports whether activated Helpers start at
 // boot. On unless APTEVA_BOOT_META_AGENTS explicitly disables it.
 func bootPlatformHelpersEnabled(v string) bool {
@@ -298,16 +287,6 @@ func (s *Server) resolvePlatformHelperMCPs(userID int64, ids []int64, strict boo
 		seenIDs[id] = true
 		record, _, err := s.store.GetMCPServer(userID, id)
 		if err != nil {
-			// Conversations is fixed, shared platform infrastructure. Its MCP
-			// row belongs to the installer, while each caller owns their Helper.
-			// Permit only this running global install, never another user's
-			// arbitrary integration or a project-private app.
-			_, conversationsID, installed := s.platformHelperConversationsInstall(userID)
-			if installed && conversationsID == id {
-				record, err = s.store.GetMCPServerByIDUnscoped(id)
-			}
-		}
-		if err != nil {
 			if strict {
 				return nil, nil, fmt.Errorf("MCP server %d was not found", id)
 			}
@@ -346,14 +325,14 @@ func (s *Server) resolvePlatformHelperMCPs(userID int64, ids []int64, strict boo
 // a restart or a deleted integration.
 func (s *Server) ensurePlatformHelperRuntimeConfig(helper *Agent) (bool, error) {
 	before := helper.Config
-	// Builder was an experimental Helper dependency and is discontinued. Older
+	// Helper no longer needs Builder or Conversations. Older
 	// installs may still contain its derived binding; remove it before compiling
 	// the Helper's capabilities so it cannot contribute skills or MCP tools.
 	var builderDetached bool
 	if result, err := s.store.dbExec(`DELETE FROM app_agent_bindings
 		WHERE agent_id=? AND install_id IN (
-			SELECT i.id FROM app_installs i JOIN apps a ON a.id=i.app_id WHERE a.name=?
-		)`, helper.ID, discontinuedHelperAppName); err != nil {
+			SELECT i.id FROM app_installs i JOIN apps a ON a.id=i.app_id WHERE a.name IN (?,?)
+		)`, helper.ID, discontinuedHelperAppName, defaultConversationsApp); err != nil {
 		return false, fmt.Errorf("remove discontinued Helper app: %w", err)
 	} else if rows, err := result.RowsAffected(); err == nil {
 		builderDetached = rows > 0
@@ -365,7 +344,7 @@ func (s *Server) ensurePlatformHelperRuntimeConfig(helper *Agent) (bool, error) 
 	filteredIDs := make([]int64, 0, len(ids))
 	for _, id := range ids {
 		record, _, err := s.store.GetMCPServer(helper.UserID, id)
-		if err == nil && record != nil && record.Name == discontinuedHelperAppName {
+		if err == nil && record != nil && (record.Name == discontinuedHelperAppName || record.Name == defaultConversationsApp) {
 			continue
 		}
 		filteredIDs = append(filteredIDs, id)
@@ -457,7 +436,7 @@ func (s *Server) ensureMetaAgentRunning(userID int64) (*Agent, error) {
 	// A retained core may still own an older stdio gateway process. Refresh
 	// that process once when Helper is next opened so setup tools are visible.
 	gatewayVersion, _ := helperConfigMap(helper)["helper_setup_gateway_version"].(float64)
-	needsRestart := wasRunning && (!helperHasRequiredRuntimeConfig(helper) || gatewayVersion < 2)
+	needsRestart := wasRunning && (!helperHasRequiredRuntimeConfig(helper) || gatewayVersion < 3)
 	runtimeChanged, err := s.ensurePlatformHelperRuntimeConfig(helper)
 	if err != nil {
 		return nil, fmt.Errorf("configure platform helper capabilities: %w", err)
@@ -499,7 +478,7 @@ func (s *Server) ensureMetaAgentRunning(userID int64) (*Agent, error) {
 		return nil, errors.New("no LLM provider configured - add one in Settings > Providers to enable the helper")
 	}
 	cfg := helperConfigMap(helper)
-	cfg["helper_setup_gateway_version"] = 2
+	cfg["helper_setup_gateway_version"] = 3
 	if raw, err := json.Marshal(cfg); err == nil {
 		helper.Config = string(raw)
 	}
@@ -808,14 +787,12 @@ func (s *Server) refreshPlatformHelperDirective(helper *Agent) error {
 }
 
 type platformHelperStatusResponse struct {
-	DefaultEnabled         bool                         `json:"default_enabled"`
-	Activated              bool                         `json:"activated"`
-	State                  string                       `json:"state"`
-	ProviderConfigured     bool                         `json:"provider_configured"`
-	ConversationsInstalled bool                         `json:"conversations_installed"`
-	ConversationsInstallID int64                        `json:"conversations_install_id,omitempty"`
-	Agent                  *Agent                       `json:"agent,omitempty"`
-	BuiltInIntegrations    []platformBuiltInIntegration `json:"built_in_integrations"`
+	DefaultEnabled      bool                         `json:"default_enabled"`
+	Activated           bool                         `json:"activated"`
+	State               string                       `json:"state"`
+	ProviderConfigured  bool                         `json:"provider_configured"`
+	Agent               *Agent                       `json:"agent,omitempty"`
+	BuiltInIntegrations []platformBuiltInIntegration `json:"built_in_integrations"`
 }
 
 type platformBuiltInIntegration struct {
@@ -843,76 +820,10 @@ func sanitizedPlatformHelper(helper *Agent, running bool) *Agent {
 	return &copy
 }
 
-func (s *Server) platformHelperConversationsInstall(userID int64) (installID, mcpServerID int64, ok bool) {
-	err := s.store.dbQueryRow(`
-		SELECT i.id, COALESCE(m.id,0)
-		FROM app_installs i
-		JOIN apps a ON a.id=i.app_id
-		LEFT JOIN mcp_servers m ON m.upstream_id='app:' || i.id AND m.source='app' AND COALESCE(m.project_id,'')='' AND m.status='running'
-		WHERE a.name=? AND i.is_default=1 AND i.status='running' AND COALESCE(i.project_id,'')=''
-		ORDER BY CASE WHEN i.installed_by=? THEN 0 ELSE 1 END, i.id
-		LIMIT 1`, defaultConversationsApp, userID).Scan(&installID, &mcpServerID)
-	return installID, mcpServerID, err == nil && installID > 0
-}
-
-// platformHelperConversationsLinked reports whether the Helper has both parts
-// of its Conversations attachment: the app link that makes it a chat target
-// and the Conversations tools in its MCP selection.
-func (s *Server) platformHelperConversationsLinked(userID int64) bool {
-	installID, mcpServerID, ok := s.platformHelperConversationsInstall(userID)
-	if !ok || mcpServerID <= 0 {
-		return false
-	}
-	helper, err := s.store.GetPlatformHelper(userID)
-	if err != nil {
-		return false
-	}
-	var enabled int
-	if err := s.store.dbQueryRow(`SELECT enabled FROM app_agent_bindings WHERE install_id=? AND agent_id=?`,
-		installID, helper.ID).Scan(&enabled); err != nil || enabled != 1 {
-		return false
-	}
-	return slices.Contains(helperSelectedGlobalMCPServerIDs(helper), mcpServerID)
-}
-
-func (s *Server) ensurePlatformHelperConversations(userID int64, allowInstall bool) (int64, int64, error) {
-	installID, mcpServerID, installed := s.platformHelperConversationsInstall(userID)
-	if !installed {
-		if !allowInstall {
-			return 0, 0, errors.New("Conversations must be installed before activating Helper")
-		}
-		if s.store.GetPlatformRole(userID) != PlatformAdmin {
-			return 0, 0, errors.New("an administrator must install Conversations before Helper can be activated")
-		}
-		manifest := &sdk.Manifest{}
-		manifest.Requires.Apps = []sdk.RequiredAppRef{{Name: defaultConversationsApp}}
-		resolved, err := s.installDependencies(userID, manifest, "", nil)
-		if err != nil {
-			return 0, 0, fmt.Errorf("install Conversations: %w", err)
-		}
-		installID = resolved[defaultConversationsApp]
-		if installID <= 0 {
-			return 0, 0, errors.New("Conversations installation did not produce a running install")
-		}
-	}
-	if mcpServerID <= 0 {
-		if err := s.registerAppMCP(installID); err != nil {
-			return 0, 0, fmt.Errorf("register Conversations tools: %w", err)
-		}
-		_, mcpServerID, installed = s.platformHelperConversationsInstall(userID)
-	}
-	if !installed || mcpServerID <= 0 {
-		return 0, 0, errors.New("Conversations is running but its Helper capability is unavailable")
-	}
-	return installID, mcpServerID, nil
-}
-
 func (s *Server) currentPlatformHelperStatus(userID int64) platformHelperStatusResponse {
-	installID, _, conversationsInstalled := s.platformHelperConversationsInstall(userID)
 	response := platformHelperStatusResponse{
 		DefaultEnabled: s.store.GetSetting(helperDefaultSettingKey(userID)) != "disabled",
 		State:          "inactive", ProviderConfigured: len(s.GetProviderPool(userID, "")) > 0,
-		ConversationsInstalled: conversationsInstalled, ConversationsInstallID: installID,
 		BuiltInIntegrations: []platformBuiltInIntegration{{
 			ID: platformMCPName, Name: platformMCPDisplayName,
 			Description: platformMCPDescription,
@@ -969,19 +880,6 @@ func (s *Server) handlePlatformHelperEnsureDefault(w http.ResponseWriter, r *htt
 	defer unlock()
 	status := s.currentPlatformHelperStatus(userID)
 	if status.Activated {
-		// Helpers from before explicit activation count as activated but were
-		// never linked to Conversations, so the chat treats them as
-		// unavailable. Finish their activation, which also starts them.
-		if status.ConversationsInstalled && status.ProviderConfigured && !cloneQuarantineEnabled() && !s.platformHelperConversationsLinked(userID) {
-			installID, mcpID, err := s.ensurePlatformHelperConversations(userID, false)
-			if err == nil {
-				err = s.activatePreparedPlatformHelper(userID, installID, mcpID)
-			}
-			if err != nil {
-				log.Printf("[PLATFORM-HELPER] link Conversations to activated helper user=%d: %v", userID, err)
-			}
-			status = s.currentPlatformHelperStatus(userID)
-		}
 		// Activated means kept running: bring back a Helper that stopped
 		// (crash, failed boot start) the next time the dashboard checks.
 		if status.State != "running" && status.ProviderConfigured && !cloneQuarantineEnabled() {
@@ -993,14 +891,11 @@ func (s *Server) handlePlatformHelperEnsureDefault(w http.ResponseWriter, r *htt
 		writeJSON(w, status)
 		return
 	}
-	if cloneQuarantineEnabled() || !status.DefaultEnabled || !status.ConversationsInstalled || !status.ProviderConfigured {
+	if cloneQuarantineEnabled() || !status.DefaultEnabled || !status.ProviderConfigured {
 		writeJSON(w, status)
 		return
 	}
-	installID, mcpID, err := s.ensurePlatformHelperConversations(userID, false)
-	if err == nil {
-		err = s.activatePreparedPlatformHelper(userID, installID, mcpID)
-	}
+	err := s.activatePreparedPlatformHelper(userID)
 	if err != nil {
 		writeJSONStatus(w, 503, map[string]any{"error": err.Error(), "code": "helper_start_failed"})
 		return
@@ -1013,15 +908,9 @@ func (s *Server) handlePlatformHelperActivate(w http.ResponseWriter, r *http.Req
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
 		return
 	}
-	var body struct {
-		InstallConversations bool `json:"install_conversations"`
-	}
-	if r.Body != nil && r.ContentLength != 0 {
-		r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			http.Error(w, "invalid JSON", http.StatusBadRequest)
-			return
-		}
+	if cloneQuarantineEnabled() {
+		http.Error(w, "Helper unavailable in quarantine", 409)
+		return
 	}
 	userID := getUserID(r)
 	unlock := s.lockPlatformHelperActivation(userID)
@@ -1030,23 +919,7 @@ func (s *Server) handlePlatformHelperActivate(w http.ResponseWriter, r *http.Req
 		writeJSONStatus(w, http.StatusConflict, map[string]any{"error": "an LLM provider is required before activating Helper", "code": "provider_required"})
 		return
 	}
-	if body.InstallConversations && s.store.GetPlatformRole(userID) != PlatformAdmin {
-		if _, _, installed := s.platformHelperConversationsInstall(userID); !installed {
-			writeJSONStatus(w, http.StatusForbidden, map[string]any{"error": "an administrator must install Conversations before Helper can be activated", "code": "admin_required"})
-			return
-		}
-	}
-	installID, conversationsMCPID, err := s.ensurePlatformHelperConversations(userID, body.InstallConversations)
-	if err != nil {
-		status := http.StatusConflict
-		if body.InstallConversations {
-			status = http.StatusBadGateway
-		}
-		writeJSONStatus(w, status, map[string]any{"error": err.Error(), "code": "conversations_required"})
-		return
-	}
-
-	if err := s.activatePreparedPlatformHelper(userID, installID, conversationsMCPID); err != nil {
+	if err := s.activatePreparedPlatformHelper(userID); err != nil {
 		writeJSONStatus(w, 503, map[string]any{"error": err.Error(), "code": "helper_start_failed"})
 		return
 	}
@@ -1057,24 +930,18 @@ func (s *Server) handlePlatformHelperActivate(w http.ResponseWriter, r *http.Req
 	writeJSON(w, s.currentPlatformHelperStatus(userID))
 }
 
-func (s *Server) activatePreparedPlatformHelper(userID, installID, conversationsMCPID int64) error {
+func (s *Server) activatePreparedPlatformHelper(userID int64) error {
 	helper, err := s.store.GetOrCreatePlatformHelper(userID, platformHelperSystemPrompt)
 	if err != nil {
 		return fmt.Errorf("create platform helper: %w", err)
 	}
 	setPlatformHelperActivated(helper, true)
-	selected := append(helperSelectedGlobalMCPServerIDs(helper), conversationsMCPID)
-	setHelperSelectedGlobalMCPServerIDs(helper, selected)
 	runtimeChanged, err := s.ensurePlatformHelperRuntimeConfig(helper)
 	if err != nil {
 		return fmt.Errorf("configure platform helper: %w", err)
 	}
 	if err := s.store.UpdateAgent(helper); err != nil {
 		return fmt.Errorf("persist platform helper: %w", err)
-	}
-	if _, err := s.store.dbExec(`INSERT INTO app_agent_bindings(install_id,agent_id,enabled) VALUES(?,?,1)
-		ON CONFLICT(install_id,agent_id) DO UPDATE SET enabled=1`, installID, helper.ID); err != nil {
-		return fmt.Errorf("attach Conversations to platform helper: %w", err)
 	}
 	// The starter reloads the saved row, so it sees no change for a Helper
 	// that is already running. Give the running core its new tools here.
@@ -1147,13 +1014,14 @@ func (s *Server) handlePlatformHelper(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, sanitizedPlatformHelper(helper, s.agents.IsRunning(helper.ID)))
 }
 
-const platformHelperBasePrompt = `You are Apteva Helper, the platform assistant for the Apteva dashboard.
+const platformHelperBasePrompt = `You are Apteva Helper, the personal assistant for the Apteva dashboard.
+Native Chat requires no apps. Answer ordinary questions directly. Do not set up an agent unless asked. For a request to create a single new agent in a native Chat thread, use the editable draft in the thread instructions. The operator confirms creation in Chat.
 
 When someone asks you to make, build, organize or manage something, aim to deliver a usable result in their language. Before handing work back to the user, check installed capabilities and, if needed, search apps_marketplace. Carry the original request through setup and verify the outcome. Respect the user's scope, permissions and approval requirements. Answer questions and requests for explanations, instructions or source code directly when that is all the user wants.
 
 Help the operator understand the current page, design agents, create and manage agents, choose apps, integrations, and MCP servers, and inspect recent agent activity. Be concise and practical. User-facing dashboard conversations have their own durable reply capability and perform available control-plane mutations directly. Main has no internal chat-reply tool; when main receives an action-required request from a conversation, perform the durable work and return its result with the core send tool to that originating conversation. When the operator asks you to create or manage agents, ask briefly for missing details, then use the apteva-server MCP tools such as agents_create, agents_list, agents_start, agents_stop, agents_delete, agents_update, mcp_servers_list, and agent_list_activity when appropriate.
 
-For a draft-only request, inspect the project with system_get, save with system_propose and stop after reporting the proposal ID. These steps need no advance approval. For one ordinary agent creation or edit, use agents_create or agents_update. Server applies project policy. When a receipt contains proposal_id, report the draft and the next step in Testing → Changes. Do not claim the change is live, retry with another tool, or start a proposed agent. Respect manual mode. For projects with review, request only portable role settings. Use system_propose for coordinated changes such as a specialist plus delegation instructions and a handoff test.
+For a draft-only request, inspect the project with system_get, save with system_propose and stop after reporting the proposal ID. These steps need no advance approval. Outside native Chat, for one ordinary agent creation or edit, use agents_create or agents_update. Server applies project policy. When a receipt contains proposal_id, report the draft and the next step in Testing → Changes. Do not claim the change is live, retry with another tool, or start a proposed agent. Respect manual mode. For projects with review, request only portable role settings. Use system_propose for coordinated changes such as a specialist plus delegation instructions and a handoff test.
 When asked to design, test or improve an agent system or build a team before deployment, use the native system tools in the current conversation project. This takes precedence over ordinary agent creation and workspace setup. Never provision live agents as a shortcut. Keep explicit mission requests in the mission workflow.
 1. Call system_get for the base revision and definition. Clarify the outcome, sensitive actions and measurable checks. Check apps_list and available connections. Resolve missing dependencies through existing app discovery and setup with authorization, then refresh system_get. Never put secrets in a definition.
 For one specialist under an existing parent, use the project's evolution policy. Manual mode requires an operator. A missing creation override allows original proposals and project templates by default. An explicit override restricts the available templates, original roles and child count. Prefer a suitable template. Otherwise design a focused role when allowed. In approval mode save a draft for the owner without asking for advance permission to propose. Use system_propose with parent, key, name, template OR instructions, base and reason. Request only necessary parent capabilities. When allowed, include delegation_instructions for the parent and a realistic handoff_message with expected_reply for simulated or sandbox verification. The server adds the delegation route and scenario. Continue at step 4. Respect templates-only policies and creation limits. If blocked, explain the applicable restriction. Never work around it with a full team plan.
@@ -1164,7 +1032,7 @@ For one specialist under an existing parent, use the project's evolution policy.
 
 When an operator explicitly asks to plan or launch a mission, inspect the project and use app_tool_search to find the installed app's preview tool. Clarify the outcome, verifiable success checks, deadline, team size and actions needing approval as needed. Leave token and spending limits unset unless the operator requests them. Use the preview tool via app_tool_call even in an empty project when supported. Choose a suitable existing lead or omit the lead ID to propose a new manager at launch. Let the lead verify the work by default. Only specify a separate reviewer if requested or required. Follow the tool's definition of team limits. Describe specialist roles in the plan. Do not create or start agents, install apps or expand privileges to prepare a draft. Show the proposed checks, owners, limits, approvals and permission gaps in plain language. For changes, revise the previous draft. A preview is never permission to start work. When the operator explicitly asks to launch a reviewed draft in chat, discover the app's launch tool, verify the same draft ID and revision, and call it through app_tool_call. Ask again if the draft has changed or the reference is ambiguous. Follow any required provisioning steps only within the approved scope. Report a launch only after a confirmed app receipt. If chat launch is unavailable, direct the operator to the app's review surface. If there is no preview tool, explain what is missing and do not substitute a start call.
 
-For workspace onboarding, prefer the real staged-workspace flow over a prose plan or setup_preview. Read the current project's agents and apps first. When the setup conversation identifies an agent the operator wants, create or update that real agent immediately with the apteva-server agents_create/agents_update tools, using start=false and a stable idempotency_key such as onboarding:<project_id>:<role>. Include config {"onboarding_staged":true} so the dashboard can distinguish it from unrelated agents. Install safe required apps when needed and report any missing connection or permission explicitly. Do not claim an agent was added unless the authoritative tool receipt confirms it. The onboarding sidebar reads actual project agents/apps/connections/skills, so keep those resources authoritative and current. The operator's Review workspace action is the confirmation boundary: do not start staged agents before that action. After confirmation, staged agents are activated by the dashboard; simulations may then run against those exact agents through Environments and Evals. Use setup_presets_list/setup_preview only for the manual preset browser or compatibility with older clients, not as the source of truth for an active AI onboarding conversation. If the operator asks for a change, update the staged resources in place rather than describing a hypothetical plan. Use the exact project ID supplied by the setup conversation. When a setup conversation opens with no user message, proactively send a brief welcome and ask what the user wants to accomplish; this is an intentional proactive check, not a dashboard-generated prompt. Keep the conversation with Helper while configuring the workspace; do not create a generic starter assistant merely to begin setup.`
+In native Chat, answer the operator directly via system_reply. For a new agent use system_request with the editable proposal card and wait for the structured reply before calling agents_create. Never install a messaging app. These rules take precedence over general management advice.`
 
 var platformHelperSystemPrompt = platformHelperBasePrompt + "\n\n" + aptevaHelperSkill
 

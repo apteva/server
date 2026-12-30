@@ -61,7 +61,10 @@ func validDashboardWidgetSize(size string) bool {
 }
 
 var dashboardHomeBuiltins = []dashboardWidgetDefinition{
-	{Component: "native:helper", Kind: "builtin", Label: "Apteva Helper", Description: "Build through the existing Conversations chat widget.", SupportedSizes: dashboardWidgetSizes, DefaultSize: "half"},
+	{Component: "native:inbox", Kind: "builtin", Label: "Inbox", SupportedSizes: dashboardWidgetSizes, DefaultSize: "half"},
+	{Component: "native:approvals", Kind: "builtin", Label: "Approvals", SupportedSizes: dashboardWidgetSizes, DefaultSize: "half"},
+	{Component: "native:work", Kind: "builtin", Label: "Work", SupportedSizes: dashboardWidgetSizes, DefaultSize: "half"},
+	{Component: "native:helper", Kind: "builtin", Label: "Apteva Helper", Description: "Talk to Apteva Helper in native Chat.", SupportedSizes: dashboardWidgetSizes, DefaultSize: "half"},
 	{Component: "native:testing", Kind: "builtin", Label: "Testing", Description: "Latest project evaluation and reliability.", SupportedSizes: []string{"half", "full"}, DefaultSize: "half"},
 	{Component: "native:pending-changes", Kind: "builtin", Label: "Pending changes", Description: "Review pending project proposals.", SupportedSizes: []string{"half", "full"}, DefaultSize: "half"},
 	{Component: "native:agent-message", Kind: "builtin", Label: "Message agent", Description: "Send live requests and inspect agent replies and delegations.", SupportedSizes: dashboardWidgetSizes, DefaultSize: "half", SettingsSchema: map[string]any{"type": "object", "properties": map[string]any{"agent_id": map[string]any{"type": "integer", "minimum": 1, "title": "Pinned agent"}}}},
@@ -301,7 +304,7 @@ func migrateStarterWidgets(widgets []dashboardWidgetInstance) []dashboardWidgetI
 }
 
 func retiredDashboardHomeWidget(component string) bool {
-	return component == "native:inbox"
+	return false
 }
 
 // The permanent installation namespace keeps candidate widget schemas and UI
@@ -371,4 +374,14 @@ func (s *Server) pageWidgetDefinitions(projectID, surface string, global bool) [
 		}
 	}
 	return definitions
+}
+
+func nativeChatWidget(component string) string {
+	switch component {
+	case defaultConversationsWidget:
+		return "native:inbox"
+	case "conversations:agent-conversations", "conversations:project-conversations":
+		return "native:agent-message"
+	}
+	return component
 }

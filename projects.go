@@ -95,10 +95,6 @@ func (s *Server) handleProject(w http.ResponseWriter, r *http.Request) {
 			s.handleProjectMembers(w, r)
 			return
 		}
-		if seg == "setup/helper" {
-			s.handleNativeSetupHelper(w, r, id[:i])
-			return
-		}
 		if seg == "setup/session" {
 			s.handleWorkspaceSetupSession(w, r, id[:i])
 			return

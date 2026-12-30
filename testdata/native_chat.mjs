@@ -53,6 +53,10 @@ let finalID,
   onMessage,
   asked = false,
   done = false;
+const resetInputs = new Map();
+let resetProbe = "";
+let draftAnswer, discovery=false, created=false, reported=false;
+let skipAsked=false, draftSent=false, contactAsked=false, contactSaved=false;
 const model = http(async (r, w) => {
   let raw = "";
   for await (const b of r) raw += b;
@@ -65,11 +69,57 @@ const model = http(async (r, w) => {
   }
   const input = JSON.parse(raw);
   const toolNames = input.tools?.map((t) => t.function?.name) ?? [];
-  const helper = raw.includes("You are Apteva Helper");
+
   const user = JSON.stringify(input.messages.filter((x) => x.role !== "system"));
   let call;
 
-  if (
+  if (resetProbe && user.includes(resetProbe) && !resetInputs.has(resetProbe) && toolNames.includes("apteva-system_system_reply")) {
+    const orig = await onMessage();
+    resetInputs.set(resetProbe, JSON.stringify(input.messages));
+    call={name:"apteva-system_system_reply",arguments:JSON.stringify({
+      key:"reply-"+orig.id,parent_id:orig.id,message:"Saved "+resetProbe
+    })};
+  } else if (onMessage && user.includes("Ask about the draft") && !skipAsked && toolNames.includes("apteva-system_system_request")) {
+    skipAsked=true;
+    const orig=await onMessage();
+    call={name:"apteva-system_system_request",arguments:JSON.stringify({
+      key:"draft-check",parent_id:orig.id,to:"@owner",message:"Did you see the draft?",choices:["Yes, I see it","Try again"]
+    })};
+  } else if (onMessage && user.includes("Review a contact") && !contactAsked && toolNames.includes("apteva-system_system_request")) {
+    contactAsked=true;
+    const orig=await onMessage();
+    call={name:"apteva-system_system_request", arguments:JSON.stringify({
+      key:"contact",parent_id:orig.id,to:"@owner",message:"Check the contact details",
+      data:{card:{type:"proposal",title:"Contact proposal",fields:[{key:"email",type:"email",label:"Contact email",required:true}],
+        actions:[{id:"save",label:"Save contact"},{id:"decline",label:"Decline"}]}}
+    })};
+  } else if (contactAsked && !contactSaved && user.includes("anna@example.test") && toolNames.includes("apteva-system_system_reply")) {
+    contactSaved=true;
+    call={name:"apteva-system_system_reply",arguments:JSON.stringify({key:"contact-reply",parent_id:(await onMessage()).id,message:"Received the contact details"})};
+  } else if (!draftSent && onMessage && user.includes("day and write messages") && toolNames.includes("apteva-system_system_request")) {
+    draftSent=true;
+    const orig=await onMessage();
+    call={name:"apteva-system_system_request",arguments:JSON.stringify({
+      key:"planner",to:"@owner",parent_id:orig.id,
+      data:{card:{type:"proposal",title:"Review your agent",fields:[
+        {key:"name",type:"text",label:"Agent name",value:"Day planner",required:true},
+        {key:"instructions",type:"textarea",label:"Instructions",value:"Plan my day and draft short messages.",required:true}
+      ],actions:[{id:"create_agent",label:"Create and start agent"}]}},
+      message:"Here’s an assistant for planning your day and drafting messages."
+    })};
+  } else if (!discovery && draftAnswer && user.includes("The operator confirmed the reviewed values") && !toolNames.includes("apteva-server_agents_create") && toolNames.includes("search_tools")) {
+    discovery=true;
+    call={name:"search_tools",arguments:JSON.stringify({query:"apteva-server_agents_create"})};
+  } else if (!created && draftAnswer && user.includes("The operator confirmed the reviewed values")) {
+    const reply=await draftAnswer();
+    assert.ok(reply?.parent_id);
+    assert.ok(toolNames.includes("apteva-server_agents_create"),toolNames.join(","));
+    created=true;
+    call={name:"apteva-server_agents_create",arguments:JSON.stringify({name:reply.data.values.name,idempotency_key:reply.parent_id})};
+  } else if (created && !reported && user.includes("The operator confirmed the reviewed values")) {
+    reported=true;
+    call={name:"apteva-system_system_reply",arguments:JSON.stringify({key:"planner-ready",parent_id:(await onMessage()).id,message:"Planner is ready."})};
+  } else if (
     finalID &&
     !submitted &&
     toolNames.some((t) => t?.endsWith("system_work_update")) &&
@@ -108,13 +158,7 @@ const model = http(async (r, w) => {
   }
   const msg = {
     role: "assistant",
-    content: helper
-      ? JSON.stringify({
-          answer: "Check this draft",
-          name: "Planner",
-          instructions: "Prepare memos and ask which day.",
-        })
-      : "Acknowledged",
+    content:"Acknowledged",
   };
   if (call) {
     delete msg.content;
@@ -133,6 +177,17 @@ const model = http(async (r, w) => {
       }),
     );
   w.setHeader("Content-Type", "text/event-stream");
+  if (call?.name === "apteva-system_system_reply" && call.arguments.includes(" Tuesday")) {
+    const split = call.arguments.indexOf(" Tuesday");
+    assert.ok(split > 0);
+    const first = structuredClone(msg);
+    first.tool_calls[0].function.arguments = call.arguments.slice(0, split);
+    const chunk = { ...base, object:"chat.completion.chunk", choices:[{ index:0, delta:first, finish_reason:null }] };
+    w.write("data: "+JSON.stringify(chunk)+"\n\n");
+    await delay(2500);
+    msg.tool_calls = [{index:0, function:{arguments:call.arguments.slice(split)}}];
+    delete msg.role;
+  }
   for (const payload of [
     { choices: [{ index: 0, delta: msg, finish_reason: null }] },
     { choices: [{ index: 0, delta: {}, finish_reason }] },
@@ -188,8 +243,9 @@ async function stop() {
 try {
   await start();
   browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
-  page = await browser.newPage({ baseURL });
-  page.setDefaultTimeout(30000);
+  const context = await browser.newContext({ baseURL });
+  page = await context.newPage();
+  page.setDefaultTimeout(14000);
   const errors = [];
   page.on("pageerror", (err) => errors.push(err.message));
   const snap = async (tag, both = false) => {
@@ -215,12 +271,16 @@ try {
   await api("/auth/login", credentials);
   const { project_id: project } = await api("/auth/onboarding/status");
   assert.ok(project);
-  await api("/auth/onboarding/complete", { interface_level: "personal" });
   const system = "/projects/" + project + "/system";
   const button = (name) => page.getByRole("button", { name, exact: true });
-  await page.goto("/conversations?project=" + project);
-  await page.getByText("Create your first agent", { exact: true }).waitFor();
-  await snap("01-empty", true);
+  if (process.env.TRAY) {
+    await page.goto("/");
+    await button("Skip for now").click();
+    await page.getByRole("link", { name: "Connect your AI" }).waitFor();
+    assert.equal(new URL(page.url()).pathname, "/conversations");
+    assert.equal((await api("/agents?project_id=" + project))?.length ?? 0, 0);
+    console.log("Skipping provider opened Chat without creating agents");
+  }
   await api("/connections", {
     source: "local",
     app_slug: local,
@@ -230,18 +290,145 @@ try {
     auto_mcp: false,
     credentials: { api_key: "test", base_url: modelURL },
   });
-  await page.goto("/setup?project=" + project);
-  await page.getByText("Configure with AI", { exact: true }).click();
-  await page.getByLabel("What should your agent do?").fill("Create a memo planner");
-  await button("Ask Helper").click();
-  await page.getByText("Check this draft").waitFor();
+  // Existing sessions on the removed chooser should also land in native Chat.
+  await page.goto(process.env.TRAY ? "/" : "/onboarding/setup");
+  const goal = page.getByRole("textbox", { name: "Message Apteva Helper" });
+  await goal.waitFor();
+  assert.equal(new URL(page.url()).pathname, "/conversations");
+  await snap("01-empty", true);
+  const intent="Help me create an agent to plan my day and write messages. Keep it short and ask me if anything’s unclear.";
+  assert.equal((await api("/agents?project_id="+project))?.length ?? 0,0);
+  onMessage=async()=> (await api(system+"/interactions")).interactions.find(x=>x.message===intent);
+  await page.getByRole("heading",{name:"How can I help?"}).waitFor();
+  assert.equal(await goal.inputValue(),"");
+  assert.equal(await button("Create an agent").count(),0);
+  assert.equal(await page.getByRole("link",{name:/^(New agent|Manage)$/i}).count(),0);
+  assert.equal(await button("New conversation").count(),1);
+  const composer = goal.locator("xpath=ancestor::form");
+  assert.equal(await button("Refresh").count(),0);
+  const add = composer.getByRole("button", {name:"Add to message"});
+  const attach = composer.getByRole("menuitem", {name:"Attach files"});
+  const border = () => composer.evaluate(el=>getComputedStyle(el).borderTopColor);
+  await goal.evaluate(el=>el.blur());
+  const neutral = await border();
+  await add.click();
+  await attach.waitFor();
+  assert.equal(await border(),neutral);
+  assert.equal(await composer.getByRole("menuitem").count(),1);
+  await page.keyboard.press("Escape");
+  assert.equal(await add.getAttribute("aria-expanded"),"false");
+  assert.equal(await add.evaluate(el=>el===document.activeElement),true);
+  await page.keyboard.press("ArrowDown");
+  await attach.waitFor();
+  await goal.click();
+  await attach.waitFor({state:"hidden"});
+  await add.click();
+  const chooser = page.waitForEvent("filechooser");
+  await attach.click();
+  await (await chooser).setFiles({name:"notes.txt",mimeType:"text/plain",buffer:Buffer.from("A test note")});
+  assert.equal(await border(),neutral);
+  await attach.waitFor({state:"hidden"});
+  await button("Remove notes.txt").click();
+  await goal.evaluate(el=>{
+    for(const mode of ["paste","drop"]) {
+      const transfer=new DataTransfer();
+      transfer.items.add(new File(["test"],mode+".txt",{type:"text/plain"}));
+      el.dispatchEvent(mode==="paste" ? new ClipboardEvent(mode,{clipboardData:transfer,bubbles:true}) : new DragEvent(mode,{dataTransfer:transfer,bubbles:true}));
+    }
+  });
+  await button("Remove paste.txt").click();
+  await button("Remove drop.txt").click();
+  // A second idle tab has no pending turn to poll. It must see the reply through live updates.
+  const second=await page.context().newPage();
+  await second.goto(page.url());
+  await second.getByRole("heading",{name:"How can I help?"}).waitFor();
+  await goal.fill(intent);
+  await goal.press("Enter");
+  await button("Create and start agent").waitFor();
+  await second.getByRole("button",{name:"Create and start agent"}).waitFor({timeout:8000});
+  const inbox = "/inbox?project=" + encodeURIComponent(project);
+  const getDrafts = async () => {
+    const r=await api(system+"/requests?attention=1");
+    return [...(r.requests??[]),...(r.proposals??[])].filter(x=>x.data?.card?.actions?.[0]?.id==="create_agent");
+  };
+  draftAnswer=async()=> (await api(system+"/interactions")).interactions.find(x=>x.action==="reply" && x.data?.action==="create_agent");
+  const [draft] = await getDrafts();
+  assert.ok(draft?.id);
+  assert.equal(draft.action,"request");
+  assert.equal(draft.data.card.actions[0].operation,undefined);
+  assert.equal(draft.data.agent_draft,undefined);
+  await page.getByLabel("Agent name", {exact:true}).fill("Planner revised");
+  await button("Dismiss").click();
+  await button("Create and start agent").waitFor({state:"hidden"});
+  await second.getByRole("button",{name:"Create and start agent"}).waitFor({state:"hidden",timeout:8000});
+  assert.equal(await button("Reopen").count(),0);
+  assert.equal(await page.getByText(/Draft dismissed/).count(),0);
+  assert.equal((await getDrafts())[0].data.review.status,"dismissed");
+  await second.goto(inbox);
+  await second.getByRole("button",{name:"History",exact:true}).click();
+  await second.getByRole("button",{name:"Reopen"}).click();
+  await page.getByRole("button",{name:"Create and start agent"}).waitFor({timeout:8000});
+  assert.equal(await page.getByLabel("Agent name",{exact:true}).inputValue(),"Planner revised");
+  await page.reload();
+  await button("Create and start agent").waitFor();
+  const notifications = page.getByRole("button",{name:/^Notifications/});
+  await notifications.click();
+  const panel = page.getByRole("region",{name:"Notifications"});
+  await panel.getByRole("button",{name:"Review your agent"}).click();
+  await panel.getByRole("button",{name:"Dismiss",exact:true}).click();
+  await panel.getByText("Planner revised",{exact:true}).waitFor({state:"hidden"});
+  await notifications.click();
+  await button("Create and start agent").waitFor({state:"hidden",timeout:8000});
+  assert.equal(await button("Reopen").count(),0);
+  await second.getByRole("button",{name:"Reopen"}).click();
+  await button("Create and start agent").waitFor();
+  await page.getByLabel("Agent name",{exact:true}).fill("Planner");
+  await second.close();
+  console.log("Edited, dismissed and reopened one draft across Chat, Inbox, bell and reload");
+  console.log("Idle tab received live reply, file picker, drop and paste passed");
+  assert.equal((await api("/agents?project_id="+project))?.length ?? 0,0);
+  await snap("01-review", true);
   await button("Create and start agent").click();
+  await page.getByRole("link",{name:/Chat with Planner/}).click();
   const chat = page.getByLabel("Message Planner", { exact: true });
   await chat.waitFor({ timeout: 18000 });
-  console.log("Native Helper started agent");
+  assert.equal((await getDrafts()).length,0);
+  assert.equal((await api("/agents?project_id="+project)).filter(a=>a.name==="Planner").length,1);
+  const feedback=(await api(system+"/interactions")).interactions.filter(x=>x.action==="notice" && x.parent_id===draft.id).reverse();
+  assert.deepEqual(feedback.map(x=>x.data.event),["dismissed","reopened","dismissed","reopened"]);
+  assert.ok(feedback.every(x=>x.recipient_id===draft.sender_id && x.conversation===draft.conversation && !x.decision));
+  const answer=await draftAnswer();
+  assert.equal(answer.parent_id,draft.id);
+  assert.equal(answer.data.values.name,"Planner");
+  assert.ok(created && reported);
+  console.log("Native Helper started agent with one lifecycle message per review");
   onMessage = async () => (await api(system + "/interactions")).interactions.find((x) => x.message === "Draft my memo");
   await snap("02-first", true);
   await button("New conversation").click();
+  const rowBounds = name => button(name).evaluate(el => {
+    const rect = el.parentElement.getBoundingClientRect();
+    return [rect.top,rect.width,rect.height];
+  });
+  const beforeMenu = await rowBounds("Untitled");
+  assert.ok(beforeMenu[1]>260);
+  await button("Options for Untitled").click();
+  await button("Rename").waitFor();
+  assert.deepEqual(await rowBounds("Untitled"),beforeMenu);
+  await page.keyboard.press("Escape");
+  await button("Rename").waitFor({state:"hidden"});
+  await page.setViewportSize({width:390,height:844});
+  await button("Conversations").click();
+  const mobileBounds = await rowBounds("Untitled");
+  await button("Options for Untitled").click();
+  await button("Rename").waitFor();
+  assert.deepEqual(await rowBounds("Untitled"),mobileBounds);
+  if (process.env.SHOTS) await page.screenshot({path:join(process.env.SHOTS,"conversation-menu-mobile.png")});
+  await page.keyboard.press("Escape");
+  await button("Rename").waitFor({state:"hidden"});
+  await page.getByRole("dialog",{name:"Conversations"}).getByRole("button",{name:"Close"}).click();
+  await page.setViewportSize({width:1360,height:852});
+  await button("Options for Untitled").click();
+  await button("Rename").click();
   await page.getByLabel("Conversation title").fill("Weekly writing");
   await button("Save").click();
   await button("Weekly writing").waitFor();
@@ -255,15 +442,24 @@ try {
   console.log("draft restored");
 
   await button("Send message").click();
-  await button("Track as work").waitFor();
+
   await page.getByText("Which day?", { exact: true }).waitFor();
+  const sidebar = page.getByRole("navigation",{name:"Conversations"});
+  await sidebar.getByRole("button",{name:"Needs your answer"}).waitFor({timeout:8000});
+  await button("Weekly writing").getByText("Planner",{exact:true}).waitFor();
+  await button("Weekly writing").locator("time[datetime]").waitFor();
+  await button("Options for Weekly writing").click();
+  const card = await rowBounds("Weekly writing");
+  const floating = await button("Rename").boundingBox();
+  assert.ok(floating.y >= card[0]+card[2], "Menu obscures the active conversation");
+  if (process.env.SHOTS) await page.screenshot({path:join(process.env.SHOTS,"conversation-menu.png")});
+  await page.keyboard.press("Escape");
   await snap("03-question", true);
-  await button("Track as work").click();
-  await page
-    .getByRole("link", { name: /Open work/ })
-    .first()
-    .waitFor();
-  await snap("04-tracked");
+  assert.equal(await button("Track as work").count(),0);
+  // Link the message independently so this scenario still verifies Work and Chat lifecycles.
+  const source = (await api(system+"/interactions")).interactions.find(x=>x.message==="Draft my memo");
+  await api(system+"/work",{action:"create",key:"track-"+source.id,source_id:source.id,title:""});
+  assert.equal(await page.getByRole("link",{name:/Open work/}).count(),0);
   const bell = page.getByRole("button", { name: /^Notifications/ });
   await bell.click();
   const tray = page.getByRole("region", { name: "Notifications" });
@@ -279,10 +475,25 @@ try {
     await chat.fill("Use Tuesday");
     await chat.press("Enter");
   }
-  await page.getByText("Draft is ready Tuesday", { exact: true }).first().waitFor({ timeout: 18000 });
+  // The one-line preview should be in the same position as the saved reply,
+  // even when an owner answer separates it from the original message.
+  const preview = page.locator("[data-streaming]").filter({hasText:"Draft is ready"});
+  await preview.waitFor({timeout:18000});
+  const previewBox = await preview.boundingBox();
+  const finalReply=page.locator(".chat-md:not([data-streaming])").filter({hasText:"Draft is ready Tuesday"});
+  await finalReply.waitFor({timeout:18000});
+  assert.equal(await page.locator("[data-streaming]").count(),0);
+  assert.equal(await finalReply.count(),1);
+  const savedBox = await finalReply.boundingBox();
+  assert.ok(Math.abs(previewBox.y - savedBox.y) <= 1, `Reply jumped from ${previewBox.y} to ${savedBox.y}`);
+  await sidebar.getByRole("button",{name:"Needs your answer"}).waitFor({state:"hidden",timeout:8000});
+  console.log("Stable desktop and mobile menus, agent, date and attention badge verified");
+  console.log("Live preview replaced once by saved reply");
   await snap("06-answer", true);
   assert.equal((await api(system + "/requests")).requests.length, 0);
-  assert.equal((await api(system + "/interactions")).interactions.filter((x) => x.action === "receive").length, 1);
+  const received = (await api(system + "/interactions")).interactions.filter((x) => x.action === "receive");
+  assert.equal(received.filter(x=>x.message===intent).length,1);
+  assert.equal(received.filter(x=>x.message!==intent).length,1);
   console.log("Resolved original request via", process.env.TRAY ? "bell" : "composer");
   const tracked = (await api(system + "/work")).items.find((x) => x.source_id);
   console.log("Tracked work after answer and message reply", tracked.status);
@@ -302,30 +513,162 @@ try {
   await chat.waitFor();
   assert.equal(await chat.inputValue(), "", "accepted message reappeared as a draft");
   assert.ok(page.url().includes("conversation=apteva-chat"));
-  await button("Weekly writing").click();
+  await button("Options for Weekly writing").click();
   await button("Rename").click();
   await page.getByLabel("Conversation title").fill("Updated topic");
   await button("Save").click();
-  await button("Updated topic").waitFor();
-  await button("Updated topic").click();
+  await button("Options for Updated topic").click();
   await button("Archive").click();
-  await page.getByPlaceholder("Search conversations").waitFor({ state: "hidden" });
-  await button("Updated topic").click();
-  await button("General").click();
   await page.getByText("Write your first message to Planner.", { exact: true }).waitFor();
   assert.equal(await result.count(), 0);
-  await button("General").click();
   await page.getByPlaceholder("Search conversations").fill("Tuesday");
-  await page.getByRole("button", { name: /Updated topic.*Archived/ }).click();
+  await page.getByRole("button", {name: /^Updated topic.*Archived/}).click();
   await result.waitFor();
-  await button("Updated topic").click();
+  await button("Archived").click();
+  await button("Options for Updated topic").click();
   await button("Restore").click();
+  await button("Archived").waitFor();
+  await page.setViewportSize({width:390,height:844});
+  await button("Conversations").click();
+  await button("General").click();
+  await page.getByText("Write your first message to Planner.",{exact:true}).waitFor();
+  await button("Conversations").click();
+  await button("Updated topic").click();
+  await result.waitFor();
+  await page.setViewportSize({width:1360,height:852});
   console.log("Isolated, renamed, archived, searched and restored named chat");
 
   assert.equal((await api(system + "/work?id=" + finalID)).items[0].status, "done");
   console.log("Left Chat during completion, found final result once on original Chat via Inbox");
   assert.deepEqual(await api("/apps?project_id=" + project), []);
   assert.deepEqual(await api("/apps?scope=global"), []);
+  await page.goto("/dashboard");
+  await button("Add widget").first().waitFor();
+  await page.goto("/");
+  await goal.waitFor();
+  await page.getByRole("link",{name:/Chat with Planner/}).waitFor();
+  assert.equal(await button("Create and start agent").count(),0);
+  assert.equal(new URL(page.url()).pathname, "/conversations");
+  console.log("Dashboard stays accessible and Home returns to native Chat");
+  onMessage=async()=> (await api(system+"/interactions")).interactions.find(x=>x.message==="Review a contact");
+  await goal.fill("Review a contact");
+  await goal.press("Enter");
+  await page.getByLabel("Contact email").waitFor({timeout:18000});
+  assert.equal(await button("Save contact").isDisabled(),true);
+  assert.equal(await button("Approve").count(),0);
+  const review = await page.context().newPage();
+  await review.goto(inbox);
+  await review.getByRole("button",{name:"Save contact"}).waitFor();
+  assert.equal(await review.getByRole("button",{name:"Save contact"}).count(),1);
+  const [contact] = (await api(system+"/requests")).requests;
+  if (process.env.TRAY) {
+    await notifications.click();
+    await panel.getByRole("button",{name:"Contact proposal"}).click();
+    await panel.getByLabel("Contact email").fill("anna@example.test");
+    await panel.getByRole("button",{name:"Save contact"}).click();
+    await panel.getByText("Contact proposal").waitFor({state:"hidden"});
+    await notifications.click();
+  } else {
+    await review.getByLabel("Contact email").fill("anna@example.test");
+    await review.getByRole("button",{name:"Save contact"}).click();
+  }
+  await review.getByRole("button",{name:"Save contact"}).waitFor({state:"hidden",timeout:10000});
+  await review.close();
+  await page.getByText("Received the contact details",{exact:true}).waitFor({timeout:18000});
+  assert.equal(await button("Save contact").count(),0);
+  const responses=(await api(system+"/interactions")).interactions.filter(x=>x.parent_id===contact.id && x.action==="reply");
+  assert.equal(responses.length,1);
+  assert.equal(responses[0].data.values.email,"anna@example.test");
+  assert.equal(responses[0].choice,"save");
+  assert.equal(responses[0].decision,undefined);
+  console.log("One structured response delivered to the original conversation without an approval");
+  onMessage=async()=> (await api(system+"/interactions")).interactions.find(x=>x.message==="Ask about the draft");
+  await goal.fill("Ask about the draft");
+  await goal.press("Enter");
+  await button("Yes, I see it").waitFor({timeout:18000});
+  const [skip]=(await api(system+"/requests")).requests;
+  assert.ok(skip?.id);
+  await button("Dismiss").click();
+  await button("Yes, I see it").waitFor({state:"hidden"});
+  await page.reload();
+  await goal.waitFor();
+  await page.getByText("Ask about the draft",{exact:true}).waitFor();
+  assert.equal(await page.getByText(/Did you see the draft|This question is closed/).count(),0);
+  assert.equal((await api(system+"/requests")).requests.length,0);
+  assert.equal((await api(system+"/interactions")).interactions.some(x=>x.parent_id===skip.id && x.action==="reply"),false);
+  assert.equal((await api(system+"/interactions")).interactions.filter(x=>x.parent_id===skip.id && x.action==="notice" && x.data.event==="dismissed").length,1);
+  console.log("Dismissed a question with a notice and no answer or leftover card after reload");
+  // Inspect the actual model payloads produced by Core. An empty transcript
+  // on screen is insufficient evidence of isolation or a successful reset.
+  if (process.env.TRAY) {
+    await page.goto(url);
+    await chat.waitFor();
+    await result.waitFor();
+    await button("Options for Updated topic").click();
+    await button("Clear").click();
+    await button("Clear conversation").click();
+    await result.waitFor({state:"hidden"});
+    assert.equal((await api(system+"/work?id="+finalID)).items[0].status,"done");
+    await button("General").click();
+    await page.getByText("Write your first message to Planner.",{exact:true}).waitFor();
+    await page.locator('button[aria-label="General"][aria-current="page"]').waitFor();
+  }
+  const input = process.env.TRAY ? chat : goal;
+  const say = async text => {
+    resetProbe=text;
+    onMessage=async()=> (await api(system+"/interactions")).interactions.find(x=>x.message===text);
+    await input.fill(text);
+    await input.press("Enter");
+    await page.getByText("Saved "+text,{exact:true}).waitFor({timeout:20000});
+    resetProbe="";
+    return resetInputs.get(text);
+  };
+  const secret="orchid-"+randomUUID();
+  const control="meadow-"+randomUUID();
+  await say(secret);
+  await button("New conversation").click();
+  await button("Options for Untitled").click();
+  await button("Rename").click();
+  await page.getByLabel("Conversation title").fill("Side notes");
+  await button("Save").click();
+  await button("Side notes").waitFor();
+  assert.ok(!(await say(control)).includes(secret));
+  await button("General").click();
+  await page.getByText("Saved "+secret,{exact:true}).waitFor();
+  await button("Options for General").click();
+  await button("Clear").click();
+  await button("Cancel").click();
+  await page.getByText("Saved "+secret,{exact:true}).waitFor();
+  const observer=await page.context().newPage();
+  await observer.goto(page.url());
+  await observer.getByText("Saved "+secret,{exact:true}).waitFor();
+  await button("Options for General").click();
+  await button("Clear").click();
+  await button("Clear conversation").click();
+  await page.getByText("Saved "+secret,{exact:true}).waitFor({state:"hidden"});
+  await page.waitForURL(/conversation=apteva-chat/);
+  const clearedURL=page.url();
+  await observer.getByText("Saved "+secret,{exact:true}).waitFor({state:"hidden",timeout:10000});
+  await observer.close();
+  await page.reload();
+  await input.waitFor();
+  await button("General").waitFor();
+  const clean=await say("fresh-"+randomUUID());
+  assert.ok(!clean.includes(secret) && !clean.includes(control),"Cleared thread included previous model context");
+  await button("Side notes").click();
+  await page.getByText("Saved "+control,{exact:true}).waitFor();
+  const kept=await say("followup-"+randomUUID());
+  assert.ok(kept.includes(control) && !kept.includes(secret),"Other chat lost or inherited context");
+  await button("Options for Side notes").click();
+  await button("Delete").click();
+  await button("Delete conversation").click();
+  await button("Side notes").waitFor({state:"hidden"});
+  await page.goto(clearedURL);
+  await input.waitFor();
+  await button("General").waitFor();
+  assert.equal(await button("Side notes").count(),0);
+  assert.equal((await api(system + "/work?id=" + finalID)).items[0].status,"done");
+  console.log("Confirmed context reset, adjacent thread continuity and deletion for",process.env.TRAY?"Planner":"Helper");
   assert.deepEqual(errors, []);
   console.log("Native chat and work verified with zero apps");
 } catch (error) {
