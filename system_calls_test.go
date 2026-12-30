@@ -66,15 +66,21 @@ func TestToolsNamePermittedTeammates(t *testing.T) {
 func TestOnlySuccessfulReplyLetsAgentRest(t *testing.T) {
 	for _, role := range []systemAudience{participantTools, architectTools, sandboxTools} {
 		for _, def := range systemCatalogs[role].list {
-			quiet := def.Meta["io.apteva/wakeOnResult"] == "on_error"
-			if quiet != (def.Name == "system_reply") {
-				t.Fatal(role, def.Name, def.Meta)
+			var wire struct {
+				Meta map[string]any `json:"_meta"`
+			}
+			if err := json.Unmarshal([]byte(systemJSON(def)), &wire); err != nil {
+				t.Fatal(err)
+			}
+			reply := def.Name == "system_reply"
+			quiet := wire.Meta["io.apteva/wakeOnResult"] == "on_error"
+			receipt := wire.Meta["io.apteva/toolReceipt"] == true
+			if quiet != reply || receipt != reply {
+				t.Fatal(role, def.Name, wire.Meta)
 			}
 		}
 	}
-	if x := systemJSON(toolNamed(t, systemCatalogs[participantTools].list, "system_reply")); !strings.Contains(x, `"_meta":{"io.apteva/wakeOnResult":"on_error"}`) {
-		t.Fatal(x)
-	}
+	toolNamed(t, systemCatalogs[participantTools].list, "system_reply")
 }
 
 func TestAppliedAgentsWaitForTheirFirstMessage(t *testing.T) {
