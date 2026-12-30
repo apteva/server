@@ -325,6 +325,7 @@ func setupRealServerWithProviderState(t *testing.T, corePath, agentName, agentDi
 	apiMux := http.NewServeMux()
 	apiMux.HandleFunc("/environment-app-gateway/", s.handleEnvironmentAppGateway)
 	apiMux.HandleFunc("/environment-mcp", s.handleEnvironmentMCP)
+	apiMux.HandleFunc("/apps/apteva-system/mcp", s.handleSystemMCP)
 	apiMux.HandleFunc("/telemetry/live", s.handleLiveTelemetry)
 	apiMux.HandleFunc("/telemetry", s.handleIngestTelemetry)
 	s.registerAppRuntimeRoutes(apiMux)

@@ -411,6 +411,19 @@ func (s *Server) interact(ctx context.Context, pid string, actor interactionActo
 		if actor.expectedTarget != 0 && (st.Rows[target] == nil || st.Rows[target].ID != actor.expectedTarget) {
 			return nil, deniedRoute()
 		}
+		if strings.HasPrefix(in.Conversation, chatPrefix) && actor.trigger == "" {
+			var allowed bool
+			if st.Rows[target] == nil {
+				return nil, deniedRoute()
+			}
+			if e := s.store.dbQueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM system_chat_preferences
+ WHERE project_id=? AND agent_id=? AND user_id=? AND conversation=? AND creator=1)`, pid, st.Rows[target].ID, actor.user, in.Conversation).Scan(&allowed); e != nil {
+				return nil, e
+			}
+			if !allowed {
+				return nil, deniedRoute()
+			}
+		}
 		recipients[0] = target
 	case "send", "request", "delegate":
 		if actor.expectedTarget != 0 && (st.Rows[in.To] == nil || st.Rows[in.To].ID != actor.expectedTarget) {

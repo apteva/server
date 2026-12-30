@@ -211,6 +211,10 @@ func (s *Server) handleOwnerRequests(w http.ResponseWriter, r *http.Request, pid
 		writeRouteError(w, err)
 		return
 	}
+	if r.URL.Query().Get("answered") == "1" {
+		s.answeredRequests(w, r, pid, own, after)
+		return
+	}
 	rows, err := s.store.requestPage(r.Context(), pid, "", 0, own, after, 201)
 	if err != nil {
 		writeRouteError(w, err)
@@ -398,4 +402,55 @@ func (s *Server) decisionAccess(pid string, uid int64, items []spec.Interaction)
 		x.CanAnswer = &can
 	}
 	return nil
+}
+
+// Answer history follows the same address rules as pending questions. Use
+// the reply sequence for pagination so delayed replies appear at the top.
+func (s *Server) answeredRequests(w http.ResponseWriter, r *http.Request, pid string, own []string, before int64) {
+	type pair struct {
+		Question spec.Interaction `json:"question"`
+		Answer   spec.Interaction `json:"answer"`
+	}
+	out := struct {
+		Items []pair `json:"items"`
+		Next  string `json:"next,omitempty"`
+	}{Items: []pair{}}
+	rows, err := s.store.dbQueryContext(r.Context(), `SELECT q.envelope,a.envelope,a.seq FROM system_interactions a
+ JOIN system_interactions q ON q.id=a.parent_id AND q.project_id=a.project_id
+ WHERE a.project_id=? AND a.action='reply' AND q.action='request' AND q.recipient_id=0
+ AND json_extract(q.envelope,'$.simulation_id') IS NULL AND json_extract(q.envelope,'$.approval') IS NULL
+ AND (? OR json_extract(q.envelope,'$.to') IN (SELECT value FROM json_each(?)))
+ AND (?=0 OR a.seq<?) ORDER BY a.seq DESC LIMIT 51`, pid, own == nil, systemJSON(append([]string{}, own...)), before, before)
+	if err != nil {
+		writeRouteError(w, err)
+		return
+	}
+	defer rows.Close()
+	var last int64
+	for rows.Next() {
+		if len(out.Items) == 50 {
+			out.Next = itoa64(last)
+			break
+		}
+		var v pair
+		var q, a string
+		if err = rows.Scan(&q, &a, &last); err == nil {
+			err = json.Unmarshal([]byte(q), &v.Question)
+		}
+		if err == nil {
+			err = json.Unmarshal([]byte(a), &v.Answer)
+		}
+		if err != nil {
+			writeRouteError(w, err)
+			return
+		}
+		v.Question.Status = "completed"
+		v.Answer.Status = "delivered"
+		out.Items = append(out.Items, v)
+	}
+	if err = rows.Err(); err != nil {
+		writeRouteError(w, err)
+		return
+	}
+	writeJSON(w, out)
 }

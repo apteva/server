@@ -138,12 +138,24 @@ The project system API adds the following suffixes.
 | GET | `/runtime` | Enabled flag, revision, agent names by key, routes, groups and interfaces |
 | POST | `/interactions` | One operator input. Example body `{"action":"receive","interface":"inbox","key":"files-001","message":"List files"}` |
 | GET | `/interactions?trace_id=…&before=…` | Up to 50 records newest first. Omit the trace for recent activity. Use `next` as the next cursor. |
+| GET | `/conversations?agent_id=…&q=…` | Personal conversations with this agent, including empty chats and the original unnamed conversation. Optional search covers titles and messages. |
+| POST | `/conversations?agent_id=…` | Use `{"action":"create","title":"Weekly memo"}`. Keep the returned `conversation` for `rename`, `archive`, `restore` or `read`. For `read`, supply the last visible message ID as `message`. |
+| GET | `/interactions?agent_id=…&mine=1&conversation=…` | Personal history in one native conversation. Use `default` for the original unnamed history. Omitting the filter returns all visible conversations. |
+| GET | `/requests?answered=1` | Recent answered questions and their replies, subject to the same address rules as open requests. Pass `next` as `after`. |
 | GET | `/work?open=1&agent=files` | Filter work by status and agent. Both filters are optional. Pass `next` as `before` for older items. |
 | GET | `/work?id=…` | One item in `items`, with up to 200 recent events in chronological order. |
 | POST | `/work` | Create with `{"action":"create","title":"Review","agent":"files"}`. Use the returned `id` for `assign`, `due`, `finish`, `cancel` or `reopen`. Supply `reason` for the result, cancellation or reopening. |
 | GET | `/requests` | Questions and calls awaiting your answer. |
 | POST | `/requests` | Send `id` and `message` for an answer. For a tool call, include `decision` set to `approve` or `reject`. |
 | GET | `/approvals` | Recent tool requests visible to you, newest first. Pass `next` as `before` for older decisions. |
+
+### Native Chat and Inbox
+
+Use the returned conversation ID on each new `receive`. The ID stays stable when the user renames or archives the chat. Each participating agent gets its own Core thread for that conversation. The title, archive flag and read position belong to the signed-in user. Marking a chat read leaves pending questions and approvals open.
+
+Chat, the bell, Inbox and the dashboard widgets answer the same request ID through `POST /requests`. An ordinary message starts a new exchange. A tool decision needs an explicit approval or rejection. Repeating an identical answer returns the original receipt. A conflicting answer fails. Work keeps its own lifecycle, including when it was tracked from a message.
+
+For a local browser check, copy `testdata/native_chat.mjs` to a directory with `playwright-core` installed. Set `SERVER_BIN`, `CORE_CMD` and `CHROME_BIN` to absolute paths. Run `node native_chat.mjs` and `TRAY=1 node native_chat.mjs`. Both runs use temporary accounts, real Core and a scripted local model. For the separate, billable Codex test, set `APTEVA_CORE_BIN` to the Core binary and run `APTEVA_RUN_REAL_LLM_TESTS=1 go test -count=1 -run '^TestNativeChatRealCodex$' -v .` with a local Codex login. The default is `gpt-6.2-sol`. Override it with `APTEVA_CHAT_MODEL`.
 
 Sidecars use `AppCtx.SystemAPI().ReceiveTarget` and `Result` over the authenticated `/api/apps/callback/system` route. A running installation needs `platform.instances.write` and an enabled attachment to the destination agent. Set `agent` for a direct message or `interface` for a named route. The existing `Receive` method addresses an interface. An app can retrieve only exchanges it initiated and their direct replies.
 

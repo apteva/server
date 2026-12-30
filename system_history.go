@@ -128,6 +128,9 @@ func (s *Server) handleSystemRuntime(w http.ResponseWriter, r *http.Request, pid
 		return
 	}
 	switch op {
+	case "system/conversations":
+		s.handleConversations(w, r, pid, uid)
+		return
 	case "system/news":
 		own, e := s.ownAddresses(pid, uid)
 		if e != nil {
@@ -252,18 +255,11 @@ func (s *Store) interactionHistory(ctx context.Context, pid, trace, before strin
 // formerUser is the sender of what a person entered, in older rows.
 const formerUser = "@operator"
 
-func (s *Store) filteredInteractionHistory(ctx context.Context, pid, trace, before string, agent, operator int64, conversation string) (spec.History, error) {
-	out := spec.History{Interactions: []spec.Interaction{}}
-	query := "SELECT " + interactionColumns + " FROM system_interactions WHERE project_id=? AND json_extract(envelope,'$.simulation_id') IS NULL"
+// Use exactly the same operator and agent visibility for the conversation list,
+// text search and message pages, including replies with an agent sender.
+func historyScope(pid string, agent, operator int64) (string, []any) {
+	query := " FROM system_interactions WHERE project_id=? AND json_extract(envelope,'$.simulation_id') IS NULL"
 	args := []any{pid}
-	if trace != "" {
-		query += " AND trace_id=?"
-		args = append(args, trace)
-	}
-	if conversation != "" {
-		query += " AND json_extract(envelope,'$.conversation')=?"
-		args = append(args, conversation)
-	}
 	if agent > 0 {
 		query += " AND (sender_id=? OR recipient_id=?)"
 		args = append(args, agent, agent)
@@ -279,6 +275,23 @@ func (s *Store) filteredInteractionHistory(ctx context.Context, pid, trace, befo
 			AND root.action='receive' AND root.recipient_id=? AND root.sender_id=0
 			AND json_extract(root.envelope,'$.from') IN ('` + spec.User + `','` + formerUser + `') AND json_extract(root.envelope,'$.user_id')=?))`
 		args = append(args, agent, operator)
+	}
+	return query, args
+}
+
+func (s *Store) filteredInteractionHistory(ctx context.Context, pid, trace, before string, agent, operator int64, conversation string) (spec.History, error) {
+	out := spec.History{Interactions: []spec.Interaction{}}
+	scope, args := historyScope(pid, agent, operator)
+	query := "SELECT " + interactionColumns + scope
+	if trace != "" {
+		query += " AND trace_id=?"
+		args = append(args, trace)
+	}
+	if conversation == "default" && operator > 0 {
+		query += " AND json_extract(envelope,'$.conversation') IS NULL"
+	} else if conversation != "" {
+		query += " AND json_extract(envelope,'$.conversation')=?"
+		args = append(args, conversation)
 	}
 	if before != "" {
 		n, e := strconv.ParseInt(before, 10, 64)
