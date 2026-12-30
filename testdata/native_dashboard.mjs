@@ -117,15 +117,20 @@ try {
     uploads: [{filename:"memo.txt", mimeType:"text/plain", data:Buffer.from("Sales").toString("base64")}]
   });
   await page.goto("/conversations?project=" + project + "&agent=" + stopped.id);
-  await button("Track as work").click();
-  await page.getByRole("link", {name:/Open work/}).first().click();
+  await page.getByText("Prepare a memo",{exact:true}).first().waitFor();
+  assert.equal(await button("Track as work").count(), 0);
+  // Chat keeps work controls out of the conversation. Link the existing
+  // message through the same work API as the dashboard agent widget.
+  const item = await api(system + "/work", {action:"create", key:"track-memo", source_id:input.id, title:""});
+  assert.ok(item.id);
+  await page.goto("/work?project=" + project + "&item=" + item.id);
   await button("Mark done").waitFor();
   await page.getByText("memo.txt", {exact:true}).first().waitFor();
   const tracked = (await api(system + "/work")).items.find(x => x.source_id === input.id);
   assert.equal(tracked.owner_id, stopped.id);
   await page.getByRole("link",{name:"Open chat",exact:true}).first().click();
   await page.getByText("Prepare a memo",{exact:true}).first().waitFor();
-  await page.getByRole("link", {name:/Open work/}).first().waitFor();
+  assert.equal(await page.getByRole("link", {name:/Open work/}).count(), 0);
   assert.equal((await api(system + "/interactions")).interactions.length, 1);
   await page.goto("/work?project=" + project + "&item=" + work[0].id);
   await page.getByLabel("Change assignee").selectOption(agent);

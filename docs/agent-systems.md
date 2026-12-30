@@ -6,7 +6,9 @@ Each project has one current `agentsystem/v1alpha1` definition. The existing pro
 
 No app installation is required. With editor access, open **Work → New work**, give the item a title and select **Create work**. You can leave it unassigned, attach a brief, set a deadline and complete it yourself. This path requires no model, agent or chat. Assign it later to hand it to an agent. A stopped agent receives the handoff when it starts.
 
-For a conversation, use **Start simple** with a configured model provider. In **Chat**, choose **Track as work** on your own message. The item keeps the original instructions, files and agent. The prompt is not resent. Use **Open work** to inspect the result and history, or **Open chat** to return to the exchange. A tracked item stays open until someone finishes or cancels it.
+With a model provider connected, open **Chat** and ask Helper to create an agent. Review the draft, edit its name or instructions, then choose **Create and start agent**. Helper reports the outcome in Chat. No messaging app is required.
+
+To track a message from the dashboard agent widget, choose **Track as work**. The item keeps the original instructions, files and agent without resending the prompt. Use **Open work** in the widget to inspect the result and history, or **Open chat** in Work to return to the exchange. A tracked item stays open until someone finishes or cancels it.
 
 Open **Inbox** for questions, decisions, team updates, completed work and problems. A person with viewer access can answer questions addressed to them without access to the project work list. Editors can inspect requests. Only the addressed person or project owner can answer. Refresh after a disconnection if a change has not appeared yet.
 
