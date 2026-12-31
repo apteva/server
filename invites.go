@@ -348,6 +348,7 @@ func (s *Server) fulfillLocalInvite(w http.ResponseWriter, p *InvitePayload, bod
 			http.Error(w, "update failed", http.StatusInternalServerError)
 			return
 		}
+		s.store.recordSystemChange(conn.ProjectID, p.Op, "Reconnected integration")
 		writeJSON(w, map[string]any{"status": "updated", "connection_id": conn.ID})
 		return
 	}

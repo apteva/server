@@ -12,6 +12,7 @@ import (
 // Cards describe fields and answer choices only. The authenticated request
 // determines the recipient. Tool approvals have their own permission checks.
 type messageCard struct {
+	Severity  *string      `json:"severity,omitempty"`
 	Replaces  string       `json:"replaces,omitempty"`
 	Component string       `json:"component,omitempty"`
 	Type      string       `json:"type"`
@@ -44,6 +45,9 @@ func parseCard(value any, request bool) (messageCard, error) {
 	d.DisallowUnknownFields()
 	if len(raw) > maxResultData || d.Decode(&c) != nil || strings.TrimSpace(c.Title) == "" || len(c.Title) > maxTitle || len(c.Fields) > 12 || len(c.Actions) > 8 {
 		return c, bad
+	}
+	if c.Severity != nil && (c.Type != "alert" || (*c.Severity != "info" && *c.Severity != "warn" && *c.Severity != "error")) {
+		return c, invalidRoute("severity is only for alerts and must be info, warn or error")
 	}
 	if request {
 		if (c.Type != "proposal" && c.Type != "confirmation" && c.Type != "form") || len(c.Actions) == 0 {

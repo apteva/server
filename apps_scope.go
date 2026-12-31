@@ -241,6 +241,8 @@ func (s *Server) handleSetInstallScope(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tx = nil // suppress the deferred rollback
+	s.store.recordSystemChange(oldProjectID, getUserID(r), "Moved app")
+	s.store.recordSystemChange(target, getUserID(r), "Moved app")
 
 	// Rebuild the in-memory installedApps registry from the DB.
 	// The reverse proxy at /api/apps/<name>/... reads

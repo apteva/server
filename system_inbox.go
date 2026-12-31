@@ -85,12 +85,13 @@ func (s *Server) handleInboxNews(w http.ResponseWriter, r *http.Request, pid str
 
 func (s *Store) inboxNews(ctx context.Context, pid string, uid int64, editor bool, scope string, args []any) (inboxNews, error) {
 	out := inboxNews{Interactions: []spec.Interaction{}, Read: map[string]bool{}, Dismissed: map[string]bool{}, Unread: map[int64]int{}, Icons: map[int64]string{}, Names: map[int64]string{}, Titles: map[int64]map[string]string{}}
-	// Keep every open report and alert, even after many newer messages.
-	// Ordinary proactive messages leave the bell once read.
+	// A chat read archives its reports and alerts for this reader. Keep
+	// those cards for History. Expanding one in Inbox only marks it read.
+	// Requests and approvals have their own explicit decision lifecycle.
 	rows, err := s.dbQueryContext(ctx, `WITH notices AS (SELECT `+interactionColumns+`,
  (SELECT dismissed FROM system_notice_reads WHERE message_id=system_interactions.id AND user_id=?) AS receipt,
  seq<=coalesce((SELECT seen FROM system_chat_preferences p WHERE p.user_id=? AND p.project_id=system_interactions.project_id AND p.agent_id=system_interactions.sender_id AND p.conversation=`+conversationSQL+`),0) AS seen`+scope+`)
- SELECT `+interactionColumns+`,(receipt IS NOT NULL OR seen),coalesce(receipt,0) FROM notices
+ SELECT `+interactionColumns+`,(receipt IS NOT NULL OR seen),(seen OR coalesce(receipt,0)) FROM notices
  WHERE (receipt IS NULL AND NOT seen) OR `+inboxCardSQL+` ORDER BY seq DESC`, append([]any{uid, uid}, args...)...)
 	if err != nil {
 		return out, err

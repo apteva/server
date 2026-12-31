@@ -554,7 +554,7 @@ func TestNativeHelperRealCodex(t *testing.T) {
 }
 
 func TestNativeHelperPrivacy(t *testing.T) {
-	s, pid, _, _, _, _ := runtimeFixture(t)
+	s, pid, _, _, _, transport := runtimeFixture(t)
 	a, err := s.store.GetOrCreatePlatformHelper(1, "Chat")
 	if err != nil {
 		t.Fatal(err)
@@ -568,6 +568,10 @@ func TestNativeHelperPrivacy(t *testing.T) {
 	chatRequest(t, s, pid, a.ID, 2, "interactions", "", systemJSON(in), 403)
 	chatRequest(t, s, pid, a.ID, 2, "conversations", "", "", 403)
 	root := oneInteraction(t, s, pid, interactionActor{user: 1, expectedTarget: a.ID}, in)
+	prompt := transport.calls[len(transport.calls)-1]
+	if !strings.Contains(prompt, chatConfirmationGuide) || strings.Contains(prompt, chatReminderGuide) {
+		t.Fatal("Helper did not receive shared reminder guidance")
+	}
 	a.ProjectID = pid
 	actor := interactionActor{agent: a, thread: helperThread(pid, c), user: 1}
 	question := oneInteraction(t, s, pid, actor, spec.Input{Action: "request", Parent: root.ID, To: spec.Owner, Key: "ask", Message: "unique personal question"})

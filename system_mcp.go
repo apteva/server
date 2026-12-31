@@ -45,6 +45,8 @@ func (s *Server) authorizeRuntimeMCPs(a *Agent, cfg map[string]any) error {
 	return s.authorizeAgentMCPConfig(a, cfg)
 }
 
+const noticeCardHelp = "For an Inbox report or alert, set data.card with type, title and optional fields [{key,label,type,value}]. Only alerts take card.severity: info (default), warn (degraded) or error (broken). No actions. Resource cards use type resource."
+
 func runtimeTools(helper bool) []toolDef {
 	str := func(desc string) toolParam { return toolParam{Type: "string", Description: desc} }
 	tool := func(name, desc string, args map[string]toolParam, required ...string) toolDef {
@@ -90,7 +92,7 @@ func runtimeTools(helper bool) []toolDef {
 			args["title"], args["due"] = str("Set a short name to track the request as work."), str("Deadline of titled work, RFC 3339.")
 		case "reply":
 			args["outcome"] = str("completed or failed")
-			args["data"] = toolParam{Type: "object", Description: "Data of the result. Needed when the request came with a JSON schema. For a person, optional card: {type: report, alert or resource, title, fields: [{key,label,type,value}]}."}
+			args["data"] = toolParam{Type: "object", Description: "Data of the result. Needed when the request came with a JSON schema. For a person, include the card in this reply instead of sending a second message. " + noticeCardHelp}
 			required = append(required, "parent_id")
 		case "delegate":
 			args["to"], args["title"], args["due"] = str("Recipient agent key."), str("Short name of the work."), str("Deadline, RFC 3339. Only if one is needed.")
@@ -107,11 +109,11 @@ func runtimeTools(helper bool) []toolDef {
 			required = append(required, "to")
 		}
 		if action == "send" || action == "request" {
-			kind := "report, alert or resource. No actions."
+			kind := noticeCardHelp
 			if action == "request" {
-				kind = "form, proposal or confirmation. Include actions [{id,label}]. Use decline to skip required fields. Returns data.action and data.values. Never grants tool permissions."
+				kind = "Card type form, proposal or confirmation. Include actions [{id,label}]. Use decline to skip required fields. Returns data.action and data.values. Never grants tool permissions."
 			}
-			args["data"] = toolParam{Type: "object", Description: "Optional for a person only: {card:{type,title,fields:[{key,label,type,value,required}]}}. Field type text, email or textarea. Card type " + kind}
+			args["data"] = toolParam{Type: "object", Description: "Optional for a person only: {card:{type,title,fields:[{key,label,type,value,required}]}}. Field type text, email or textarea. " + kind}
 		}
 		def := tool(action, desc[action], args, required...)
 		if action == "reply" {

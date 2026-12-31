@@ -275,3 +275,21 @@ func TestInboxResourceRecovery(t *testing.T) {
 	}
 	check(pid, 1, false)
 }
+
+func TestAlertSeverityValidation(t *testing.T) {
+	for _, value := range []any{"critical", "warning", "", "WARN", true, 1, []string{"info"}} {
+		if _, err := parseCard(map[string]any{"type": "alert", "title": "Incident", "severity": value}, false); err == nil {
+			t.Errorf("accepted severity %v", value)
+		}
+	}
+	for _, kind := range []string{"report", "resource", "proposal", "confirmation", "form", "alert"} {
+		request := kind == "proposal" || kind == "confirmation" || kind == "form"
+		card := map[string]any{"type": kind, "title": "Test", "severity": "error"}
+		if request || kind == "alert" {
+			card["actions"] = []cardAction{{ID: "save", Label: "Save"}}
+		}
+		if _, err := parseCard(card, request); err == nil {
+			t.Errorf("accepted severity on %s or allowed alert actions", kind)
+		}
+	}
+}

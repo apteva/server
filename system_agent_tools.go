@@ -22,6 +22,7 @@ type agentToolChange struct {
 	reasoning                  string
 	action                     string
 	bindings                   []spec.Binding
+	permission                 *spec.PermissionSet
 }
 
 func (edit *agentToolChange) apply(d *spec.System) error {
@@ -78,6 +79,12 @@ func (edit *agentToolChange) apply(d *spec.System) error {
 				a.Capabilities = slices.DeleteFunc(a.Capabilities, func(k string) bool { own, _ := d.Binding(edit.key, k); return own == b })
 			} else {
 				k := systemBinding(b, d, edit.key)
+				if edit.permission != nil {
+					if a.Permissions == nil {
+						a.Permissions = map[string]spec.PermissionSet{}
+					}
+					a.Permissions[k] = *edit.permission
+				}
 				if !slices.Contains(a.Capabilities, k) {
 					a.Capabilities = append(a.Capabilities, k)
 				}
@@ -127,11 +134,25 @@ func (s *Server) agentChangeRPC(w http.ResponseWriter, r *http.Request, body []b
 	if pid == "" {
 		return false
 	}
-	st, err := s.store.routingState(pid)
+	_, access := args["access"]
+	_, apps := args["bound_app_install_ids"]
+	_, connections := args["bound_connection_ids"]
+	// Legacy attachment arguments go through the same review as access edits.
+	reviewAccess := access || (!create && (apps || connections))
+	var st *systemState
+	var err error
+	if reviewAccess {
+		if (access && actor.Kind != "platform_helper") || s.effectiveRoleOnProject(actor.UserID, pid).Rank() < ProjectEditor.Rank() {
+			return fail(deniedRoute())
+		}
+		st, err = s.store.systemCheckpoint(pid, actor.UserID, "Refresh project access")
+	} else {
+		st, err = s.store.routingState(pid)
+	}
 	if err != nil {
 		return fail(deniedRoute())
 	}
-	if !st.requiresProposal(rpc.Params.Name, actor.ID) {
+	if !reviewAccess && !st.requiresProposal(rpc.Params.Name, actor.ID) {
 		return false
 	}
 	if s.effectiveRoleOnProject(actor.UserID, pid).Rank() < ProjectEditor.Rank() || actor.Kind != "platform_helper" && (actor.Kind != "user" || actor.ProjectID != pid || st.alias(actor.ID) == "") {
@@ -215,6 +236,36 @@ func agentChangeReceipt(w http.ResponseWriter, rpc systemRPC, q spec.Proposal, r
 
 func (s *Server) agentToolProposal(st *systemState, pid string, actor *Agent, targetID int64, args map[string]any) (spec.ProposalInput, *agentToolChange, error) {
 	var in spec.ProposalInput
+	if raw, ok := args["access"]; ok {
+		if targetID == 0 || actor.Kind != "platform_helper" {
+			return in, nil, deniedRoute()
+		}
+		for k := range args {
+			switch k {
+			case "id", "access", "project_id", "_reason", "_apteva_caller_thread":
+			default:
+				return in, nil, invalidRoute("propose access separately from other agent changes")
+			}
+		}
+		var change accessEdit
+		decoder := json.NewDecoder(strings.NewReader(systemJSON(raw)))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&change) != nil || change.AgentID != 0 || change.Default != "" || change.Approver != "" {
+			return in, nil, invalidRoute("invalid access change")
+		}
+		for _, r := range change.Rules {
+			if r.Effect != "ask" && r.Effect != "deny" {
+				return in, nil, deniedRoute()
+			}
+		}
+		change.AgentID = targetID
+		update, err := s.accessChange(pid, actor.UserID, st, change, true)
+		if err != nil {
+			return in, nil, err
+		}
+		in.Base, in.Agent, in.Reason = st.Revision, update.key, "Update access for "+st.Doc.Resolve(update.key).Name
+		return in, update, nil
+	}
 	edit := &agentToolChange{targetID: targetID}
 	create := targetID == 0
 	text := func(k string) string { v, _ := args[k].(string); return strings.TrimSpace(v) }
@@ -349,10 +400,10 @@ func (s *Server) agentToolBindings(pid string, uid int64, args map[string]any, e
 			expected := id
 			if field == "bound_app_install_ids" {
 				b.Type = "app"
-				err = s.store.dbQueryRow(`SELECT a.name,COALESCE(i.project_id,'') FROM app_installs i JOIN apps a ON i.app_id=a.id WHERE i.id=? AND i.private=0`, id).Scan(&b.Name, &scope)
+				err = s.store.dbQueryRow(`SELECT a.name,COALESCE(i.project_id,'') FROM app_installs i JOIN apps a ON i.app_id=a.id WHERE i.id=? AND i.private=0 AND i.owner_install_id=0`, id).Scan(&b.Name, &scope)
 			} else {
 				b.Type = "connection"
-				err = s.store.dbQueryRow(`SELECT name,app_slug,COALESCE(project_id,'') FROM connections WHERE id=? AND user_id=?`, id, uid).Scan(&b.Name, &b.Service, &scope)
+				err = s.store.dbQueryRow(`SELECT name,app_slug,COALESCE(project_id,'') FROM connections WHERE id=? AND user_id=? AND COALESCE(owner_app_install_id,0)=0 AND COALESCE(created_via,'')<>'app_install' AND COALESCE(credential_management,'')<>'platform'`, id, uid).Scan(&b.Name, &b.Service, &scope)
 				if err == nil {
 					record, e := s.store.FindCanonicalMCPServerByConnection(id)
 					if e != nil || record == nil {

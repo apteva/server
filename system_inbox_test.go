@@ -50,3 +50,75 @@ func TestInboxNews(t *testing.T) {
 		t.Fatal(err, count)
 	}
 }
+
+func TestAlertSeverityInbox(t *testing.T) {
+	s, pid, _, a, _, _ := runtimeFixture(t)
+	name := newTestChat(t, s, pid, a.ID, 1, "Incidents")
+	root := oneInteraction(t, s, pid, interactionActor{user: 1}, spec.Input{
+		Action: "receive", Key: "ask", Agent: "manager", Conversation: name, Message: "Any issues?",
+	})
+	want := map[string]string{}
+	for _, severity := range []string{"info", "warn", "error", ""} {
+		card := map[string]any{"type": "alert", "title": "Projector"}
+		if severity != "" {
+			card["severity"] = severity
+		}
+		in := spec.Input{Action: "send", To: spec.Owner, Key: "alert-" + severity, Message: "Drill", Data: map[string]any{"card": card}}
+		actor := interactionActor{agent: a}
+		if severity == "warn" {
+			in.Action, in.Parent, in.To = "reply", root.ID, ""
+			actor.thread = talkThread(name)
+		}
+		x := oneInteraction(t, s, pid, actor, in)
+		want[x.ID] = severity
+		if x.Urgent || x.Approval != nil {
+			t.Fatal("alert severity changed delivery or permissions")
+		}
+	}
+	var v inboxNews
+	raw := chatRequest(t, s, pid, a.ID, 1, "news", "&inbox=1", "", 200)
+	if err := json.Unmarshal([]byte(raw), &v); err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range v.Interactions {
+		card, ok := x.Data["card"].(map[string]any)
+		severity, exists := want[x.ID]
+		if !ok || !exists || card["type"] != "alert" || (severity != "" && card["severity"] != severity) || (severity == "" && card["severity"] != nil) {
+			t.Fatalf("unexpected or duplicate card %v", card)
+		}
+		delete(want, x.ID)
+	}
+	if len(want) != 0 {
+		t.Fatal("missing alerts", want)
+	}
+}
+
+func TestChatReadArchivesOnlySeenNotices(t *testing.T) {
+	s, pid, _, a, _, _ := runtimeFixture(t)
+	name := newTestChat(t, s, pid, a.ID, 1, "Project")
+	reply := func(key, kind string) string {
+		input := oneInteraction(t, s, pid, interactionActor{user: 1}, spec.Input{Agent: "manager", Action: "receive", Conversation: name, Message: key, Key: "ask-" + key})
+		x := oneInteraction(t, s, pid, interactionActor{agent: a, thread: talkThread(name)}, spec.Input{
+			Action: "reply", Parent: input.ID, Key: key, Message: key,
+			Data: map[string]any{"card": map[string]any{"type": kind, "title": key}},
+		})
+		return x.ID
+	}
+	report := reply("weekly", "report")
+	alert := reply("warning", "alert")
+	later := reply("later", "report")
+	other := oneInteraction(t, s, pid, interactionActor{agent: a}, spec.Input{Action: "send", To: "@owner", Key: "other", Message: "Room", Data: map[string]any{"card": map[string]any{"type": "alert", "title": "Room"}}})
+	read := func(id string) {
+		chatRequest(t, s, pid, a.ID, 1, "conversations", "", systemJSON(map[string]any{"action": "read", "message": id, "conversation": name}), 200)
+	}
+	read(alert)
+	read(report) // Out-of-order reads must not reopen an alert.
+	var v inboxNews
+	raw := chatRequest(t, s, pid, a.ID, 1, "news", "&inbox=1", "", 200)
+	if err := json.Unmarshal([]byte(raw), &v); err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Interactions) != 4 || !v.Dismissed[report] || !v.Dismissed[alert] || !v.Read[report] || !v.Read[alert] || v.Read[later] || v.Read[other.ID] || len(v.Dismissed) != 2 {
+		t.Fatalf("wrong chat read boundary: read=%v archived=%v", v.Read, v.Dismissed)
+	}
+}

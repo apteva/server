@@ -31,7 +31,7 @@ func (s *Store) migrateProjectSystems() error {
  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
  revision INTEGER NOT NULL, definition TEXT NOT NULL, author INTEGER NOT NULL,
  reason TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
- PRIMARY KEY(project_id,revision));` + interactionSchema + deliverySchema + systemFileSchema + testsSchema + proposalSchema + evaluationSchema)
+ PRIMARY KEY(project_id,revision));` + capabilityRefSchema + interactionSchema + deliverySchema + systemFileSchema + testsSchema + proposalSchema + evaluationSchema)
 	if err == nil {
 		_, err = s.dbExec(approvalSchema)
 	}
@@ -71,6 +71,7 @@ type systemState struct {
 	Tests                 int
 	savedTeam, savedTests string
 	triggers              map[string]triggerRow
+	inventory             map[string]spec.Binding
 }
 
 var systemKeyChars = regexp.MustCompile("[^a-z0-9_-]+")
@@ -355,6 +356,9 @@ func checkpointSystem(tx *sql.Tx, pid string, uid int64, reason string) (*system
 		if st.Rows[k] == nil {
 			delete(d.Agents, k)
 		}
+	}
+	if err := st.readInventory(tx, pid); err != nil {
+		return nil, err
 	}
 	for _, k := range slices.Sorted(maps.Keys(st.Rows)) {
 		if err := st.readAgent(tx, k, st.Rows[k]); err != nil {

@@ -123,6 +123,8 @@ func (s *Server) handleSetConnectionScope(w http.ResponseWriter, r *http.Request
 		return
 	}
 	tx = nil
+	s.store.recordSystemChange(conn.ProjectID, getUserID(r), "Moved integration")
+	s.store.recordSystemChange(target, getUserID(r), "Moved integration")
 
 	log.Printf("[CONN-SCOPE] connection=%d (%s/%s) moved from %q to %q (mcps migrated: %d)",
 		connID, conn.AppSlug, conn.Name, conn.ProjectID, target, mcpsMoved)

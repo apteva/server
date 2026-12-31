@@ -686,6 +686,29 @@ func TestInteractionMessageWidget(t *testing.T) {
 	}
 }
 
+func TestChatReminderGuidance(t *testing.T) {
+	if strings.Count(talkDirective, chatReminderGuide) != 1 {
+		t.Fatal("conversation threads should get reminder guidance once")
+	}
+	s, pid, _, manager, _, transport := runtimeFixture(t)
+	for _, tc := range []struct {
+		key, title             string
+		user                   int64
+		reminder, confirmation bool
+	}{
+		{"owner", "", 1, true, true},
+		{"other-user", "", 2, true, false},
+		{"work", "Timed work", 1, false, false},
+	} {
+		in := spec.Input{Agent: "manager", Action: "receive", Key: tc.key, Title: tc.title, Message: "Remind me in a minute"}
+		oneInteraction(t, s, pid, interactionActor{user: tc.user, expectedTarget: manager.ID}, in)
+		prompt := transport.calls[len(transport.calls)-1]
+		if strings.Contains(prompt, chatReminderGuide) != tc.reminder || strings.Contains(prompt, chatConfirmationGuide) != tc.confirmation {
+			t.Errorf("%s: unexpected guidance: %s", tc.key, prompt)
+		}
+	}
+}
+
 func TestInteractionReplyGuidanceIsScopedToRequests(t *testing.T) {
 	s, pid, _, manager, files, transport := runtimeFixture(t)
 	for _, action := range []string{"receive", "request", "delegate", "send"} {
@@ -697,6 +720,9 @@ func TestInteractionReplyGuidanceIsScopedToRequests(t *testing.T) {
 		}
 		x := oneInteraction(t, s, pid, actor, in)
 		prompt := transport.calls[len(transport.calls)-1]
+		if action != "receive" && strings.Contains(prompt, chatReminderGuide) {
+			t.Fatal("reminder guidance leaked into an agent handoff")
+		}
 		if action == "send" {
 			if strings.Contains(prompt, systemReplyTool) || strings.Contains(prompt, "no approval") {
 				t.Fatal("one-way message advertised a reply exception")

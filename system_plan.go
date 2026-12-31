@@ -136,6 +136,7 @@ func (s *Server) planCandidate(ctx context.Context, pid string, uid int64, st *s
 			p.problem("missing existing agent %q. Keep its key or remove it separately in Agents", k)
 		}
 	}
+	st.reconcileInventory(&target)
 	bindings := systemAgentBindingMap(target)
 	seenBindings := map[spec.Binding]string{}
 	for _, k := range slices.Sorted(maps.Keys(bindings)) {

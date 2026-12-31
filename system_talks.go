@@ -42,6 +42,13 @@ CREATE INDEX IF NOT EXISTS system_conversations ON system_interactions(project_i
 CREATE INDEX IF NOT EXISTS system_received ON system_interactions(recipient_id,seq) WHERE recipient_id>0;
 `
 
+const chatReminderGuide = `
+For a one-time reminder or timed follow-up in Chat, call pace with the requested delay now (one minute = sleep "60s"). Preserve the deadline on early wakes. Deliver once when due with the original parent_id. Use system_reply for a delayed answer. For reminders include data.card with type alert, title and severity info (warn for warnings, error for failures).
+Exception to ordinary tool pacing: a successful system_reply does not wake you. If confirming now, call BOTH system_reply and pace in the SAME step. Never promise a reminder without setting the timer. On wake use system_send to @owner only for an authorized follow-up after confirmation.`
+
+const chatConfirmationGuide = `
+For a one-time reminder, confirm now unless asked to wait silently. You may send the requested follow-up to @owner in this conversation. Keep private content private.`
+
 const talkDirective = `
 
 ---
@@ -51,7 +58,7 @@ This thread handles one conversation. Its name is in the field conversation of t
 - Answer with ` + systemReplyTool + ` and the parent_id of the message. What you send to teammates stays in this conversation.
 - Do not pass the messages of this thread to the main thread or other threads.
 - With nothing left to do, call pace to sleep until the next message.
-[END CONVERSATION]`
+` + chatReminderGuide + `[END CONVERSATION]`
 
 func talkThread(conversation string) string { return talkPrefix + systemDigest(conversation)[:32] }
 func isTalkThread(thread string) bool       { return strings.HasPrefix(thread, talkPrefix) }

@@ -231,3 +231,23 @@ func TestOwnerGetsMessages(t *testing.T) {
 		t.Fatal(v, e)
 	}
 }
+
+func TestScheduledAlertSeverity(t *testing.T) {
+	h := newScheduleTest(t)
+	h.apply(officeSchedule)
+	h.at(time.Unix(h.row().next, 0))
+	root := h.rows("receive")[0]
+	card := map[string]any{"type": "alert", "title": "Projector", "severity": "critical"}
+	reply := spec.Input{Action: "reply", Parent: root.ID, Key: "alert", Message: "Drill", Data: map[string]any{"card": card}}
+	agent := interactionActor{agent: h.files}
+	if _, err := h.s.interact(t.Context(), h.pid, agent, reply); err == nil || !strings.Contains(err.Error(), "severity") {
+		t.Fatalf("invalid alert error = %v", err)
+	}
+	card["severity"] = "warn"
+	sent := oneInteraction(t, h.s, h.pid, agent, reply)
+	scope, args := newsScope(h.pid, nil, 1, true)
+	v, err := h.s.store.inboxNews(t.Context(), h.pid, 1, true, scope, args)
+	if err != nil || len(v.Interactions) != 1 || v.Interactions[0].ID != sent.ID {
+		t.Fatalf("scheduled alert should appear once: %v, %v", v.Interactions, err)
+	}
+}

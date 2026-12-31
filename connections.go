@@ -649,6 +649,7 @@ func (s *Store) CreateConnectionExt(in ConnectionInput) (*Connection, error) {
 		  AND other.is_primary = 1 AND other.id != ?
 	)`, id, in.UserID, in.ProjectID, in.AppSlug, id)
 
+	s.recordSystemChange(in.ProjectID, in.UserID, "Connected integration")
 	return &Connection{
 		ID: id, UserID: in.UserID, AppSlug: in.AppSlug, AppName: in.AppName, Name: in.Name,
 		AuthType: in.AuthType, Status: in.Status, Source: in.Source, ProviderID: in.ProviderID,
@@ -727,7 +728,15 @@ func (s *Store) GetConnection(userID, connID int64) (*Connection, string, error)
 
 // UpdateConnectionStatus flips a connection's status (pending → active → failed).
 func (s *Store) UpdateConnectionStatus(connID int64, status string) error {
-	_, err := s.dbExec("UPDATE connections SET status = ? WHERE id = ?", status, connID)
+	var project string
+	var user int64
+	err := s.dbQueryRow("UPDATE connections SET status = ? WHERE id = ? AND status<>? RETURNING COALESCE(project_id,''), user_id", status, connID, status).Scan(&project, &user)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err == nil {
+		s.recordSystemChange(project, user, "Changed integration status")
+	}
 	return err
 }
 
@@ -803,7 +812,14 @@ func (s *Store) UpdateMCPServerEnv(serverID int64, encryptedEnv string) error {
 }
 
 func (s *Store) DeleteConnection(userID, connID int64) error {
-	_, err := s.dbExec("DELETE FROM connections WHERE id = ? AND user_id = ?", connID, userID)
+	var project string
+	err := s.dbQueryRow("DELETE FROM connections WHERE id = ? AND user_id = ? RETURNING COALESCE(project_id,'')", connID, userID).Scan(&project)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err == nil {
+		s.recordSystemChange(project, userID, "Disconnected integration")
+	}
 	return err
 }
 
@@ -3570,6 +3586,7 @@ func (s *Server) handleRenameConnection(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	conn.Name = name
+	s.store.recordSystemChange(conn.ProjectID, userID, "Renamed integration")
 	writeJSON(w, conn)
 }
 
