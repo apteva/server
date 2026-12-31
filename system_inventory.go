@@ -30,7 +30,7 @@ func (st *systemState) readInventory(tx *sql.Tx, pid string) error {
  WHERE i.project_id=? AND i.private=0 AND i.owner_install_id=0
  UNION ALL SELECT 'connection',c.id,c.name,c.app_slug FROM connections c
  WHERE c.project_id=? AND c.status='active' AND COALESCE(c.owner_app_install_id,0)=0
- AND COALESCE(c.created_via,'')<>'app_install' AND COALESCE(c.credential_management,'')<>'platform'
+ AND COALESCE(c.created_via,'') NOT IN ('app_install','system_member') AND COALESCE(c.credential_management,'')<>'platform'
  ORDER BY 1,2`, pid, pid)
 	if err != nil {
 		return err

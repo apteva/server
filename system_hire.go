@@ -434,7 +434,12 @@ func (s *Server) provisionMemberConnections(uid int64, pid string, doc spec.Syst
 		if e != nil {
 			return created, e
 		}
-		conn, e := s.store.CreateConnection(uid, b.Service, app.Name, b.Name, "none", encrypted, pid)
+		// The group binding already declares this connection. Registering it
+		// separately would change the revision in the middle of this hire.
+		conn, e := s.store.CreateConnectionExt(ConnectionInput{
+			UserID: uid, ProjectID: pid, AppSlug: b.Service, AppName: app.Name, Name: b.Name,
+			AuthType: "none", EncryptedCreds: encrypted, CreatedVia: "system_member",
+		})
 		if e != nil {
 			return created, e
 		}

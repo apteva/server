@@ -665,10 +665,14 @@ func TestMemberProvisioning(t *testing.T) {
 bindings: {capabilities: {radio: {type: connection, name: "radio-{{member}}", service: radio}}}
 `)
 	guard := h.as("guard", "main")
+	before := h.load().Revision
 	if _, err := h.s.hire(t.Context(), h.pid, guard, hireInput{Agent: "client", Name: "acme"}); err != nil {
 		t.Fatal(err)
 	}
 	st := h.load()
+	if st.Revision != before+1 || len(st.Doc.Capabilities) != 1 || st.Doc.Bindings == nil || len(st.Doc.Bindings.Capabilities) != 1 {
+		t.Fatalf("expected a single revision using the group binding, got revision %d with %v", st.Revision, st.Doc.Capabilities)
+	}
 	b, ok := st.Doc.Binding("acme", "radio")
 	if !ok || b.Name != "radio-acme" {
 		t.Fatal(b)
