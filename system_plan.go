@@ -20,6 +20,7 @@ type systemUpdate struct {
 	Config          string
 	Installs        []int64
 	ReplaceBindings bool
+	LiveAccess      bool
 }
 type systemPlan struct {
 	spec.Plan
@@ -214,7 +215,16 @@ func (s *Server) planCandidate(ctx context.Context, pid string, uid int64, st *s
 				p.change(action, k, before, a, fields...)
 				continue
 			}
-			if agent.Status != "stopped" || s.agents != nil && s.agents.IsRunning(agent.ID) {
+			// Only tool attachments and their policies can be changed through
+			// Core's live MCP update. Mixed edits retain the stopped-agent guard.
+			update.LiveAccess = update.ReplaceBindings && !slices.ContainsFunc(fields, func(field string) bool {
+				switch field {
+				case "capabilities", "permissions", "capability bindings", "communication", "creation", "budget":
+					return false
+				}
+				return true
+			})
+			if !update.LiveAccess && (agent.Status != "stopped" || s.agents != nil && s.agents.IsRunning(agent.ID)) {
 				if draft {
 					p.Warnings = append(p.Warnings, k+": stop before deploying configuration changes")
 				} else {

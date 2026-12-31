@@ -154,44 +154,7 @@ func (s *Server) handleMCPPost(w http.ResponseWriter, r *http.Request, app *AppT
 	if conn != nil {
 		connectionID = conn.ID
 	}
-	// Fast membership lookup for the tool filter. nil map = no filter.
-	// Stored names may arrive in any of three forms depending on which
-	// UI wrote them:
-	//   - bare ("create_template")
-	//   - app-slug-prefixed ("omnikit-messaging_create_template") — used by
-	//     older pickers that always prefixed with app slug
-	//   - mcp-row-name-prefixed ("socialcast-messaging_create_template") —
-	//     used by handleMCPServerTools since the MCP row slug can now
-	//     diverge from the app slug
-	// Expand each stored entry into every recognised form and drop each
-	// form into the set. This lets allowedSet[bareName] succeed in the
-	// tools/list loop regardless of how the user's allowed_tools were
-	// written.
-	var allowedSet map[string]bool
-	if len(allowedTools) > 0 {
-		allowedSet = make(map[string]bool, len(allowedTools)*4)
-		stripPrefixes := []string{app.Slug + "_"}
-		canonicalName := s.store.CanonicalMCPNameForConnection(connectionID)
-		if canonicalName != "" && canonicalName != app.Slug && canonicalName != mcpRowName {
-			stripPrefixes = append(stripPrefixes, canonicalName+"_")
-		}
-		if mcpRowName != "" && mcpRowName != app.Slug {
-			stripPrefixes = append(stripPrefixes, mcpRowName+"_")
-		}
-		for _, name := range allowedTools {
-			bare := name
-			for _, p := range stripPrefixes {
-				bare = strings.TrimPrefix(bare, p)
-			}
-			allowedSet[bare] = true
-			allowedSet[app.Slug+"_"+bare] = true
-			if mcpRowName != "" {
-				allowedSet[mcpRowName+"_"+bare] = true
-			}
-			// Also keep the original stored form for good measure.
-			allowedSet[name] = true
-		}
-	}
+	allowedSet := s.store.integrationToolFilter(app, connectionID, mcpRowName, allowedTools)
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1024*1024))
 	if err != nil {
 		http.Error(w, "read error", http.StatusBadRequest)
@@ -245,13 +208,6 @@ func (s *Server) handleMCPPost(w http.ResponseWriter, r *http.Request, app *AppT
 			if visible != nil && !visible(t.Name) {
 				continue
 			}
-			// Apply allowed_tools filter. When the MCP server row has a
-			// populated allowed_tools list, any tool not in the set is
-			// hidden from the client entirely — it can't see it, can't
-			// call it. Accepting both bare and slug-prefixed forms in
-			// allowedSet above lets callers that stored prefixed names
-			// (mcp_registry list output) and bare ones (native schema)
-			// both work.
 			if allowedSet != nil && !allowedSet[t.Name] {
 				continue
 			}
@@ -271,24 +227,22 @@ func (s *Server) handleMCPPost(w http.ResponseWriter, r *http.Request, app *AppT
 		}
 		json.Unmarshal(req.Params, &params)
 
-		// Enforce the allowed_tools filter at call time too — don't rely on
-		// the client having hidden the tool in its UI. Reject with a clear
-		// JSON-RPC error so the caller sees why.
-		if allowedSet != nil && !allowedSet[params.Name] {
-			rpcErr = &jsonRPCError{
-				Code:    -32601,
-				Message: fmt.Sprintf("tool %q is not enabled on this connection (filtered by allowed_tools)", params.Name),
-			}
-			break
-		}
-
-		// Find tool by name
+		// Check the exact catalog tool we will execute. A prefixed alias
+		// must never grant a second, similarly named operation.
 		var tool *AppToolDef
-		for i, t := range app.Tools {
-			if app.Slug+"_"+t.Name == params.Name || t.Name == params.Name {
-				tool = &app.Tools[i]
+		for i := range app.Tools {
+			t := &app.Tools[i]
+			if t.Name == params.Name {
+				tool = t
 				break
 			}
+			if app.Slug+"_"+t.Name == params.Name {
+				tool = t
+			}
+		}
+		if allowedSet != nil && (tool == nil || !allowedSet[tool.Name]) {
+			rpcErr = &jsonRPCError{Code: -32601, Message: fmt.Sprintf("tool %q is not enabled on this connection (filtered by allowed_tools)", params.Name)}
+			break
 		}
 		if tool == nil {
 			rpcErr = &jsonRPCError{Code: -32602, Message: fmt.Sprintf("unknown tool %q", params.Name)}

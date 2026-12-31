@@ -90,14 +90,11 @@ func (s *Server) connectionToolDefinitions(uid int64, record *MCPServerRecord) (
 	if app == nil {
 		return nil, fmt.Errorf("integration %s is not in the catalog", conn.AppSlug)
 	}
-	allowed := map[string]bool{}
-	for _, name := range record.AllowedTools {
-		allowed[strings.TrimPrefix(strings.TrimPrefix(name, record.Name+"_"), app.Slug+"_")] = true
-	}
+	allowed := s.store.integrationToolFilter(app, conn.ID, record.Name, record.AllowedTools)
 	tools := []installMCPToolInfo{}
 	for i := range app.Tools {
 		t := &app.Tools[i]
-		if len(allowed) > 0 && !allowed[t.Name] {
+		if allowed != nil && !allowed[t.Name] {
 			continue
 		}
 		tools = append(tools, installMCPToolInfo{Name: t.Name, Description: fmt.Sprintf("[%s] %s", app.Name, t.Description), InputSchema: integrationMCPInputSchema(t)})

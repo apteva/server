@@ -19,8 +19,8 @@ func (s *Server) applySystem(ctx context.Context, pid string, uid int64, prior *
 	if len(p.Changes) == 0 {
 		return prior, nil
 	}
-	// Use the ordinary configuration locks in numeric order. A running Core
-	// owns its file. A system import must never race a running Core or start one.
+	// Use the ordinary configuration locks in numeric order. Only Core
+	// writes its own file while running.
 	var ids []int64
 	for _, u := range p.Updates {
 		if u.ID != 0 {
@@ -56,11 +56,20 @@ func (s *Server) applySystem(ctx context.Context, pid string, uid int64, prior *
 			}
 		}
 	}
+	live := map[int64]bool{}
 	// Verify all inputs including local settings that never appear in a document.
 	for _, u := range p.Updates {
 		if u.ID != 0 {
 			a := current.Rows[u.Key]
-			if a == nil || a.ID != u.ID || a.Status != "stopped" || a.Config != prior.Rows[u.Key].Config || a.UserID != prior.Rows[u.Key].UserID || s.agents != nil && s.agents.IsRunning(a.ID) {
+			if a == nil || a.ID != u.ID || a.Config != prior.Rows[u.Key].Config || a.UserID != prior.Rows[u.Key].UserID {
+				return nil, errSystemConflict
+			}
+			live[a.ID] = s.agents != nil && s.agents.IsRunning(a.ID)
+			if live[a.ID] {
+				if !u.LiveAccess || a.Status != "running" || s.agents.GetPort(a.ID) == 0 {
+					return nil, errSystemConflict
+				}
+			} else if a.Status != "stopped" {
 				return nil, errSystemConflict
 			}
 		}
@@ -142,6 +151,9 @@ func (s *Server) applySystem(ctx context.Context, pid string, uid int64, prior *
 			}
 		}
 		if u.ReplaceBindings && u.ID != 0 {
+			if err = recordAccessChange(tx, row.ID, live[row.ID]); err != nil {
+				return nil, err
+			}
 			before[u.Key], err = readAgentInstallIDs(tx.Query, row.ID)
 			if err != nil {
 				return nil, err
@@ -161,7 +173,7 @@ func (s *Server) applySystem(ctx context.Context, pid string, uid int64, prior *
 			}
 			reconcile = append(reconcile, row)
 		}
-		if s.agents != nil && u.ID != 0 {
+		if s.agents != nil && u.ID != 0 && !live[u.ID] {
 			rollback, e := s.syncSystemDisk(row, a, u)
 			if e != nil {
 				return nil, e
@@ -205,6 +217,12 @@ func (s *Server) applySystem(ctx context.Context, pid string, uid int64, prior *
 	}
 	if s.agents != nil {
 		for _, row := range reconcile {
+			if live[row.ID] {
+				if e := s.syncAccessCatalog(row); e != nil {
+					current.Warnings = append(current.Warnings, fmt.Sprintf("Access saved for %s. The tool list is still refreshing and will retry automatically.", row.Name))
+					s.retryAccessCatalog(row.ID, time.Second)
+				}
+			}
 			if _, e := s.reconcileAgentAppSkills(row); e != nil {
 				current.Warnings = append(current.Warnings, fmt.Sprintf("Agent %s needs skill reconciliation", row.Name))
 			}

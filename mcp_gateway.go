@@ -334,39 +334,27 @@ func runMCPGateway(dbPath string, userID int64, secret []byte) error {
 				return nil, fmt.Errorf("encryption failed: %w", err)
 			}
 
+			// Validate the requested subset before persisting a connection.
+			allowedTools, err := gatewayToolSelection(args, true)
+			if err != nil {
+				return nil, err
+			}
+			allowedTools, err = toolNamesForIntegration(app).selection(allowedTools)
+			if err != nil {
+				return nil, err
+			}
 			conn, err := store.CreateConnection(userID, slug, app.Name, connName, authType, encrypted, projectID)
 			if err != nil {
 				return nil, fmt.Errorf("create connection: %w", err)
-			}
-
-			// Optional allowed_tools filter — scopes the resulting MCP server
-			// row to a subset of the integration's tools. Agents should
-			// prefer this over "all tools" to stay least-privilege.
-			allowedTools := parseCSV(args["allowed_tools"])
-			// Validate requested tools against the app's actual tool set —
-			// otherwise a typo silently drops to "no tools exposed" and the
-			// agent gets a confusing 0-tool MCP.
-			if len(allowedTools) > 0 {
-				valid := map[string]bool{}
-				for _, t := range app.Tools {
-					valid[t.Name] = true
-					valid[slug+"_"+t.Name] = true
-				}
-				var bad []string
-				for _, name := range allowedTools {
-					if !valid[name] {
-						bad = append(bad, name)
-					}
-				}
-				if len(bad) > 0 {
-					return nil, fmt.Errorf("unknown tool name(s) for %s: %s — call get_integration(slug=%q) to see the full list", slug, strings.Join(bad, ", "), slug)
-				}
 			}
 			toolCount := len(app.Tools)
 			if len(allowedTools) > 0 {
 				toolCount = len(allowedTools)
 			}
-			srvID, _ := store.CreateMCPServerFromConnection(userID, conn, toolCount, allowedTools)
+			srvID, err := store.CreateMCPServerFromConnection(userID, conn, toolCount, allowedTools)
+			if err != nil {
+				return nil, fmt.Errorf("create integration tool server: %w", err)
+			}
 
 			// Return stable identifiers. Capability-bearing runtime URLs are
 			// resolved internally when an agent is attached to the MCP row.
@@ -396,23 +384,9 @@ func runMCPGateway(dbPath string, userID int64, secret []byte) error {
 			if app == nil {
 				return nil, fmt.Errorf("app %q not found in catalog", conn.AppSlug)
 			}
-			// Validate tool names against the app catalog. Accept bare,
-			// canonical-MCP-prefixed, and legacy app-slug-prefixed forms.
-			canonPrefix := store.CanonicalMCPNameForConnection(conn.ID)
-			valid := map[string]bool{}
-			for _, t := range app.Tools {
-				valid[t.Name] = true
-				valid[canonPrefix+"_"+t.Name] = true
-				valid[conn.AppSlug+"_"+t.Name] = true
-			}
-			var bad []string
-			for _, name := range allowedTools {
-				if !valid[name] {
-					bad = append(bad, name)
-				}
-			}
-			if len(bad) > 0 {
-				return nil, fmt.Errorf("unknown tool name(s): %s", strings.Join(bad, ", "))
+			allowedTools, err = toolNamesForIntegration(app, store.CanonicalMCPNameForConnection(conn.ID)).selection(allowedTools)
+			if err != nil {
+				return nil, err
 			}
 			if scopedName == "" {
 				scopedName = fmt.Sprintf("%s-scoped-%d", conn.AppSlug, len(allowedTools))
@@ -440,7 +414,18 @@ func runMCPGateway(dbPath string, userID int64, secret []byte) error {
 
 		case "update_mcp_server_tools":
 			serverID, _ := parseIntArg(args["id"])
-			allowedTools := parseCSV(args["allowed_tools"])
+			allowedTools, err := gatewayToolSelection(args, false)
+			if err != nil {
+				return nil, err
+			}
+			row, _, err := store.GetMCPServer(userID, serverID)
+			if err != nil {
+				return nil, err
+			}
+			allowedTools, err = store.validateToolSelection(catalog, row, allowedTools)
+			if err != nil {
+				return nil, err
+			}
 			if err := store.UpdateMCPServerAllowedTools(userID, serverID, allowedTools); err != nil {
 				return nil, err
 			}
@@ -2773,6 +2758,29 @@ func splitArgs(s string) []string {
 		}
 	}
 	return args
+}
+
+// Only an explicit empty array clears a restriction. Missing, invalid or
+// all-blank input must never broaden an existing selection.
+func gatewayToolSelection(args map[string]any, optional bool) ([]string, error) {
+	raw, present := args["allowed_tools"]
+	if !present && optional {
+		return nil, nil
+	}
+	if names := parseCSV(raw); len(names) > 0 {
+		return names, nil
+	}
+	switch v := raw.(type) {
+	case []any:
+		if len(v) == 0 {
+			return []string{}, nil
+		}
+	case []string:
+		if len(v) == 0 {
+			return []string{}, nil
+		}
+	}
+	return nil, fmt.Errorf("provide tool names or an explicit empty array to enable all tools")
 }
 
 // parseCSV accepts either a comma-separated string, a JSON string array, or

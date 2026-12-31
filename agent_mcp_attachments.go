@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // handleAgentMCPServers exposes an additive attachment API over core's
@@ -789,6 +790,18 @@ func (s *Server) reconcileRunningAgentAppMCP(ctx context.Context, agentID, insta
 		return nil
 	}
 
+	if err := s.putRunningAgentMCPs(ctx, agentID, port, desired, installID); err != nil {
+		return err
+	}
+	if err := s.syncAppBindingsFromMCPServers(agentID, inst.ProjectID, mcpMapsAsAny(desired)); err != nil {
+		return fmt.Errorf("sync app attachment metadata: %w", err)
+	}
+	return nil
+}
+
+// Core stages the new MCP clients before replacing its live catalog. The caller
+// owns the agent configuration lock and its binding transaction.
+func (s *Server) putRunningAgentMCPs(ctx context.Context, agentID int64, port int, desired []map[string]any, installID int64) error {
 	body, err := json.Marshal(map[string]any{"mcp_servers": mcpMapsAsAny(desired)})
 	if err != nil {
 		return err
@@ -799,15 +812,12 @@ func (s *Server) reconcileRunningAgentAppMCP(ctx context.Context, agentID, insta
 		http.Header{"Content-Type": []string{"application/json"}},
 	)
 	if err != nil {
-		return fmt.Errorf("apply live app MCP config: %w", err)
+		return fmt.Errorf("apply live MCP config: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return newCoreMCPApplyError(resp.StatusCode, detail, desired, installID)
-	}
-	if err := s.syncAppBindingsFromMCPServers(agentID, inst.ProjectID, mcpMapsAsAny(desired)); err != nil {
-		return fmt.Errorf("sync app attachment metadata: %w", err)
 	}
 	return nil
 }
@@ -823,7 +833,7 @@ type coreMCPApplyError struct {
 }
 
 func (e *coreMCPApplyError) Error() string {
-	return fmt.Sprintf("apply live app MCP config: status %d: %s", e.Status, e.Detail)
+	return fmt.Sprintf("apply live MCP config: status %d: %s", e.Status, e.Detail)
 }
 
 func newCoreMCPApplyError(status int, body []byte, desired []map[string]any, installID int64) *coreMCPApplyError {
@@ -840,7 +850,7 @@ func newCoreMCPApplyError(status int, body []byte, desired []map[string]any, ins
 	}
 	appNames := map[string]bool{}
 	for _, entry := range desired {
-		if name, _ := entry["name"].(string); name != "" && appInstallIDFromMCPConfig(entry) == installID {
+		if name, _ := entry["name"].(string); installID > 0 && name != "" && appInstallIDFromMCPConfig(entry) == installID {
 			appNames[name] = true
 		}
 	}
@@ -984,6 +994,12 @@ func (s *Server) reconcileAllAgentAppBindings() {
 	for _, id := range ids {
 		inst, err := s.store.GetAgentByID(id)
 		if err != nil {
+			continue
+		}
+		// Recover a committed access edit before importing any saved Core
+		// attachments. A stale file must never resurrect revoked tools.
+		if err := s.syncAccessCatalog(inst); err != nil {
+			s.retryAccessCatalog(id, time.Second)
 			continue
 		}
 		configPath := filepath.Join(s.agents.instanceDir(id), "config.json")

@@ -101,11 +101,12 @@ func checkServerRules(m *sdk.Manifest, fallback string, rules []grantRow) error 
 
 // toolRules is what a decision about one capability needs to know.
 type toolRules struct {
-	kind      string
-	id        int64
-	name      string
-	tools     []sdk.MCPToolSpec
-	resources []sdk.ResourceDecl
+	generation int64
+	kind       string
+	id         int64
+	name       string
+	tools      []sdk.MCPToolSpec
+	resources  []sdk.ResourceDecl
 }
 
 func (t toolRules) tool(name string) sdk.MCPToolSpec {
@@ -124,7 +125,7 @@ func (t toolRules) effect(p spec.PermissionSet, name string, args map[string]any
 	return c.ToolEffect(t.tool(name), args)
 }
 func appToolRules(id int64, name string, m *sdk.Manifest) toolRules {
-	return toolRules{policyApp, id, name, m.Provides.MCPTools, m.Provides.Resources}
+	return toolRules{kind: policyApp, id: id, name: name, tools: m.Provides.MCPTools, resources: m.Provides.Resources}
 }
 
 // connectionToolRules gives every tool of a connection the tool permission, so
@@ -171,12 +172,24 @@ func (s *Server) capabilityRules(uid int64, pid string, b spec.Binding) (toolRul
 // gateTool returns nil when a live call may go on. The rules are read on every
 // call, so a change applies at once.
 func (s *Server) gateTool(ctx context.Context, agentID int64, thread string, t toolRules, tool string, args map[string]any) error {
+	generation, err := s.accessGeneration(ctx, agentID, t)
+	if err != nil {
+		return err
+	}
 	own, err := s.toolPolicy(agentID, t)
 	if err != nil {
 		return errors.New("the permission rules are unavailable")
 	}
-	if own == nil {
+	// A concurrent edit can remove a policy or change the approver
+	// while we evaluate a call. Never authorize across generations.
+	check := func() error {
+		if now, e := s.accessGeneration(ctx, agentID, t); e != nil || now != generation {
+			return deniedRoute()
+		}
 		return nil
+	}
+	if own == nil {
+		return check()
 	}
 	p := *own
 	if t.kind == policyApp {
@@ -191,7 +204,7 @@ func (s *Server) gateTool(ctx context.Context, agentID int64, thread string, t t
 		return invalidRoute(err.Error())
 	}
 	if effect == "allow" {
-		return nil
+		return check()
 	}
 	if effect == "deny" {
 		return deniedTool(tool)
@@ -205,7 +218,11 @@ func (s *Server) gateTool(ctx context.Context, agentID int64, thread string, t t
 	if actor.sim != nil {
 		pid = actor.sim.pid
 	}
+	t.generation = generation
 	_, err = s.requireApproval(ctx, pid, actor, t, own.Approver, tool, args)
+	if err == nil {
+		return check()
+	}
 	return err
 }
 
@@ -227,6 +244,11 @@ func (s *Server) requireApproval(ctx context.Context, pid string, actor interact
 	}
 	who := personName(approver)
 	scope := []any{actor.runID(), actor.agent.ID, t.kind, t.id, t.name, tool, args}
+	// Keep existing approvals valid until access changes. An old decision
+	// cannot then authorize a call after revocation and reattachment.
+	if t.generation > 0 {
+		scope = append(scope, t.generation, approver)
+	}
 	if isTalkThread(actor.thread) || strings.HasPrefix(actor.thread, "chat-") {
 		// What was approved for one customer says nothing about another.
 		scope = append(scope, actor.thread)
@@ -297,10 +319,6 @@ func visibleArguments(args map[string]any) map[string]any {
 // gateRequest checks the tool call in a request body and leaves the body
 // readable. It returns the body for an error response.
 func (s *Server) gateRequest(r *http.Request, agentID int64, t toolRules) ([]byte, error) {
-	own, err := s.toolPolicy(agentID, t)
-	if err == nil && own == nil {
-		return nil, nil
-	}
 	body, err := io.ReadAll(r.Body)
 	r.Body.Close()
 	r.Body = io.NopCloser(bytes.NewReader(body))
@@ -369,6 +387,9 @@ func (s *Server) connectionVisibility(r *http.Request, app *AppTemplate, conn *C
 		return nil, err
 	}
 	t := connectionToolRules(conn.ID, app.Slug, app)
+	if _, err = s.accessGeneration(r.Context(), agent, t); err != nil {
+		return nil, err
+	}
 	p, err := s.toolPolicy(agent, t)
 	if err != nil || p == nil {
 		return nil, err

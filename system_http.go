@@ -160,9 +160,7 @@ func (s *Server) handleProjectSystem(w http.ResponseWriter, r *http.Request, pid
 	if input.Restore == 0 {
 		defaultNewReviews(st.Doc, &target)
 	}
-	// Preview running agents before the operator elects to stop them.
-	// The apply pass always enforces the stopped-agent check.
-	plan := s.planCandidate(r.Context(), pid, uid, st, target, input.Access != nil && op == "system/diff")
+	plan := s.planSystem(r.Context(), pid, uid, st, target)
 	plan.CanApply = role == ProjectOwner && s.internalCallerAgent(r) == 0
 	if op != "system/apply" {
 		writeJSON(w, plan.Plan)

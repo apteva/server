@@ -3964,25 +3964,9 @@ func (s *Server) handleCreateScopedMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validate every tool name against the app template. Accept bare
-	// names, canonical-MCP-prefixed names (for this specific connection),
-	// and the legacy app-slug-prefixed form. The agent might emit any of
-	// these depending on how it discovered the tool.
-	canonPrefix := s.store.CanonicalMCPNameForConnection(conn.ID)
-	valid := make(map[string]bool, len(app.Tools)*3)
-	for _, t := range app.Tools {
-		valid[t.Name] = true
-		valid[canonPrefix+"_"+t.Name] = true
-		valid[conn.AppSlug+"_"+t.Name] = true
-	}
-	var bad []string
-	for _, name := range body.AllowedTools {
-		if !valid[name] {
-			bad = append(bad, name)
-		}
-	}
-	if len(bad) > 0 {
-		http.Error(w, "unknown tool name(s): "+strings.Join(bad, ", "), http.StatusBadRequest)
+	body.AllowedTools, err = toolNamesForIntegration(app, s.store.CanonicalMCPNameForConnection(conn.ID)).selection(body.AllowedTools)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 

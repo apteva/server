@@ -119,6 +119,17 @@ type MCPServerInput struct {
 	ToolCount    int      // initial tool_count; local rows trust the DB column
 }
 
+// A malformed stored selection must not silently become unrestricted.
+func (r *MCPServerRecord) readAllowedTools(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	if err := json.Unmarshal([]byte(raw), &r.AllowedTools); err != nil || r.AllowedTools == nil {
+		return fmt.Errorf("invalid tool selection for MCP server %d", r.ID)
+	}
+	return nil
+}
+
 // --- Store methods ---
 
 func (s *Store) CreateMCPServer(userID int64, name, command, args, encryptedEnv, description string, projectID ...string) (*MCPServerRecord, error) {
@@ -195,8 +206,8 @@ func (s *Store) ListMCPServers(userID int64, projectID ...string) ([]MCPServerRe
 			&allowedJSON, &r.UpstreamID, &r.toolLoading, &createdAt)
 		r.UserID = userID
 		r.CreatedAt, _ = parseTime(createdAt)
-		if allowedJSON != "" {
-			json.Unmarshal([]byte(allowedJSON), &r.AllowedTools)
+		if err := r.readAllowedTools(allowedJSON); err != nil {
+			return nil, err
 		}
 		servers = append(servers, r)
 	}
@@ -238,8 +249,8 @@ func (s *Store) GetMCPServer(userID, serverID int64) (*MCPServerRecord, string, 
 	}
 	r.UserID = userID
 	r.CreatedAt, _ = parseTime(createdAt)
-	if allowedJSON != "" {
-		json.Unmarshal([]byte(allowedJSON), &r.AllowedTools)
+	if err := r.readAllowedTools(allowedJSON); err != nil {
+		return nil, "", err
 	}
 	return &r, encryptedEnv, nil
 }
@@ -272,8 +283,8 @@ func (s *Store) GetMCPServerByIDUnscoped(serverID int64) (*MCPServerRecord, erro
 		return nil, err
 	}
 	r.CreatedAt, _ = parseTime(createdAt)
-	if allowedJSON != "" {
-		json.Unmarshal([]byte(allowedJSON), &r.AllowedTools)
+	if err := r.readAllowedTools(allowedJSON); err != nil {
+		return nil, err
 	}
 	return &r, nil
 }
@@ -350,8 +361,8 @@ func (s *Store) findMCPServerByConnection(connectionID int64, order string) (*MC
 		return nil, err
 	}
 	r.CreatedAt, _ = parseTime(createdAt)
-	if allowedJSON != "" {
-		json.Unmarshal([]byte(allowedJSON), &r.AllowedTools)
+	if err := r.readAllowedTools(allowedJSON); err != nil {
+		return nil, err
 	}
 	return &r, nil
 }
@@ -378,8 +389,8 @@ func (s *Store) FindMCPServerByProviderProject(userID, providerID int64, project
 	}
 	r.UserID = userID
 	r.CreatedAt, _ = parseTime(createdAt)
-	if allowedJSON != "" {
-		json.Unmarshal([]byte(allowedJSON), &r.AllowedTools)
+	if err := r.readAllowedTools(allowedJSON); err != nil {
+		return nil, err
 	}
 	return &r, nil
 }
@@ -1182,17 +1193,18 @@ func (s *Server) handleMCPServerTools(w http.ResponseWriter, r *http.Request) {
 		conn, _, err := s.store.GetConnection(userID, record.ConnectionID)
 		if err == nil {
 			if app := s.catalog.Get(conn.AppSlug); app != nil {
-				// Prefix with the MCP row's own name rather than the app
-				// slug. For the default row these are the same, but for
-				// additional connections of the same app (socialcast-2,
-				// socialcast-3) this lets the agent distinguish them.
-				prefix := record.Name
-				if prefix == "" {
-					prefix = conn.AppSlug
+				// Use the same names as tools/list and per-tool permission rules.
+				if len(record.AllowedTools) > 0 {
+					names := toolNamesForIntegration(app, record.Name, s.store.CanonicalMCPNameForConnection(conn.ID))
+					for i, name := range record.AllowedTools {
+						if bare := names[name]; bare != "" {
+							record.AllowedTools[i] = bare
+						}
+					}
 				}
 				for _, t := range app.Tools {
 					tools = append(tools, mcpToolDef{
-						Name:        prefix + "_" + t.Name,
+						Name:        t.Name,
 						Description: fmt.Sprintf("[%s] %s", app.Name, t.Description),
 						InputSchema: t.InputSchema,
 					})
@@ -1302,6 +1314,15 @@ func (s *Server) handleUpdateMCPServerAllowedTools(w http.ResponseWriter, r *htt
 		clean = append(clean, name)
 	}
 
+	if body.AllowedTools == nil || (len(body.AllowedTools) > 0 && len(clean) == 0) {
+		http.Error(w, "provide an explicit tool selection", http.StatusBadRequest)
+		return
+	}
+	clean, err = s.store.validateToolSelection(s.catalog, record, clean)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	if err := s.store.UpdateMCPServerAllowedTools(ownerID, serverID, clean); err != nil {
 		log.Printf("[MCP-TOOLS] user=%d server=%d UpdateMCPServerAllowedTools failed: %v", ownerID, serverID, err)
 		http.Error(w, err.Error(), http.StatusNotFound)

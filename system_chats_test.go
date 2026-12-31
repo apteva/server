@@ -696,3 +696,75 @@ func TestNativeChatReset(t *testing.T) {
 	}
 	send(last, "still usable", 1)
 }
+
+func TestNativeChatDirectory(t *testing.T) {
+	s, pid, _, a, b, _ := runtimeFixture(t)
+	helper, err := s.store.GetOrCreatePlatformHelper(1, "Chat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	setPlatformHelperActivated(helper, true)
+	if err = s.store.UpdateAgent(helper); err != nil {
+		t.Fatal(err)
+	}
+	private := newTestChat(t, s, pid, helper.ID, 1, "Private")
+	name := newTestChat(t, s, pid, a.ID, 1, "Plan")
+	list := func(uid int64, query string) []chatSummary {
+		rec := httptest.NewRecorder()
+		s.handleSystemRuntime(rec, httptest.NewRequest("GET", "/system/conversations?agent_id=all"+query, nil), pid, uid, "system/conversations")
+		var chats []chatSummary
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &chats) != nil {
+			t.Fatal(rec.Code, rec.Body.String())
+		}
+		return chats
+	}
+	general := map[int64]bool{}
+	for _, c := range list(1, "") {
+		if c.Conversation == "" {
+			general[c.AgentID] = true
+		}
+	}
+	if !general[a.ID] || !general[b.ID] || !general[helper.ID] {
+		t.Fatal(general)
+	}
+	if rows := list(1, "&q=Private"); len(rows) != 1 || rows[0].Conversation != private || rows[0].AgentID != helper.ID {
+		t.Fatal(rows)
+	}
+	for _, c := range list(2, "") {
+		if c.AgentID == helper.ID || c.Conversation == private || c.Conversation == name {
+			t.Fatal("leaked another user's chat", c)
+		}
+	}
+	for _, method := range []string{"GET", "POST"} {
+		rec := httptest.NewRecorder()
+		s.handleSystemRuntime(rec, httptest.NewRequest(method, "/system/conversations?agent_id=all&preview=1", strings.NewReader(`{"action":"create"}`)), pid, 1, "system/conversations")
+		if rec.Code != 400 {
+			t.Fatal(method, rec.Code)
+		}
+	}
+	input := oneInteraction(t, s, pid, interactionActor{user: 1}, spec.Input{Agent: "manager", Action: "receive", Conversation: name, Message: "Draft", Key: "memo"})
+	check := func(want bool) {
+		t.Helper()
+		rows := list(1, "")
+		if len(rows) == 0 || rows[0].Conversation != name || rows[0].AgentID != a.ID || rows[0].Active != want {
+			t.Fatalf("want active=%t: %+v", want, rows)
+		}
+		for _, c := range rows[1:] {
+			if c.Active {
+				t.Fatal("activity leaked", c)
+			}
+		}
+	}
+	check(true)
+	q := oneInteraction(t, s, pid, interactionActor{agent: a, thread: talkThread(name)}, spec.Input{Action: "request", Parent: input.ID, To: spec.Owner, Message: "Which day?", Key: "ask"})
+	check(false)
+	if _, err := s.store.db.Exec("UPDATE system_interactions SET lifecycle='event.settled' WHERE id=?", input.ID); err != nil {
+		t.Fatal(err)
+	}
+	chatRequest(t, s, pid, a.ID, 1, "requests", "", systemJSON(spec.Answer{ID: q.ID, Message: "Tuesday"}), 200)
+	check(true)
+	if _, err := s.store.db.Exec("UPDATE system_interactions SET lifecycle='event.settled' WHERE parent_id=? AND action='reply'", q.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+}
