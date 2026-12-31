@@ -42,7 +42,7 @@ var agentControlRegistry = []agentControlDefinition{
 			case "cautious":
 				rule = "Cautious: you may inspect and perform read-only work within your assigned scope. Before an action that changes state or has external effects, explain the action, request approval through an available user communication channel, and wait for approval. If you cannot obtain approval, leave that action pending."
 			case "learn":
-				rule = "Learn: for tools outside managed access, ask before an unfamiliar use, including a read. Wait for approval. Never infer lasting authorization from a one-time decision."
+				rule = "Learn: for tools outside managed access, ask before unfamiliar uses, including read-only actions. Wait for approval. Never infer lasting authorization from a one-time decision."
 			default:
 				rule = "Autonomous: proceed independently within the assigned scope and available permissions. Clarify material uncertainty and respect explicit approval requirements and user constraints."
 			}

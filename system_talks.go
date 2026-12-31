@@ -83,13 +83,23 @@ func (s *Server) openTalkThread(a *Agent, thread string) error {
 	// Only the main thread has a page of its own to write to.
 	names = slices.DeleteFunc(names, func(k string) bool { return k == "agent-output" || k == "apteva-agent-output" })
 	guide := talkDirective
+	tools := []string{"pace"}
+	// Prompt-only providers have no native tool manifest for the current
+	// turn. Give the worker exact grants for the protocol it must use to
+	// answer. These calls still pass through the authenticated MCP handlers.
+	if slices.Contains(names, systemMCPName) {
+		tools = append(tools, systemReplyTool, systemMCPName+"_system_request")
+		if isWorkThread(thread) {
+			tools = append(tools, systemMCPName+"_system_work_update")
+		}
+	}
 	if isWorkThread(thread) {
 		guide = workDirective
 	}
 	if a.Kind == "platform_helper" {
 		guide += nativeHelperGuide
 	}
-	_, err = s.resolver().EnsureOpaqueThread(*info, thread, guide, []string{"pace"}, names, false, nil, systemDigest([]any{guide, names})[:32])
+	_, err = s.resolver().EnsureOpaqueThread(*info, thread, guide, tools, names, false, nil, systemDigest([]any{guide, tools, names})[:32])
 	return err
 }
 
