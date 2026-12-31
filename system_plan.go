@@ -176,6 +176,19 @@ func (s *Server) planCandidate(ctx context.Context, pid string, uid int64, st *s
 			p.problem("%s: reserved control section in instructions", k)
 		}
 		before := old.Agents[k]
+		// A definition can revoke exceptions, but cannot mint, widen or
+		// resurrect them. Only a verified owner decision can add one.
+		for capability, policy := range a.Permissions {
+			if policy.Review == nil {
+				continue
+			}
+			previous := before.Permissions[capability].Review
+			for _, grant := range policy.Review.Remembered {
+				if !st.newGrants[grant] && (previous == nil || !slices.Contains(previous.Remembered, grant)) {
+					p.problem("%s: remove the unverified saved permission for %s and approve a fresh request", k, capability)
+				}
+			}
+		}
 		if a.Memory == "" {
 			// An older or partial definition keeps the live level.
 			a.Memory = before.Memory
@@ -190,7 +203,8 @@ func (s *Server) planCandidate(ctx context.Context, pid string, uid int64, st *s
 		fields := systemKeysChanged(before, a)
 		newModel := systemAgentModel(target, a)
 		modelChange := newModel != systemAgentModel(old, before) || a.Model != before.Model
-		update.ReplaceBindings = !reflect.DeepEqual(before.Permissions, a.Permissions) || !reflect.DeepEqual(systemAgentBindings(old, k, before), systemAgentBindings(target, k, a)) || !slices.Equal(before.Capabilities, a.Capabilities)
+		bindingChange := !reflect.DeepEqual(systemAgentBindings(old, k, before), systemAgentBindings(target, k, a))
+		update.ReplaceBindings = !reflect.DeepEqual(before.Permissions, a.Permissions) || bindingChange || !slices.Equal(before.Capabilities, a.Capabilities)
 		action := "create"
 		if agent == nil {
 			added++
@@ -199,7 +213,7 @@ func (s *Server) planCandidate(ctx context.Context, pid string, uid int64, st *s
 			if modelChange && !slices.Contains(fields, "model") {
 				fields = append(fields, "model binding")
 			}
-			if update.ReplaceBindings && !slices.Contains(fields, "capabilities") {
+			if bindingChange && !slices.Contains(fields, "capabilities") {
 				fields = append(fields, "capability bindings")
 			}
 			if len(fields) == 0 {

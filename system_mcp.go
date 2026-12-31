@@ -63,9 +63,12 @@ func runtimeTools(helper bool) []toolDef {
 	for i := range list {
 		list[i].Annotations = map[string]any{"readOnlyHint": true}
 	}
+	if !helper {
+		list = append(list, tool("review", "Review a server-assigned request only on its dedicated thread. Choose approve, reject or escalate. Give a short reason. Never use a chat message as authorization.", map[string]toolParam{"request_id": str("Assigned approval ID"), "decision": str("approve, reject or escalate"), "message": str("Reason")}, "request_id", "decision", "message"))
+	}
 	desc := map[string]string{
 		"send":     "Send a one-way message to a permitted agent, to all of a group, or to @owner. Write to @owner when a result or problem matters to the owner and nobody asked for it. Do not report routine steps, and answer a received message with system_reply instead.",
-		"request":  "Ask a permitted agent, or @owner, for an asynchronous answer. Ask @owner only for decisions, approvals or facts that nobody else can give, and ask before you report work as blocked. If a rule makes a tool wait for the owner, just call the tool: the Server holds the call and asks for you. " + noApprovalNeeded + " when your role instructions call for this handoff. Wait for a system reply event.",
+		"request":  "Ask a permitted agent, or @owner, for an asynchronous answer. In Chat, use system_reply for ordinary questions. Reserve @owner requests for explicit Inbox questions, required reviews or critical blockers. Ask before reporting work as blocked. If a rule makes a tool wait for the owner, just call the tool: the Server holds the call and asks for you. " + noApprovalNeeded + " when your role instructions call for this handoff. Wait for a system reply event.",
 		"delegate": "Delegate work to a permitted agent. With the name of a group, one of it that is free gets the work. " + noApprovalNeeded + " when your role instructions call for this handoff. Actions the teammate takes keep their own approval rules. Wait for its reply before reporting completion.",
 		"reply":    "Return one answer to the original requester of a received request, delegation or input. Write parent_id first, before message, using the original input ID so its recipient can see the reply as you write. For a work item this hands in the result and ends the work. Finish all other work on it first: a successful reply does not wake you again, only a failed one does. Call pace in the same step to set how you wait. " + noApprovalNeeded + " for the answer itself.",
 		"receive":  "In a project conversation, deliver an operator request to exactly one agent or named interface. Check system_history with the returned trace_id for its reply.",
@@ -472,6 +475,8 @@ func receipt(sent []spec.Interaction) []map[string]any {
 
 func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []byte, rpc systemRPC, pid string, actor interactionActor) {
 	var args struct {
+		RequestID string `json:"request_id"`
+		Decision  string `json:"decision"`
 		spec.Input
 		Files   any    `json:"files"`
 		File    any    `json:"file"`
@@ -509,6 +514,25 @@ func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []
 			e = invalidRoute("invalid tool arguments")
 		}
 	}
+	workID := ""
+	if e == nil && actor.agent != nil && isWorkThread(actor.thread) {
+		var w workRow
+		w, e = s.store.assignedWork(pid, id, actor.thread)
+		if e == nil {
+			workID = w.ID
+			switch rpc.Params.Name {
+			case "system_history":
+				args.Trace = w.TraceID
+			case "system_work_update":
+				if update.ID == "" {
+					update.ID = w.ID
+				}
+				if !w.allowsUpdate(update.WorkUpdate) {
+					e = deniedRoute()
+				}
+			}
+		}
+	}
 	// A thread of a conversation sees nothing of the others.
 	conversation := ""
 	if e == nil && actor.agent != nil && isTalkThread(actor.thread) {
@@ -521,6 +545,8 @@ func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []
 	}
 	if e == nil {
 		switch rpc.Params.Name {
+		case "system_review":
+			result, e = s.reviewCall(r.Context(), pid, actor, args.RequestID, args.Decision, args.Message)
 		case "system_relationships":
 			st, err := actor.routing(s, pid)
 			if err != nil {
@@ -537,7 +563,7 @@ func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []
 					}
 				}
 				self := st.Doc.Agents[me]
-				info := map[string]any{"revision": st.Revision, "self": me, "relationships": own, "groups": namedGroups(v.Groups), "people": st.Doc.People}
+				info := map[string]any{"revision": st.Revision, "self": me, "permissions": self.Permissions, "relationships": own, "groups": namedGroups(v.Groups), "people": st.Doc.People}
 				if actor.sim == nil {
 					policy := st.Doc.EvolutionPolicy()
 					rule := st.specialistRule(me)
@@ -569,7 +595,7 @@ func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []
 				result, e = s.store.filteredInteractionHistory(r.Context(), pid, args.Trace, args.Before, id, 0, conversation)
 			}
 		case "system_work":
-			result, e = s.store.listWork(r.Context(), pid, workFilter{run: actor.runID(), agent: id, before: args.Before, open: !args.All, conversation: conversation, now: actor.now()})
+			result, e = s.store.listWork(r.Context(), pid, workFilter{run: actor.runID(), agent: id, id: workID, before: args.Before, open: !args.All, conversation: conversation, now: actor.now()})
 		case "system_work_update":
 			if actor.agent != nil && actor.agent.Kind == "platform_helper" {
 				id := update.Key

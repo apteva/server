@@ -183,7 +183,7 @@ func (s *Server) listChats(w http.ResponseWriter, r *http.Request, pid string, u
     sender_id=owners.agent AND recipient_id=0 AND action IN ('reply','send','request') AND status<>'cancelled' AS incoming,
     instr(lower(json_extract(envelope,'$.message')),lower(?))>0 AS matches
     FROM system_interactions JOIN owners ON sender_id=owners.agent OR recipient_id=owners.agent
-    WHERE project_id=? AND json_extract(envelope,'$.simulation_id') IS NULL`+operatorScope("owners.agent")+helperVisibility+`
+    WHERE project_id=? AND json_extract(envelope,'$.simulation_id') IS NULL`+chatThreads("owners.agent")+operatorScope("owners.agent")+helperVisibility+`
   ), active AS (
     SELECT agent,name,trace_id FROM visible WHERE running OR waiting
     GROUP BY agent,name,trace_id HAVING max(running) AND NOT max(waiting)

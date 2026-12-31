@@ -70,7 +70,7 @@ func writeToolPolicy(tx *sql.Tx, agent int64, kind string, target int64, p spec.
 	if kind == policyApp && p.Default != "ask" {
 		p.Default = "" // The app enforces it.
 	}
-	if len(p.Rules) == 0 && p.Approver == "" && (p.Default == "" || p.Default == "allow") {
+	if p.Review == nil && len(p.Rules) == 0 && p.Approver == "" && (p.Default == "" || p.Default == "allow") {
 		_, err := tx.Exec("DELETE FROM agent_tool_policies WHERE agent_id=? AND kind=? AND target_id=?", agent, kind, target)
 		return err
 	}
@@ -136,13 +136,20 @@ func activityLabel(text string) string {
 
 // toolRules is what a decision about one capability needs to know.
 type toolRules struct {
-	activity   operatorActivity
-	generation int64
-	kind       string
-	id         int64
-	name       string
-	tools      []sdk.MCPToolSpec
-	resources  []sdk.ResourceDecl
+	// REST tools are projected to MCP descriptors for policy matching.
+	// Also retain their routes and schemas for approval identity.
+	connection   *AppTemplate
+	project      string
+	crossProject bool
+	review       *spec.ToolReview
+	learn        bool
+	activity     operatorActivity
+	generation   int64
+	kind         string
+	id           int64
+	name         string
+	tools        []sdk.MCPToolSpec
+	resources    []sdk.ResourceDecl
 }
 
 func (t toolRules) tool(name string) sdk.MCPToolSpec {
@@ -167,7 +174,7 @@ func appToolRules(id int64, name string, m *sdk.Manifest) toolRules {
 // connectionToolRules gives every tool of a connection the tool permission, so
 // that a default of deny covers all of them.
 func connectionToolRules(id int64, name string, app *AppTemplate) toolRules {
-	out := toolRules{kind: policyConnection, id: id, name: name}
+	out := toolRules{kind: policyConnection, id: id, name: name, connection: app}
 	for _, t := range app.Tools {
 		out.tools = append(out.tools, sdk.MCPToolSpec{Name: t.Name, Requires: spec.PermissionTool, ResourceFrom: t.Name, ReadOnly: t.MCPTool == "" && strings.EqualFold(t.Method, http.MethodGet)})
 	}
@@ -208,6 +215,9 @@ func (s *Server) capabilityRules(uid int64, pid string, b spec.Binding) (toolRul
 // gateTool returns nil when a live call may go on. The rules are read on every
 // call, so a change applies at once.
 func (s *Server) gateTool(ctx context.Context, agentID int64, thread string, t toolRules, tool string, args map[string]any) error {
+	if err := s.store.validateWorkCaller(agentID, thread); err != nil {
+		return err
+	}
 	generation, err := s.accessGeneration(ctx, agentID, t)
 	if err != nil {
 		return err
@@ -225,7 +235,10 @@ func (s *Server) gateTool(ctx context.Context, agentID int64, thread string, t t
 		return nil
 	}
 	if own == nil {
-		return check()
+		if !t.tool(tool).HumanApproval {
+			return check()
+		}
+		own = &spec.PermissionSet{}
 	}
 	p := *own
 	if t.kind == policyApp {
@@ -235,7 +248,16 @@ func (s *Server) gateTool(ctx context.Context, agentID int64, thread string, t t
 		}
 		p = permissionSet(grants.DefaultEffect, grants.Grants)
 	}
-	effect, err := t.effect(p, tool, args)
+	p.Review = own.Review
+	t.review = p.Review
+	if t.review != nil {
+		a, e := s.store.GetAgentByIDContext(ctx, agentID)
+		if e != nil || a == nil {
+			return deniedRoute()
+		}
+		t.project = a.ProjectID
+	}
+	effect, err := t.reviewEffect(p, agentID, thread, tool, args)
 	if err != nil {
 		return invalidRoute(err.Error())
 	}
@@ -284,6 +306,9 @@ func (s *Server) requireApproval(ctx context.Context, pid string, actor interact
 	}
 	who := personName(approver)
 	scope := []any{actor.runID(), actor.agent.ID, t.kind, t.id, t.name, tool, args}
+	if t.tool(tool).HumanApproval || t.review != nil {
+		scope = append(scope, "contract", t.binding(actor.agent.ID, tool))
+	}
 	// Keep existing approvals valid until access changes. An old decision
 	// cannot then authorize a call after revocation and reattachment.
 	if t.generation > 0 {
@@ -292,6 +317,20 @@ func (s *Server) requireApproval(ctx context.Context, pid string, actor interact
 	if isTalkThread(actor.thread) || strings.HasPrefix(actor.thread, "chat-") {
 		// What was approved for one customer says nothing about another.
 		scope = append(scope, actor.thread)
+	}
+	var parent string
+	if isWorkThread(actor.thread) {
+		w, e := s.store.assignedWork(pid, actor.agent.ID, actor.thread)
+		if e != nil {
+			return false, e
+		}
+		parent = w.ID
+		scope = append(scope, "assignment", w.ID, actor.thread)
+	} else if parent = s.store.currentExchange(pid, actor); parent != "" {
+		// Include the assignment for existing work on a shared or app thread.
+		if w, e := s.store.work(pid, parent); e == nil && w.OwnerID == actor.agent.ID {
+			scope = append(scope, "work", w.ID, w.message)
+		}
 	}
 	call := systemDigest(scope)
 	last, err := s.store.lastApproval(pid, call)
@@ -305,7 +344,7 @@ func (s *Server) requireApproval(ctx context.Context, pid string, actor interact
 		case last.Status == spec.ApprovalWaiting:
 			return false, routeError{409, who + " has not decided about this call yet (request " + last.ID + "). Do not call it again and do not look for another way. End your turn. The decision will reach you"}
 		case last.Status == spec.ApprovalApproved && last.UsedAt == "" && approvalAge(last) < approvalValid:
-			if first, err := s.store.useApproval(last.ID, t.activity.Span); err != nil {
+			if first, err := s.store.useApproval(last.ID, t.activity.Span, call); err != nil {
 				return false, errors.New("approvals are unavailable")
 			} else if first {
 				if actor.sim == nil && s.appBus != nil {
@@ -329,14 +368,20 @@ func (s *Server) requireApproval(ctx context.Context, pid string, actor interact
 		approval.Fingerprint = systemDigest(args)[:12]
 		approval.Arguments = map[string]any{"truncated": truncateText(string(shown), 8<<10)}
 	}
+	if actor.sim == nil && actor.agent.Kind != "platform_helper" && t.review != nil && !approval.Truncated {
+		t.describeReview(s, pid, actor, approval)
+	}
 	actor.approval, actor.scope, actor.key = approval, call, key
-	asked, err := s.interact(ctx, pid, actor, spec.Input{Action: "request", To: approver, Parent: s.store.currentExchange(pid, actor), Message: text, Key: "approval"})
+	asked, err := s.interact(ctx, pid, actor, spec.Input{Action: "request", To: approver, Parent: parent, Message: text, Key: "approval"})
 	if err != nil {
 		var problem routeError
 		if errors.As(err, &problem) {
 			return false, problem
 		}
 		return false, errors.New("approvals are unavailable")
+	}
+	if !asked[0].Duplicate && approval.ReviewID != 0 {
+		s.notifyReviewer(ctx, pid, asked[0])
 	}
 	return !asked[0].Duplicate, routeError{409, "this call needs the approval of " + who + ", who was asked now (request " + asked[0].ID + "). Nothing was changed. Do not call it again yet and do not look for another way. End your turn. The decision will reach you. If it is approved, call " + tool + " again with exactly the same arguments"}
 }

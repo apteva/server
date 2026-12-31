@@ -517,6 +517,9 @@ func (s *Server) decisionAccess(pid string, uid int64, items []spec.Interaction)
 		if strings.HasPrefix(x.From, helperPrefix) {
 			can = x.UserID == uid
 		}
+		if !owner && x.Approval != nil {
+			x.Approval.Rememberable = false
+		}
 		x.CanAnswer = &can
 	}
 	return nil

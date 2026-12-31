@@ -235,13 +235,29 @@ func TestInteractionTrackedCoreLifecycle(t *testing.T) {
 	if first.Status != "delivering" || first.Problem != waitsForAgent {
 		t.Fatal(first)
 	}
+	assigned, err := s.store.work(pid, first.ID)
+	if err != nil || !isWorkThread(assigned.workerThread) {
+		t.Fatal(err, assigned.workerThread)
+	}
 	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/config":
+			writeJSON(w, map[string]any{})
+			return
+		case "/threads":
+			writeJSON(w, []string{})
+			return
+		case "/threads/" + assigned.workerThread:
+			writeJSON(w, map[string]string{"status": "created"})
+			return
+		}
 		var in struct {
+			Thread  string `json:"thread_id"`
 			Event   string `json:"event_id"`
 			Tracked bool   `json:"track_lifecycle"`
 			Message string `json:"message"`
 		}
-		if r.URL.Path != "/event" || r.Header.Get("Authorization") != "Bearer core-key" || json.NewDecoder(r.Body).Decode(&in) != nil || !in.Tracked || in.Event != agentEventCoreID(0, first.ID) || !strings.Contains(in.Message, "system_reply") {
+		if r.URL.Path != "/event" || r.Header.Get("Authorization") != "Bearer core-key" || json.NewDecoder(r.Body).Decode(&in) != nil || in.Thread != assigned.workerThread || !in.Tracked || in.Event != agentEventCoreID(0, first.ID) || !strings.Contains(in.Message, "system_reply") {
 			t.Error("wrong Core payload", in)
 		}
 		writeJSON(w, map[string]any{"events": map[string]any{"accepted": []string{in.Event}, "executions": map[string]string{in.Event: "exec_one"}}})
@@ -253,7 +269,7 @@ func TestInteractionTrackedCoreLifecycle(t *testing.T) {
 		t.Fatal(job)
 	}
 	for i, typ := range []string{sdk.AgentEventActive, sdk.AgentEventSettled, sdk.AgentEventError} {
-		tr := coreEventLifecycleTransition{ID: fmt.Sprintf("tr%d", i), Type: typ, EventID: agentEventCoreID(0, job.ID), ExecutionID: job.ExecutionID, Sequence: uint64(i + 1), ThreadID: "main", Timestamp: time.Now()}
+		tr := coreEventLifecycleTransition{ID: fmt.Sprintf("tr%d", i), Type: typ, EventID: agentEventCoreID(0, job.ID), ExecutionID: job.ExecutionID, Sequence: uint64(i + 1), ThreadID: assigned.workerThread, Timestamp: time.Now()}
 		for j := 0; j < 2; j++ {
 			if _, e := s.store.persistAgentLifecycleTransition(f.ID, tr); e != nil {
 				t.Fatal(e)
@@ -686,15 +702,18 @@ func TestInteractionMessageWidget(t *testing.T) {
 	}
 }
 
-func TestChatReminderGuidance(t *testing.T) {
+func TestChatInputGuidance(t *testing.T) {
+	if strings.Contains(talkDirective, chatClarificationGuide) {
+		t.Fatal("owner instructions must be scoped to the current sender")
+	}
 	if strings.Count(talkDirective, chatReminderGuide) != 1 {
 		t.Fatal("conversation threads should get reminder guidance once")
 	}
 	s, pid, _, manager, _, transport := runtimeFixture(t)
 	for _, tc := range []struct {
-		key, title             string
-		user                   int64
-		reminder, confirmation bool
+		key, title      string
+		user            int64
+		reminder, owner bool
 	}{
 		{"owner", "", 1, true, true},
 		{"other-user", "", 2, true, false},
@@ -703,7 +722,7 @@ func TestChatReminderGuidance(t *testing.T) {
 		in := spec.Input{Agent: "manager", Action: "receive", Key: tc.key, Title: tc.title, Message: "Remind me in a minute"}
 		oneInteraction(t, s, pid, interactionActor{user: tc.user, expectedTarget: manager.ID}, in)
 		prompt := transport.calls[len(transport.calls)-1]
-		if strings.Contains(prompt, chatReminderGuide) != tc.reminder || strings.Contains(prompt, chatConfirmationGuide) != tc.confirmation {
+		if strings.Contains(prompt, chatReminderGuide) != tc.reminder || strings.Contains(prompt, chatConfirmationGuide) != tc.owner || strings.Contains(prompt, chatClarificationGuide) != tc.owner {
 			t.Errorf("%s: unexpected guidance: %s", tc.key, prompt)
 		}
 	}
@@ -720,8 +739,8 @@ func TestInteractionReplyGuidanceIsScopedToRequests(t *testing.T) {
 		}
 		x := oneInteraction(t, s, pid, actor, in)
 		prompt := transport.calls[len(transport.calls)-1]
-		if action != "receive" && strings.Contains(prompt, chatReminderGuide) {
-			t.Fatal("reminder guidance leaked into an agent handoff")
+		if action != "receive" && (strings.Contains(prompt, chatReminderGuide) || strings.Contains(prompt, chatClarificationGuide)) {
+			t.Fatal("chat guidance leaked into an agent handoff")
 		}
 		if action == "send" {
 			if strings.Contains(prompt, systemReplyTool) || strings.Contains(prompt, "no approval") {

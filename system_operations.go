@@ -102,7 +102,7 @@ func (s *Server) systemAudienceFor(a *Agent, pid string, sim *simulationRun) sys
 // The caller thread comes from Core. A conversation may work on its own
 // interactions, never manage the project or inspect another team's trials.
 func (op systemOperation) conversationAllowed() bool {
-	return op.family == interactionOps && op.tool.Name != addAgentTool && op.tool.Name != removeAgentTool
+	return op.family == interactionOps && op.tool.Name != "system_review" && op.tool.Name != addAgentTool && op.tool.Name != removeAgentTool
 }
 
 // Caller-supplied names are resolved before dispatch, including on direct calls

@@ -251,7 +251,7 @@ func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request, pid str
 	if r.Method != http.MethodPost {
 		out := spec.Schedules{Schedules: []spec.ScheduleStatus{}}
 		for _, x := range list {
-			v := spec.ScheduleStatus{Trigger: x.name, Agent: x.target(st), Paused: x.trigger.Paused, LastAt: unixTime(x.last), SkippedAt: unixTime(x.skippedAt)}
+			v := spec.ScheduleStatus{Trigger: x.name, Title: x.trigger.Title, Schedule: x.trigger.Schedule, Agent: x.target(st), Paused: x.trigger.Paused, LastAt: unixTime(x.last), SkippedAt: unixTime(x.skippedAt)}
 			if !v.Paused {
 				v.NextAt = unixTime(x.next)
 			}

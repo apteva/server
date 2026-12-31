@@ -62,11 +62,13 @@ UPDATE system_proposals SET version=version+1,
 }
 
 type systemState struct {
-	Doc      spec.System
-	Revision int
-	Rows     map[string]*Agent
-	Warnings []string
-	Linked   map[string]bool
+	// Only populated for this request, after validating an owner shortcut.
+	newGrants map[spec.RememberedCall]bool
+	Doc       spec.System
+	Revision  int
+	Rows      map[string]*Agent
+	Warnings  []string
+	Linked    map[string]bool
 	// Tests is the version of the scenarios and evaluations merged into Doc.
 	Tests                 int
 	savedTeam, savedTests string

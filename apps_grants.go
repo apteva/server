@@ -657,6 +657,7 @@ func writeAgentGrants(tx *sql.Tx, installID, instanceID int64, defaultEffect str
 		return fmt.Errorf("read policy: %w", err)
 	} else if saved != nil {
 		policy.Approver = saved.Approver
+		policy.Review = saved.Review
 		if defaultEffect == "" {
 			policy.Default = saved.Default
 		}

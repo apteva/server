@@ -314,6 +314,9 @@ func (w workRow) asMessage() interactionRow {
 }
 
 type workFilter struct {
+	owner                                 int64
+	status                                string
+	timed                                 bool
 	run                                   string
 	agent, install                        int64
 	open, attention, problems, showActors bool
@@ -329,9 +332,16 @@ const waitsFor = `(SELECT group_concat(name,', ') FROM (
  UNION SELECT c.worker FROM system_work_items c WHERE c.parent_id=system_work_items.id AND c.requester_id=system_work_items.worker_id AND c.requester_id>0 AND c.status IN ('open','working','waiting') AND c.problem=''
  UNION SELECT a.approver FROM system_approvals a WHERE a.work_id=system_work_items.id AND a.agent_id=system_work_items.worker_id AND a.status='waiting'))`
 
+// Compute the visible status before pagination, including automatic waits.
+const workBlocker = `CASE WHEN ` + workOpenStatus + ` THEN CASE
+ WHEN EXISTS(SELECT 1 FROM system_approvals a WHERE a.work_id=system_work_items.id AND a.agent_id=system_work_items.worker_id AND a.status='waiting') THEN 'approval'
+ WHEN EXISTS(SELECT 1 FROM system_interactions q WHERE q.work_id=system_work_items.id AND q.sender_id=system_work_items.worker_id AND q.action='request' AND q.status IN ('pending','delivering','unknown')) THEN 'question'
+ END END`
+
 func (s *Store) listWork(ctx context.Context, pid string, f workFilter) (spec.WorkList, error) {
 	out := spec.WorkList{Items: []spec.WorkItem{}}
-	query := `SELECT ` + workColumns + `,coalesce(CASE WHEN ` + workOpenStatus + ` THEN ` + waitsFor + ` END,''),
+	query := `SELECT ` + workColumns + `,coalesce(CASE WHEN ` + workOpenStatus + ` THEN ` + waitsFor + ` END,'') AS waiting_for, coalesce(` + workBlocker + `,''),
+
  coalesce(CASE WHEN ` + workOpenStatus + ` THEN (SELECT m.problem FROM system_interactions m WHERE m.id=system_work_items.message_id AND m.status IN ('delivering','unknown')) END,''),
  (SELECT json_group_array(json_object('message',note,'done',done,'total',total,'created_at',at)) FROM (SELECT note,done,total,at FROM (SELECT seq,note,done,total,at FROM system_work_events WHERE work_id=system_work_items.id AND action='` + workProgress + `' ORDER BY seq DESC LIMIT ` + strconv.Itoa(spec.MaxProgress) + `) ORDER BY seq))
  ,coalesce((SELECT o.source_id FROM system_work_origins o WHERE o.work_id=system_work_items.id),'')
@@ -343,6 +353,27 @@ func (s *Store) listWork(ctx context.Context, pid string, f workFilter) (spec.Wo
 	}
 	if f.agent > 0 {
 		where("(requester_id=? OR worker_id=?)", f.agent, f.agent)
+	}
+	if f.owner > 0 {
+		where("worker_id=?", f.owner)
+	}
+	if f.timed {
+		where("status='waiting' AND until_at<>''")
+	}
+	switch f.status {
+	case "", "all":
+	case "active":
+		where(workOpenStatus)
+	case "history":
+		where("status IN ('done','cancelled','failed')")
+	case "waiting":
+		where("(status='waiting' OR waiting_for<>'')")
+	case "working", "open":
+		where("status=? AND waiting_for=''", f.status)
+	case "done", "cancelled", "failed":
+		where("status=?", f.status)
+	default:
+		return out, invalidRoute("unknown work status")
 	}
 	if f.install > 0 {
 		where("install_id=?", f.install)
@@ -380,9 +411,10 @@ func (s *Store) listWork(ctx context.Context, pid string, f workFilter) (spec.Wo
 			out.Next = strconv.FormatInt(last, 10)
 			break
 		}
-		var waits, undelivered, progress, source string
-		w, err := scanWork(extraColumns{rows, []any{&waits, &undelivered, &progress, &source}})
+		var waits, blocked, undelivered, progress, source string
+		w, err := scanWork(extraColumns{rows, []any{&waits, &blocked, &undelivered, &progress, &source}})
 		w.SourceID = source
+		w.BlockedBy = blocked
 		if err != nil {
 			return out, err
 		}
@@ -517,6 +549,16 @@ func (s *Server) handleSystemWork(w http.ResponseWriter, r *http.Request, pid st
 	}
 	q := r.URL.Query()
 	f := workFilter{showActors: true, attention: q.Get("attention") == "1", open: q.Get("open") == "1", before: q.Get("before"), id: q.Get("id"), now: actor.now()}
+	f.status = q.Get("status")
+	f.timed = q.Get("timed") == "1"
+	if owner := q.Get("owner"); owner != "" {
+		n, e := strconv.ParseInt(owner, 10, 64)
+		if e != nil || n < 1 {
+			writeRouteError(w, invalidRoute("invalid owner"))
+			return
+		}
+		f.owner = n
+	}
 	if key := q.Get("agent"); key != "" {
 		st, err := s.store.deliveryState(pid)
 		if err != nil {

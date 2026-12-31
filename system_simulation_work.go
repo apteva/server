@@ -38,11 +38,11 @@ func (r *simulationRun) toolRules(capability string) toolRules {
 // gate applies the permissions of the tested definition to a simulated call.
 func (r *simulationRun) gate(alias, capability, tool string, args map[string]any) (string, error) {
 	p, ok := r.st.Doc.Agents[alias].Permissions[capability]
-	if !ok {
+	t := r.toolRules(capability)
+	if !ok && !t.tool(tool).HumanApproval {
 		return "", nil
 	}
-	t := r.toolRules(capability)
-	effect, err := t.effect(p, tool, args)
+	effect, err := t.reviewEffect(p, r.st.Rows[alias].ID, "main", tool, args)
 	if err != nil {
 		return blockedDenied, invalidRoute(err.Error())
 	}

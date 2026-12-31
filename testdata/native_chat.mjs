@@ -1,5 +1,6 @@
 // Run from a directory with playwright-core installed. Supply absolute paths
 // in SERVER_BIN, CHROME_BIN and CORE_CMD. Set TRAY=1 for the bell reply path.
+// Set INTERRUPTIONS=reject or approve for the final reliability checks. Include chat_interruptions.mjs.
 // A disposable Server and real Core call a loopback-only scripted model.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -48,6 +49,7 @@ await writeFile(
     runtime: { role: "llm", provider_key: local, env: { APTEVA_MODELS_API_KEY: "{{credentials.api_key}}" } },
   }),
 );
+let flowModel, lookups = 0;
 let finalID,
   submitted = false,
   onMessage,
@@ -61,6 +63,10 @@ const model = http(async (r, w) => {
   let raw = "";
   for await (const b of r) raw += b;
   w.setHeader("Content-Type", "application/json");
+  if (flowModel && r.url.split("?")[0].endsWith("/forecast")) {
+    lookups++;
+    return w.end(JSON.stringify({ temperature: 16 }));
+  }
   if (r.url.endsWith("/models"))
     return w.end(JSON.stringify({ object: "list", data: [{ id: "scripted", object: "model" }] }));
   if (!r.url.endsWith("/chat/completions")) {
@@ -73,7 +79,9 @@ const model = http(async (r, w) => {
   const user = JSON.stringify(input.messages.filter((x) => x.role !== "system"));
   let call;
 
-  if (resetProbe && user.includes(resetProbe) && !resetInputs.has(resetProbe) && toolNames.includes("apteva-system_system_reply")) {
+  if (flowModel) {
+    call = await flowModel(user, toolNames);
+  } else if (resetProbe && user.includes(resetProbe) && !resetInputs.has(resetProbe) && toolNames.includes("apteva-system_system_reply")) {
     const orig = await onMessage();
     resetInputs.set(resetProbe, JSON.stringify(input.messages));
     call={name:"apteva-system_system_reply",arguments:JSON.stringify({
@@ -198,6 +206,13 @@ const model = http(async (r, w) => {
 }).listen(0, "127.0.0.1");
 await once(model, "listening");
 const modelURL = "http://127.0.0.1:" + model.address().port + "/v1";
+if (process.env.INTERRUPTIONS) {
+  await writeFile(join(root,"integrations/openmeteo-weather.json"), JSON.stringify({
+    slug:"openmeteo-weather", name:"OpenMeteo", base_url:modelURL, auth:{types:["none"]},
+    tools:[{name:"get_current_weather", description:"Check weather", method:"GET", path:"/forecast",
+      input_schema:{type:"object",properties:{latitude:{type:"number"},longitude:{type:"number"},timezone:{type:"string"}}}}],
+  }));
+}
 let server, browser, page;
 async function start() {
   server = spawn(process.env.SERVER_BIN, [], {
@@ -240,7 +255,7 @@ async function stop() {
     await once(server, "exit");
   }
 }
-try {
+async function run() {
   await start();
   browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
   const context = await browser.newContext({ baseURL });
@@ -273,7 +288,7 @@ try {
   assert.ok(project);
   const system = "/projects/" + project + "/system";
   const button = (name) => page.getByRole("button", { name, exact: true });
-  if (process.env.TRAY) {
+  if (process.env.TRAY || process.env.INTERRUPTIONS) {
     await page.goto("/");
     await button("Skip for now").click();
     await page.getByRole("link", { name: "Connect your AI" }).waitFor();
@@ -290,6 +305,16 @@ try {
     auto_mcp: false,
     credentials: { api_key: "test", base_url: modelURL },
   });
+  if (process.env.INTERRUPTIONS) {
+    const { scriptedPlanner, runFlow, setupPlanner } = await import("./chat_interruptions.mjs");
+    flowModel = scriptedPlanner(api, system);
+    const agent = await setupPlanner(page, api, project);
+    const approve = process.env.INTERRUPTIONS === "approve";
+    await runFlow(page, api, project, agent, approve);
+    assert.equal(lookups, approve ? 1 : 0);
+    assert.deepEqual(errors, []);
+    return;
+  }
   // Existing sessions on the removed chooser should also land in native Chat.
   await page.goto(process.env.TRAY ? "/" : "/onboarding/setup");
   const goal = page.getByRole("textbox", { name: "Message Apteva Helper" });
@@ -409,6 +434,8 @@ try {
   onMessage = async () => (await api(system + "/interactions")).interactions.find((x) => x.message === "Draft my memo");
   await snap("02-first", true);
   await button("New conversation").click();
+  await button("Planner").click();
+  const general = owner => button("General").filter({hasText:owner});
   const rowBounds = name => button(name).evaluate(el => {
     const rect = el.parentElement.getBoundingClientRect();
     return [rect.top,rect.width,rect.height];
@@ -539,7 +566,7 @@ try {
   await button("Archived").waitFor();
   await page.setViewportSize({width:390,height:844});
   await button("Conversations").click();
-  await button("General").click();
+  await general("Planner").click();
   await page.getByText("Write your first message to Planner.",{exact:true}).waitFor();
   await button("Conversations").click();
   await button("Updated topic").click();
@@ -553,6 +580,10 @@ try {
   assert.deepEqual(await api("/apps?scope=global"), []);
   await page.goto("/dashboard");
   await button("Add widget").first().waitFor();
+  await page.getByRole("heading", { name: "Dashboard", level: 1, exact: true }).waitFor();
+  assert.match(await page.title(), /Dashboard/);
+  const dashboardHeader = page.locator("header").filter({ has: button("Add widget") });
+  assert.doesNotMatch(await dashboardHeader.innerText(), /What needs attention|\d+ errors?\b/i);
   await page.goto("/");
   await goal.waitFor();
   await page.getByRole("link",{name:/Chat with Planner/}).waitFor();
@@ -638,11 +669,13 @@ try {
     await button("Clear conversation").click();
     await result.waitFor({state:"hidden"});
     assert.equal((await api(system+"/work?id="+finalID)).items[0].status,"done");
-    await button("General").click();
+    await general("Planner").click();
     await page.getByText("Write your first message to Planner.",{exact:true}).waitFor();
     await page.locator('button[aria-label="General"][aria-current="page"]').waitFor();
   }
   const input = process.env.TRAY ? chat : goal;
+  const owner = process.env.TRAY ? "Planner" : "Apteva Helper";
+  const options = general(owner).locator("..").getByRole("button", {name:"Options for General"});
   const say = async text => {
     resetProbe=text;
     onMessage=async()=> (await api(system+"/interactions")).interactions.find(x=>x.message===text);
@@ -656,22 +689,23 @@ try {
   const control="meadow-"+randomUUID();
   await say(secret);
   await button("New conversation").click();
+  await button(owner).click();
   await button("Options for Untitled").click();
   await button("Rename").click();
   await page.getByLabel("Conversation title").fill("Side notes");
   await button("Save").click();
   await button("Side notes").waitFor();
   assert.ok(!(await say(control)).includes(secret));
-  await button("General").click();
+  await general(owner).click();
   await page.getByText("Saved "+secret,{exact:true}).waitFor();
-  await button("Options for General").click();
+  await options.click();
   await button("Clear").click();
   await button("Cancel").click();
   await page.getByText("Saved "+secret,{exact:true}).waitFor();
   const observer=await page.context().newPage();
   await observer.goto(page.url());
   await observer.getByText("Saved "+secret,{exact:true}).waitFor();
-  await button("Options for General").click();
+  await options.click();
   await button("Clear").click();
   await button("Clear conversation").click();
   await page.getByText("Saved "+secret,{exact:true}).waitFor({state:"hidden"});
@@ -681,7 +715,7 @@ try {
   await observer.close();
   await page.reload();
   await input.waitFor();
-  await button("General").waitFor();
+  await general(owner).waitFor();
   const clean=await say("fresh-"+randomUUID());
   assert.ok(!clean.includes(secret) && !clean.includes(control),"Cleared thread included previous model context");
   await button("Side notes").click();
@@ -694,12 +728,15 @@ try {
   await button("Side notes").waitFor({state:"hidden"});
   await page.goto(clearedURL);
   await input.waitFor();
-  await button("General").waitFor();
+  await general(owner).waitFor();
   assert.equal(await button("Side notes").count(),0);
   assert.equal((await api(system + "/work?id=" + finalID)).items[0].status,"done");
   console.log("Confirmed context reset, adjacent thread continuity and deletion for",process.env.TRAY?"Planner":"Helper");
   assert.deepEqual(errors, []);
   console.log("Native chat and work verified with zero apps");
+}
+try {
+  await run();
 } catch (error) {
   if (page)
     console.error(

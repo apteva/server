@@ -145,3 +145,105 @@ func TestApprovalConsumedOnceAcrossConcurrentRetries(t *testing.T) {
 		t.Fatal(list)
 	}
 }
+
+func TestWorkAssignmentApprovalScope(t *testing.T) {
+	h := newHandoffTest(t)
+	user := interactionActor{user: 1}
+	create := func(title string) workRow {
+		item := h.update(user, spec.WorkUpdate{Action: "create", Agent: "manager", Title: title, Key: title}, spec.WorkOpen)
+		w, e := h.s.store.work(h.pid, item.ID)
+		if e != nil || !isWorkThread(w.workerThread) || w.Conversation != "" {
+			t.Fatal(e, w)
+		}
+		return w
+	}
+	a, b := create("first"), create("second")
+	if a.workerThread == b.workerThread {
+		t.Fatal("assigned to same thread")
+	}
+	ask := func(w workRow) (bool, error) {
+		return h.s.requireApproval(t.Context(), h.pid, interactionActor{agent: h.manager, thread: w.workerThread}, toolRules{kind: policyConnection, id: 1, name: "Printer"}, spec.Owner, "print", map[string]any{"labels": 7})
+	}
+	for _, w := range []workRow{a, b} {
+		if fresh, err := ask(w); !fresh || err == nil {
+			t.Fatal(fresh, err)
+		}
+		if item := h.work(w.ID); item.Status != spec.WorkWaiting || item.BlockedBy != "approval" {
+			t.Fatal(item)
+		}
+	}
+	requests, e := h.s.store.ownerRequests(t.Context(), h.pid, "", h.manager.ID)
+	if e != nil || len(requests) != 2 {
+		t.Fatal(e, requests)
+	}
+	ids := map[string]string{}
+	for _, r := range requests {
+		if !r.WorkOnly || r.WorkID == "" || r.Parent != r.WorkID {
+			t.Fatal(r)
+		}
+		ids[r.WorkID] = r.ID
+	}
+	count := func(status string, want int) {
+		list, e := h.s.store.listWork(t.Context(), h.pid, workFilter{status: status, owner: h.manager.ID})
+		if e != nil || len(list.Items) != want {
+			t.Fatal(status, list, e)
+		}
+	}
+	count("waiting", 2)
+	count("open", 0)
+	count("active", 2)
+	scope, args := newsScope(h.pid, nil, 1, true)
+	news, err := h.s.store.inboxNews(t.Context(), h.pid, 1, true, scope, args)
+	if err != nil || news.Unread[h.manager.ID] != 0 {
+		t.Fatal("work requests counted as unread chat", news.Unread, err)
+	}
+	actor := interactionActor{agent: h.manager, thread: a.workerThread}
+	if _, err := h.s.updateWork(t.Context(), h.pid, actor, spec.WorkUpdate{ID: b.ID, Action: "progress", Reason: "invalid"}); err == nil {
+		t.Fatal("cross-item progress")
+	}
+	if _, err := h.s.interact(t.Context(), h.pid, actor, spec.Input{Action: "reply", Parent: a.ID, Key: "early", Message: "done"}); err == nil {
+		t.Fatal("premature completion")
+	}
+	decide := func(w workRow) {
+		reply, err := h.s.answerOwner(t.Context(), h.pid, user, spec.Answer{ID: ids[w.ID], Decision: "approve"}, false)
+		if err != nil || reply.WorkID != w.ID {
+			t.Fatal(reply, err)
+		}
+	}
+	decide(a)
+	if fresh, err := ask(b); fresh || err == nil {
+		t.Fatal("other item consumed decision", fresh, err)
+	}
+	if fresh, err := ask(a); fresh || err != nil {
+		t.Fatal("approved action denied", fresh, err)
+	}
+	if fresh, err := ask(a); !fresh || err == nil {
+		t.Fatal("replayed approval", fresh, err)
+	}
+	decide(b)
+	h.update(user, spec.WorkUpdate{ID: b.ID, Action: "assign", Agent: "files"}, spec.WorkOpen)
+	if _, err := ask(b); err == nil {
+		t.Fatal("reassigned thread allowed")
+	}
+	h.update(user, spec.WorkUpdate{ID: a.ID, Action: "cancel", Reason: "stop"}, spec.WorkCancelled)
+	if _, err := ask(a); err == nil {
+		t.Fatal("cancelled thread allowed")
+	}
+	count("history", 1)
+	requests, e = h.s.store.ownerRequests(t.Context(), h.pid, "", h.manager.ID)
+	if e != nil || len(requests) > 0 {
+		t.Fatal(requests, e)
+	}
+	h.update(user, spec.WorkUpdate{ID: a.ID, Action: "reopen", Reason: "resume"}, spec.WorkOpen)
+	reopened, err := h.s.store.work(h.pid, a.ID)
+	if err != nil || reopened.workerThread == a.workerThread {
+		t.Fatal(reopened, err)
+	}
+	if fresh, err := ask(reopened); !fresh || err == nil {
+		t.Fatal("did not require new approval", fresh, err)
+	}
+	chat, e := h.s.store.filteredInteractionHistory(t.Context(), h.pid, "", "", h.manager.ID, 1, "default")
+	if e != nil || len(chat.Interactions) != 0 {
+		t.Fatal("work leaked into chat", chat, e)
+	}
+}

@@ -60,6 +60,7 @@ func scanApproval(row interface{ Scan(...any) error }) (seq int64, a spec.Approv
 		var metadata spec.Approval
 		if json.Unmarshal([]byte(display.String), &metadata) == nil {
 			a.Reason = metadata.Reason
+			a.ReviewAgent, a.ReviewID, a.Advisory = metadata.ReviewAgent, metadata.ReviewID, metadata.Advisory
 			a.ReadOnly = metadata.ReadOnly
 			a.SpanID = metadata.SpanID
 			a.Truncated = metadata.Truncated
@@ -86,8 +87,13 @@ func (s *Store) lastApproval(pid, scope string) (*spec.ApprovalRecord, error) {
 }
 
 // useApproval lets one call through. Only the first of two calls gets it.
-func (s *Store) useApproval(id, span string) (bool, error) {
-	res, err := s.dbExec("UPDATE system_approvals SET used_at=?, used_span=? WHERE id=? AND status='approved' AND used_at=''", systemNow(), span, id)
+func (s *Store) useApproval(id, span, scope string) (bool, error) {
+	res, err := s.dbExec(`UPDATE system_approvals SET used_at=?, used_span=?
+ WHERE id=? AND scope=? AND status='approved' AND used_at=''
+ AND (work_id='' OR EXISTS (
+   SELECT 1 FROM system_work_items w
+   WHERE w.id=system_approvals.work_id AND w.project_id=system_approvals.project_id
+   AND w.worker_id=system_approvals.agent_id AND w.`+workOpenStatus+`))`, systemNow(), span, id, scope)
 	if err != nil {
 		return false, err
 	}

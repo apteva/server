@@ -72,3 +72,38 @@ func TestApprovalActivityIsDisplayOnly(t *testing.T) {
 		t.Fatal(page)
 	}
 }
+
+func TestChatTimingProjection(t *testing.T) {
+	s, pid, _, a, _, _ := runtimeFixture(t)
+	name := newTestChat(t, s, pid, a.ID, 1, "Timing")
+	input := oneInteraction(t, s, pid, interactionActor{user: 1}, spec.Input{Agent: "manager", Action: "receive", Conversation: name, Message: "Check labels", Key: "labels"})
+	for _, kind := range []string{"llm.request.started", "llm.request.finished", "tool.execution.started", "tool.execution.finished"} {
+		for _, id := range []string{input.ExecutionID, "foreign"} {
+			data := map[string]any{"execution_ids": []string{id}, "request_id": "model", "tool_span_id": "tool", "reason": "PRIVATE", "args": "PRIVATE", "name": "PRIVATE"}
+			if _, err := s.store.db.Exec("INSERT INTO telemetry(id,agent_id,thread_id,type,time,data) VALUES(?,?,?,?,?,?)", id+kind, a.ID, talkThread(name), kind, systemNow(), systemJSON(data)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	page, err := s.store.filteredInteractionHistory(t.Context(), pid, "", "", a.ID, 1, name)
+	if err != nil || len(page.Interactions) != 1 {
+		t.Fatal(page, err)
+	}
+	steps := page.Interactions[0].Steps
+	if len(steps) != 4 || strings.Contains(systemJSON(steps), "PRIVATE") {
+		t.Fatal(steps)
+	}
+	for _, step := range steps {
+		want := "tool"
+		if strings.HasPrefix(step.Type, "llm.") {
+			want = "model"
+		}
+		if step.Time == "" || step.SpanID != want {
+			t.Fatal(step)
+		}
+	}
+	expanded, err := s.store.interactionSteps(t.Context(), pid, input)
+	if err != nil || len(expanded) != 0 {
+		t.Fatal(expanded, err)
+	}
+}

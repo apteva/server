@@ -56,6 +56,9 @@ func (s *Server) updateWork(ctx context.Context, pid string, actor interactionAc
 	if err != nil {
 		return none, err
 	}
+	if isWorkThread(actor.thread) && (actor.agent == nil || w.workerThread != actor.thread || w.OwnerID != actor.agent.ID) {
+		return none, deniedRoute()
+	}
 	worker := actor.agent != nil && w.OwnerID == actor.agent.ID
 	requester := actor.agent != nil && w.RequesterID == actor.agent.ID || actor.agent == nil && (actor.user > 0 || actor.install > 0 && w.InstallID == actor.install)
 	ev := workEvent{who: spec.Owner, note: in.Reason, user: actor.user, at: actor.now()}
@@ -347,7 +350,9 @@ func (s *Server) handOver(ctx context.Context, pid string, actor interactionActo
 		}
 	}
 	row := interactionRow{Interaction: x, senderThread: actor.thread, recipientThread: w.workerThread, key: key, digest: systemDigest([]string{key}), files: files}
-	if target.ID != w.OwnerID {
+	if w.run == "" && w.Conversation == "" && w.InstallID == 0 {
+		row.recipientThread = workThread(key)
+	} else if target.ID != w.OwnerID {
 		row.recipientThread = "main"
 		if w.Conversation != "" {
 			row.recipientThread = talkThread(w.Conversation)
@@ -462,6 +467,10 @@ func stopParts(tx *sql.Tx, root workRow, all bool, except, reason string) (stopp
 		return out, err
 	}
 	about2 := strings.ReplaceAll(about, "sender_id", "agent_id")
+	// Preserve the decision in history, but retire unused one-shot grants.
+	if _, err = tx.Exec(`UPDATE system_approvals SET scope='retired-'||id WHERE status='approved' AND used_at='' AND `+about2, scope...); err != nil {
+		return out, err
+	}
 	if rows, err = tx.Query(`UPDATE system_approvals SET status='cancelled',note=?,decided_at=? WHERE status='waiting' AND `+about2+` RETURNING id`, append([]any{reason, systemNow()}, scope...)...); err != nil {
 		return out, err
 	}

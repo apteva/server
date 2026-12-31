@@ -134,7 +134,7 @@ func (s *Store) inboxNews(ctx context.Context, pid string, uid int64, editor boo
 	rows.Close()
 	// Use the same audience and read cursor as handleConversations, including
 	// ordinary replies that do not raise a bell notification.
-	rows, err = s.dbQueryContext(ctx, `SELECT sender_id,a.name,coalesce(appearance.icon,'robot'),`+conversationSQL+`,coalesce(p.title,''),sum(system_interactions.seq>coalesce(p.seen,0))
+	rows, err = s.dbQueryContext(ctx, `SELECT sender_id,a.name,coalesce(appearance.icon,'robot'),`+conversationSQL+`,coalesce(p.title,''),sum(sender_thread NOT LIKE '`+workPrefix+`%' AND system_interactions.seq>coalesce(p.seen,0))
  FROM system_interactions JOIN agents a ON a.id=sender_id LEFT JOIN agent_appearances appearance ON appearance.agent_id=a.id
  LEFT JOIN system_chat_preferences p ON p.project_id=system_interactions.project_id AND p.agent_id=sender_id AND p.user_id=? AND p.conversation=`+conversationSQL+`
  WHERE system_interactions.project_id=? AND recipient_id=0 AND action IN ('reply','send','request') AND system_interactions.status<>'cancelled'

@@ -260,7 +260,7 @@ func (s *Server) authorizeSystemFile(f *storedFileReference, caller fileCaller) 
 	} else if _, project, install, err = s.blobScope(caller); err != nil {
 		return err
 	}
-	requireThread := install != 0 || agent.Kind == "platform_helper" || isTalkThread(caller.threadID)
+	requireThread := install != 0 || agent.Kind == "platform_helper" || isTalkThread(caller.threadID) || isWorkThread(caller.threadID)
 	var ok bool
 	err = s.store.dbQueryRow(`SELECT EXISTS(SELECT 1 FROM system_interaction_files l JOIN system_interactions x ON x.id=l.interaction_id
  WHERE l.file_id=? AND x.project_id=? AND coalesce(json_extract(x.envelope,'$.simulation_id'),'')=?

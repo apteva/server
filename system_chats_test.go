@@ -105,7 +105,7 @@ func realChat(t *testing.T, approval bool) {
 		model = "gpt-6.2-sol"
 	}
 	state := map[string]any{"auth": map[string]any{"type": providerAuthTypeDeviceCode, "provider": openAICodexAuthProvider, "mode": "chatgpt", "source": "env"}, "credentials": map[string]any{"access_token": token}, "account": map[string]any{"chatgpt_account_id": account}, "runtime": map[string]any{"base_url": openAICodexBackendAPIBaseURL}, "model_large": model, "model_medium": model, "model_small": model}
-	directive := "Prepare short memos. When a date is missing use system_request to ask @owner which day, wait for their reply and then use system_reply on the original receive with the chosen day. Never take external actions."
+	directive := "Prepare short memos. Never take external actions."
 	if approval {
 		directive = "Use sample_lookup to read a local sample. If approval is requested wait for that decision, then retry only if approved. Report the returned code to the original requester with system_reply. Never invent a code or take external actions."
 	}
@@ -231,8 +231,30 @@ func realChat(t *testing.T, approval bool) {
 		}
 		t.Fatal("missing approval or final reply", decision != "", calls.Load())
 	}
+	// Asking for clarification in Chat should leave the next turn open.
+	casual := newTestChat(t, s, pid, a.ID, u, "Draft")
+	draft := oneInteraction(t, s, pid, interactionActor{user: u}, spec.Input{Action: "receive", Key: "ordinary", Agent: alias, Conversation: casual, Message: "Help me draft a memo. Ask me who it is for first."})
+	var replied bool
+	for until := time.Now().Add(time.Minute); !replied && time.Now().Before(until); {
+		time.Sleep(500 * time.Millisecond)
+		page, err := s.store.filteredInteractionHistory(t.Context(), pid, draft.TraceID, "", a.ID, u, casual)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, x := range page.Interactions {
+			if x.Action == "request" && x.To == spec.Owner {
+				t.Fatal("ordinary clarification created an Inbox request")
+			}
+			if x.Action == "reply" && x.Parent == draft.ID && x.Message != "" {
+				replied = true
+			}
+		}
+	}
+	if !replied {
+		t.Fatal("missing Chat clarification")
+	}
 	name := newTestChat(t, s, pid, a.ID, u, "Memo")
-	root := oneInteraction(t, s, pid, interactionActor{user: u}, spec.Input{Action: "receive", Key: "live", Agent: alias, Conversation: name, Message: "Draft a two word memo for the meeting. Ask me which day first using system_request to @owner. Include the chosen day in the final memo."})
+	root := oneInteraction(t, s, pid, interactionActor{user: u}, spec.Input{Action: "receive", Key: "live", Agent: alias, Conversation: name, Message: "Draft a two word memo for the meeting. Ask me which day first with a question in my Inbox. Include the chosen day in the final memo."})
 	other := newTestChat(t, s, pid, a.ID, u, "Independent")
 	watch, done := s.chatStreams.watch(previewOwner{pid, u})
 	defer done()
@@ -306,9 +328,12 @@ func realChat(t *testing.T, approval bool) {
 }
 
 func TestNativeInboxAnswerAndHistory(t *testing.T) {
-	s, pid, _, a, _, _ := runtimeFixture(t)
+	s, pid, _, a, _, transport := runtimeFixture(t)
 	name := newTestChat(t, s, pid, a.ID, 1, "Plan")
 	input := oneInteraction(t, s, pid, interactionActor{user: 1}, spec.Input{Agent: "manager", Action: "receive", Conversation: name, Message: "Draft", Key: "memo"})
+	if prompt := transport.calls[len(transport.calls)-1]; strings.Count(prompt, chatClarificationGuide) != 1 {
+		t.Fatal("missing or duplicate Inbox guidance in named Chat")
+	}
 	q := oneInteraction(t, s, pid, interactionActor{agent: a, thread: talkThread(name)}, spec.Input{Action: "request", Parent: input.ID, To: spec.Owner, Message: "Which day?", Key: "ask"})
 	answer := systemJSON(spec.Answer{ID: q.ID, Message: "Tuesday"})
 	chatRequest(t, s, pid, a.ID, 1, "requests", "", answer, 200)
@@ -569,8 +594,18 @@ func TestNativeHelperPrivacy(t *testing.T) {
 	chatRequest(t, s, pid, a.ID, 2, "conversations", "", "", 403)
 	root := oneInteraction(t, s, pid, interactionActor{user: 1, expectedTarget: a.ID}, in)
 	prompt := transport.calls[len(transport.calls)-1]
-	if !strings.Contains(prompt, chatConfirmationGuide) || strings.Contains(prompt, chatReminderGuide) {
-		t.Fatal("Helper did not receive shared reminder guidance")
+	if !strings.Contains(prompt, chatConfirmationGuide) || !strings.Contains(prompt, chatClarificationGuide) || strings.Contains(prompt, chatReminderGuide) {
+		t.Fatal("Helper did not receive shared Chat guidance")
+	}
+	for _, conversation := range []string{c, "another"} {
+		data := systemJSON(map[string]any{"execution_id": root.ExecutionID, "request_id": conversation})
+		if _, err := s.store.db.Exec("INSERT INTO telemetry(id,agent_id,thread_id,type,time,data) VALUES(?,?,?,?,?,?)", conversation, a.ID, helperThread(pid, conversation), "llm.request.started", systemNow(), data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page, err := s.store.filteredInteractionHistory(t.Context(), pid, "", "", a.ID, 1, c)
+	if err != nil || len(page.Interactions) != 1 || len(page.Interactions[0].Steps) != 1 || page.Interactions[0].Steps[0].SpanID != c {
+		t.Fatal(page, err)
 	}
 	a.ProjectID = pid
 	actor := interactionActor{agent: a, thread: helperThread(pid, c), user: 1}

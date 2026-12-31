@@ -12,12 +12,15 @@ import (
 // An access edit is an input to the existing system planner. It carries local
 // selectors, never credentials, generated MCP settings or a new grant store.
 type accessEdit struct {
-	AgentID      int64  `json:"agent_id,omitempty"`
-	InstallID    int64  `json:"install_id,omitempty"`
-	ConnectionID int64  `json:"connection_id,omitempty"`
-	Remove       bool   `json:"remove,omitempty"`
-	Default      string `json:"default,omitempty"`
-	Approver     string `json:"approver,omitempty"`
+	Review        *spec.ToolReview `json:"review,omitempty"`
+	Remember      *rememberEdit    `json:"remember,omitempty"`
+	applyRemember bool
+	AgentID       int64  `json:"agent_id,omitempty"`
+	InstallID     int64  `json:"install_id,omitempty"`
+	ConnectionID  int64  `json:"connection_id,omitempty"`
+	Remove        bool   `json:"remove,omitempty"`
+	Default       string `json:"default,omitempty"`
+	Approver      string `json:"approver,omitempty"`
 	// Each entry replaces only its (permission, resource) pair.
 	Rules []spec.PermissionRule `json:"rules,omitempty"`
 }
@@ -42,6 +45,9 @@ func (s *Server) accessChange(pid string, uid int64, st *systemState, input acce
 	if len(edit.bindings) != 1 {
 		return nil, deniedRoute()
 	}
+	if (input.Review != nil || input.Remember != nil) && (helper || input.Remove) {
+		return nil, deniedRoute()
+	}
 	if input.Remove {
 		if len(input.Rules) > 0 || input.Default != "" || input.Approver != "" {
 			return nil, invalidRoute("cannot remove and edit the same access")
@@ -49,7 +55,7 @@ func (s *Server) accessChange(pid string, uid int64, st *systemState, input acce
 		edit.action = "remove"
 		return edit, nil
 	}
-	if input.Default == "" && input.Approver == "" && len(input.Rules) == 0 {
+	if input.Review == nil && input.Remember == nil && input.Default == "" && input.Approver == "" && len(input.Rules) == 0 {
 		return edit, nil
 	}
 	// Preserve existing grants, including inherited deny and app resource scopes.
@@ -78,6 +84,17 @@ func (s *Server) accessChange(pid string, uid int64, st *systemState, input acce
 	}
 	if p.Default == "" {
 		p.Default = "allow"
+	}
+	if input.Remember != nil {
+		if input.Review != nil || len(input.Rules) > 0 || input.Default != "" || input.Approver != "" {
+			return nil, invalidRoute("review remembered access separately")
+		}
+		if err := s.rememberAccess(pid, uid, input, &p, input.applyRemember); err != nil {
+			return nil, err
+		}
+	}
+	if input.Review != nil {
+		p.Review = input.Review
 	}
 	if input.Default != "" {
 		p.Default = input.Default
@@ -113,6 +130,7 @@ func (s *Server) accessChange(pid string, uid int64, st *systemState, input acce
 
 func (s *Server) accessDocument(pid string, uid int64, st *systemState, changes []accessEdit) (string, error) {
 	var d spec.System
+	st.newGrants = nil
 	if err := json.Unmarshal([]byte(systemJSON(st.Doc)), &d); err != nil {
 		return "", err
 	}
@@ -126,6 +144,13 @@ func (s *Server) accessDocument(pid string, uid int64, st *systemState, changes 
 		edit, err := s.accessChange(pid, uid, st, change, false)
 		if err != nil {
 			return "", err
+		}
+		if change.Remember != nil {
+			if st.newGrants == nil {
+				st.newGrants = make(map[spec.RememberedCall]bool)
+			}
+			saved := edit.permission.Review.Remembered
+			st.newGrants[saved[len(saved)-1]] = true
 		}
 		if err = edit.apply(&d); err != nil {
 			return "", err

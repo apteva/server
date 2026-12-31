@@ -101,19 +101,41 @@ Install Storage in the project for this example. Start both agents. Ask Helper i
 
 ### Work, messages and decisions
 
-Open **Work → New work**, enter a title and optional instructions, then choose an agent or leave the item unassigned. Expand an item to assign it, change its deadline, inspect progress and history, or mark it done with a result. Cancellation needs a reason. Select **All** to reopen a finished item with an explanation and optionally a different agent. An app that created work expects one answer from the chosen agent. To change that assignment, cancel the item and start again in the app.
+Open **Work → New work**, enter a title and optional instructions, then choose an agent or leave the item unassigned. Expand an item to assign it, change its deadline, inspect progress and history, or mark it done with a result. Cancellation needs a reason. Select **History** to reopen a finished item with an explanation and optionally a different agent. An app that created work expects one answer from the chosen agent. To change that assignment, cancel the item and start again in the app.
 
 A delegation or a titled input creates work. An agent can also record a commitment made in chat with `system_work_update` and action `accept`. This creates no extra message. An item's ID survives assignment and reopening. A related message carries `work_id`, and its delivery status stays separate from the work status. A settled turn can leave work open. A question can leave it waiting. Answering the question lets work continue. Submitting a result closes the work and preserves the earlier messages.
 
 Server checks unanswered user questions, scheduled work with a title, delegated work and commitments made in chat. After an idle turn it reminds the agent, allowing time for delivery, active turns and outstanding dependencies. If the agent stays silent, Server reports the problem and still accepts a late answer. A deadline warning leaves work open. Agents can record an explicit wait and an optional wake time.
 
-**Needs you** shows open questions and approval requests. Approving allows a single matching call with the same arguments and scope. A second call requires a fresh decision. Silence never grants permission. **Recent approvals** shows decisions and when an approval was used.
+**Open** shows unfinished items and their latest progress. **Upcoming** combines active schedules and timed follow-ups in your local time zone. A deadline alone never schedules a run. **History** contains completed, failed and cancelled work. Filter by agent or add **Work** and **Upcoming** separately in Dashboard. The widgets link back to the same records.
+
+Each new direct assignment has its own execution thread. Reply from the item or **Inbox**. The bell, Inbox and Work all address the same request. The answer returns to the worker without creating a General chat. A reassignment or reopening keeps the work ID and starts a fresh assignment. An old single-use decision cannot authorize that assignment. Work tracked from an existing chat retains its source context.
+
+Open the waiting item to review its own questions and approval requests. Approving allows a single matching call with the same arguments and scope. A second call subject to mandatory approval requires a fresh decision. In Learn, an owner can separately review and save a permission for a declared read. Silence never grants permission. See **Recent approvals** in the agent’s permissions for decisions and when an approval was used.
+
+[Test permissions and approvals](permissions-tutorial.md) covers the four approval choices, blocking, saved scopes, expiry, revocation and agent review. Agent access stores review rules in the existing capability permission set. A matching denial wins, followed by mandatory checks, then the approval preset. Importing an old definition cannot create or restore saved permissions. Revoke them before moving a definition to another project.
+
+#### Try three assignments without Chat
+
+Use a test project with a running Planner and only the read-only Weather lookup configured as in [Test permissions and approvals](permissions-tutorial.md). Require owner approval on every call, with human review and no saved allowance. Each assignment uses provider allowance.
+
+In **Work → New work**, assign the following items to Planner before responding to any requests.
+
+| Title | Instructions |
+| --- | --- |
+| Paris | Look up the current weather in Paris, France with the weather tool. Return the temperature in Celsius. |
+| Madrid | Look up the current weather in Madrid, Spain with the weather tool. Return the temperature in Celsius. |
+| Venue | Write an invitation for Friday. Ask the owner for the missing venue via an Inbox free-text question first. Wait for the answer. Do not send anything externally. |
+
+Wait for three requests and restart Planner. Open Venue from Inbox and answer “Cedar Hall”. Reject Madrid and approve Paris. In **History**, confirm the invitation uses Cedar Hall and only Paris returned fresh weather. General chat should stay unchanged.
+
+The optional live check in [work_flow.mjs](../testdata/work_flow.mjs) uses a temporary database and an operator-provided Codex test fixture. It restarts the server and agent, reloads both widgets, answers at phone width and checks the execution count.
 
 #### Client behavior
 
 Use a fresh `key` per create or accept operation and reuse it for transport retries. A changed payload with the same key returns a conflict. To track an existing input, pass its `source_id` instead of an agent or new attachments. The input reports `tracked_work_id` and `work_status` separately from delivery. New operator messages and new standalone items accept `uploads` with `filename`, `mimeType` and base64 `data` for up to 10 files totaling 25 MiB.
 
-Under `/api/projects/{id}/system`, use `GET /work?attention=1` for results and problems. Pass the previous page's `next` as `before` on work and approvals or as `after` on requests. The Go client offers `WorkPage`, `RequestsPage` and `ReceiveWithFiles`. Refetch after reconnecting and on `system.interaction`, `system.work` and `system.approval`. Event payloads are change notifications. Fetch the authorized record for details.
+Under `/api/projects/{id}/system`, use `GET /work?attention=1` for results and problems. Use `status=active` for unfinished work or `status=history` for past work. Use `owner` for the numeric agent ID and `timed=1` for timed waits. Pass the previous page's `next` as `before` on work and approvals or as `after` on requests. The Go client offers `WorkPage`, `RequestsPage` and `ReceiveWithFiles`. Refetch after reconnecting and on `system.interaction`, `system.work` and `system.approval`. Event payloads are change notifications. Fetch the authorized record for details.
 
 ### Tools and access
 
@@ -171,7 +193,18 @@ Open **Inbox → History** for past answers, decisions and dismissed items. Reop
 
 Chat, the bell, Inbox and the dashboard widgets answer the same request ID through `POST /requests`. An ordinary message starts a new exchange. A tool decision needs an explicit approval or rejection. Repeating an identical answer returns the original receipt. A conflicting answer fails. Work keeps its own lifecycle, including when it was tracked from a message.
 
-For a local browser check, copy `testdata/native_chat.mjs` to a directory with `playwright-core` installed. Set `SERVER_BIN`, `CORE_CMD` and `CHROME_BIN` to absolute paths. Run `node native_chat.mjs` and `TRAY=1 node native_chat.mjs`. Both runs use temporary accounts, real Core and a scripted local model. For the separate, billable Codex test, set `APTEVA_CORE_BIN` to the Core binary and run `APTEVA_RUN_REAL_LLM_TESTS=1 go test -count=1 -run '^TestNativeChatRealCodex$' -v .` with a local Codex login. The default is `gpt-6.2-sol`. Override it with `APTEVA_CHAT_MODEL`.
+For local browser checks, copy `testdata/native_chat.mjs` and `testdata/chat_interruptions.mjs` to a directory with `playwright-core` installed. Set `SERVER_BIN`, `CORE_CMD` and `CHROME_BIN` to absolute paths. Each run uses a temporary account, real Core and a scripted local model.
+
+```sh
+node native_chat.mjs
+TRAY=1 node native_chat.mjs
+INTERRUPTIONS=reject node native_chat.mjs
+INTERRUPTIONS=approve node native_chat.mjs
+```
+
+The two `INTERRUPTIONS` runs cover the final tutorial step. They send three questions in quick succession, switch conversations, leave an Inbox question pending through an unrelated message and an agent restart, then answer from the bell with Inbox and Dashboard open. They review one approval in two tabs, check the controls at 375 pixels wide and verify that a conflicting decision fails. A local weather endpoint counts calls. Rejection must produce zero calls and approval exactly one.
+
+For the separate, billable Codex test, set `APTEVA_CORE_BIN` to the Core binary and run `APTEVA_RUN_REAL_LLM_TESTS=1 go test -count=1 -run '^TestNativeChatRealCodex$' -v .` with a local Codex login. The default is `gpt-6.2-sol`. Override it with `APTEVA_CHAT_MODEL`.
 
 Sidecars use `AppCtx.SystemAPI().ReceiveTarget` and `Result` over the authenticated `/api/apps/callback/system` route. A running installation needs `platform.instances.write` and an enabled attachment to the destination agent. Set `agent` for a direct message or `interface` for a named route. The existing `Receive` method addresses an interface. An app can retrieve only exchanges it initiated and their direct replies.
 

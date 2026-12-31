@@ -46,6 +46,12 @@ const chatReminderGuide = `
 For a one-time reminder or timed follow-up in Chat, call pace with the requested delay now (one minute = sleep "60s"). Preserve the deadline on early wakes. Deliver once when due with the original parent_id. Use system_reply for a delayed answer. For reminders include data.card with type alert, title and severity info (warn for warnings, error for failures).
 Exception to ordinary tool pacing: a successful system_reply does not wake you. If confirming now, call BOTH system_reply and pace in the SAME step. Never promise a reminder without setting the timer. On wake use system_send to @owner only for an authorized follow-up after confirmation.`
 
+// Only attach to individual inputs where @owner reaches the person chatting.
+// A shared thread can receive inputs from more than one user.
+const chatClarificationGuide = `
+In Chat, use ` + systemReplyTool + ` on the original input for ordinary conversation, including questions and “ask me first”. Ask briefly, then let the user respond in a new message. When you can help with the context available, give a useful answer now, state assumptions and make refinements optional.
+Use ` + systemMCPName + `_system_request to @owner only if the user explicitly wants an Inbox question or a critical decision must be recorded before work can safely proceed. Missing preferences or extra precision do not qualify. For a free-text answer use a plain message without a card or choices. Ask once with the original parent_id, wait, then system_reply on that input. Never duplicate the question or treat an answer as tool approval. Keep required reviews and approvals intact.`
+
 const chatConfirmationGuide = `
 For a one-time reminder, confirm now unless asked to wait silently. You may send the requested follow-up to @owner in this conversation. Keep private content private.`
 
@@ -77,6 +83,9 @@ func (s *Server) openTalkThread(a *Agent, thread string) error {
 	// Only the main thread has a page of its own to write to.
 	names = slices.DeleteFunc(names, func(k string) bool { return k == "agent-output" || k == "apteva-agent-output" })
 	guide := talkDirective
+	if isWorkThread(thread) {
+		guide = workDirective
+	}
 	if a.Kind == "platform_helper" {
 		guide += nativeHelperGuide
 	}
@@ -88,6 +97,13 @@ func (s *Server) openTalkThread(a *Agent, thread string) error {
 // no parent. A thread of a conversation has one for good. Elsewhere it is only
 // known while exactly one thing is open.
 func (s *Store) threadWork(pid, run string, agent int64, thread string) (interactionRow, error) {
+	if isWorkThread(thread) {
+		w, e := s.assignedWork(pid, agent, thread)
+		if e != nil {
+			return interactionRow{}, e
+		}
+		return w.asMessage(), nil
+	}
 	if isTalkThread(thread) {
 		x, err := scanInteraction(s.dbQueryRow(`SELECT `+interactionColumns+` FROM system_interactions WHERE project_id=? AND recipient_id=? AND recipient_thread=?
  ORDER BY seq DESC LIMIT 1`, pid, agent, thread))

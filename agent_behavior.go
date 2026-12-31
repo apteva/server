@@ -21,7 +21,7 @@ import (
 // requester from approval. Version 7 also exempts scoped project inspection
 // and draft-only proposals, including on reattached agents. Version 8 moves
 // those exemptions to a mark on the tools themselves.
-const behaviorVersion = 8
+const behaviorVersion = 9
 const behaviorStart = "<!-- apteva:behavior:v1:start -->"
 const behaviorEnd = "<!-- apteva:behavior:end -->"
 

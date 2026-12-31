@@ -131,6 +131,9 @@ func (s *Server) handleProjectSystem(w http.ResponseWriter, r *http.Request, pid
 			fail(errSystemConflict)
 			return
 		}
+		for i := range input.Access {
+			input.Access[i].applyRemember = op == "system/apply"
+		}
 		if input.Document, e = s.accessDocument(pid, uid, st, input.Access); e != nil {
 			writeRouteError(w, e)
 			return

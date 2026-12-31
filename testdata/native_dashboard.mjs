@@ -137,7 +137,9 @@ try {
   await page.goto("/work?project=" + project + "&item=" + work[0].id);
   await page.getByLabel("Change assignee").selectOption(agent);
   await button("Assign").click();
-  await page.getByRole("link", {name:"Open chat",exact:true}).waitFor();
+  // Direct work never creates a chat, even after assignment to an agent.
+  await page.getByText("Writer for User", {exact:true}).waitFor();
+  assert.equal(await page.getByRole("link", {name:"Open chat",exact:true}).count(), 0);
   const assigned = (await api(system + "/work?id=" + work[0].id)).items[0];
   assert.equal(assigned.owner_id, stopped.id);
   assert.equal(assigned.files[0].filename, "brief.txt");

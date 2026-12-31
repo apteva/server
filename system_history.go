@@ -284,10 +284,19 @@ func historyScope(pid string, agent, operator int64) (string, []any) {
 	// What the agent tells or asks people, and the work of its triggers, belongs
 	// to the same conversation.
 	if operator > 0 {
-		query += operatorScope("?")
+		query += chatThreads("?") + operatorScope("?")
+		args = append(args, agent, agent)
 		args = append(args, agent, operator, agent, operator)
 	}
 	return query, args
+}
+
+// Only chat surfaces exclude dedicated work. Inbox, trace and work history
+// still use normal project and audience checks.
+func chatThreads(agent string) string {
+	// The requester can still see work delegated from a conversation. Its
+	// worker handles it in a separate context.
+	return " AND (sender_id<>" + agent + " OR sender_thread NOT LIKE '" + workPrefix + "%') AND (recipient_id<>" + agent + " OR recipient_thread NOT LIKE '" + workPrefix + "%')"
 }
 
 // agentExpr is either a bound agent ID or the incoming row's sender_id.
@@ -362,7 +371,7 @@ func (s *Store) filteredInteractionHistory(ctx context.Context, pid, trace, befo
 	// Operator chat includes compact activity on reload. Only expanded traces
 	// need the event lifecycle. Never attribute a call by name or proximity.
 	if trace != "" || operator > 0 {
-		if e = s.attachInteractionSteps(ctx, pid, out.Interactions, agent, trace != "", operator > 0); e != nil {
+		if e = s.attachInteractionSteps(ctx, pid, out.Interactions, agent, trace != "", operator); e != nil {
 			return out, e
 		}
 	}
@@ -411,13 +420,13 @@ func (s *Store) linkHelperCreations(ctx context.Context, pid string, uid int64, 
 }
 func (s *Store) interactionSteps(ctx context.Context, pid string, x spec.Interaction) ([]spec.Step, error) {
 	items := []spec.Interaction{x}
-	err := s.attachInteractionSteps(ctx, pid, items, x.RecipientID, true, false)
+	err := s.attachInteractionSteps(ctx, pid, items, x.RecipientID, true, 0)
 	return items[0].Steps, err
 }
 
 // Batch one page per recipient. Only inspect the explicitly authorized
 // execution IDs, and never project tool arguments or raw results into Chat.
-func (s *Store) attachInteractionSteps(ctx context.Context, pid string, items []spec.Interaction, agent int64, expanded, operator bool) error {
+func (s *Store) attachInteractionSteps(ctx context.Context, pid string, items []spec.Interaction, agent int64, expanded bool, operator int64) error {
 	groups := map[int64]map[string]*spec.Interaction{}
 	legacy := map[string]*spec.Interaction{}
 	for i := range items {
@@ -441,7 +450,7 @@ func (s *Store) attachInteractionSteps(ctx context.Context, pid string, items []
 	return nil
 }
 
-func (s *Store) executionSteps(ctx context.Context, pid string, agent int64, group map[string]*spec.Interaction, expanded, operator bool, legacy map[string]*spec.Interaction) error {
+func (s *Store) executionSteps(ctx context.Context, pid string, agent int64, group map[string]*spec.Interaction, expanded bool, operator int64, legacy map[string]*spec.Interaction) error {
 	var ids []string
 	var since string
 	for id, x := range group {
@@ -454,10 +463,17 @@ func (s *Store) executionSteps(ctx context.Context, pid string, agent int64, gro
 	if expanded {
 		kinds += ",'event.claimed','event.active','event.settled','event.error'"
 	}
-	rows, e := s.dbQueryContext(ctx, `SELECT DISTINCT t.rowid,ex.value,t.time,t.type,
+	// Only the operator's own chat needs phase boundaries. Core attempts
+	// (including retries) have request IDs, tools have invocation span IDs.
+	// Keep them separate from the tool history budget.
+	const phases = "'llm.request.started','llm.request.finished','tool.execution.started','tool.execution.finished'"
+	if operator > 0 {
+		kinds += "," + phases
+	}
+	rows, e := s.dbQueryContext(ctx, `SELECT DISTINCT t.rowid,ex.value,t.time,t.type,t.thread_id,a.kind,
  CASE WHEN t.type IN ('tool.call','tool.result') THEN substr(json_extract(t.data,'$.name'),1,160) END,
  CASE WHEN t.type='tool.result' THEN json_extract(t.data,'$.success') END,
- substr(json_extract(t.data,'$.tool_span_id'),1,128),
+ substr(CASE WHEN t.type IN ('llm.request.started','llm.request.finished') THEN json_extract(t.data,'$.request_id') ELSE json_extract(t.data,'$.tool_span_id') END,1,128),
  CASE WHEN ? AND t.type='tool.call' THEN substr(json_extract(t.data,'$.reason'),1,160) END,
  CASE WHEN ? AND t.type='tool.call' THEN json_extract(t.data,'$.reason_source') END,
  CASE WHEN ? AND t.type='tool.result' AND json_extract(t.data,'$.success')=0
@@ -466,24 +482,47 @@ func (s *Store) executionSteps(ctx context.Context, pid string, agent int64, gro
  CROSS JOIN json_each(CASE WHEN json_valid(t.data) THEN
  json_insert(CASE WHEN json_type(t.data,'$.execution_ids')='array'
  THEN json_extract(t.data,'$.execution_ids') ELSE '[]' END,'$[#]',json_extract(t.data,'$.execution_id')) ELSE '[]' END) ex
- WHERE t.agent_id=? AND a.project_id=? AND t.time>=? AND t.type IN (`+kinds+`)
+ WHERE t.agent_id=? AND (a.project_id=? OR
+ (a.kind='platform_helper' AND a.user_id=? AND t.type IN (`+phases+`)))
+ AND t.time>=? AND t.type IN (`+kinds+`)
  AND ex.value IN (SELECT value FROM json_each(?))
- ORDER BY t.time,t.rowid`, operator, operator, len(legacy) > 0, agent, pid, strings.Split(since, ".")[0], systemJSON(ids))
+ ORDER BY t.time,t.rowid`, operator > 0, operator > 0, len(legacy) > 0, agent, pid, operator, strings.Split(since, ".")[0], systemJSON(ids))
 	if e != nil {
 		return e
 	}
 	defer rows.Close()
+	timing := make(map[string][]spec.Step)
 	for rows.Next() {
 		var row int64
 		var id string
+		var thread, kind sql.NullString
 		var step spec.Step
 		var name, span, reason, source, failure sql.NullString
 		var success sql.NullBool
-		if e = rows.Scan(&row, &id, &step.Time, &step.Type, &name, &success, &span, &reason, &source, &failure); e != nil {
+		if e = rows.Scan(&row, &id, &step.Time, &step.Type, &thread, &kind, &name, &success, &span, &reason, &source, &failure); e != nil {
 			return e
 		}
 		x := group[id]
-		if x == nil || len(x.Steps) >= 100 || step.Time < strings.Split(x.CreatedAt, ".")[0] {
+		if x == nil || step.Time < strings.Split(x.CreatedAt, ".")[0] {
+			continue
+		}
+		if kind.String == "platform_helper" && (operator == 0 || thread.String != helperThread(pid, x.Conversation)) {
+			continue
+		}
+		if strings.HasPrefix(step.Type, "llm.request.") || strings.HasPrefix(step.Type, "tool.execution.") {
+			if span.String != "" {
+				step.SpanID = span.String
+				// Bound long-running traces without dropping the latest live span.
+				// Never present a partial total as the full processing time.
+				steps := timing[id]
+				if len(steps) == 200 {
+					steps = append([]spec.Step{{Type: "timing.truncated", Time: step.Time}}, steps[100:]...)
+				}
+				timing[id] = append(steps, step)
+			}
+			continue
+		}
+		if len(x.Steps) >= 100 {
 			continue
 		}
 		step.Name, step.SpanID = name.String, span.String
@@ -508,6 +547,10 @@ func (s *Store) executionSteps(ctx context.Context, pid string, agent int64, gro
 			}
 		}
 		x.Steps = append(x.Steps, step)
+	}
+	for id, steps := range timing {
+		x := group[id]
+		x.Steps = append(x.Steps, steps...)
 	}
 	return rows.Err()
 }
