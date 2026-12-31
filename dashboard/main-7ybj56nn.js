@@ -1,5 +1,0 @@
-import{e,ot,xn}from"./entry-main-7wg0dp13.js";import{jsx as n,jsxs as i,Fragment as l}from"react/jsx-runtime";function fa({requests:s,proposals:c,alerts:p,project:r,name:d,done:m,canOpenWork:f,compact:a=!1}){return i(l,{children:[s.map((t)=>n(xn,{x:t,from:t.app||d(t.from),projectId:r,done:m,canOpenWork:f,compact:a,showChat:!0},t.id)),c.map((t)=>n(ot,{note:t,project:r,inbox:!0,compact:a},t.id)),p.map((t)=>{let o=t.kind==="connection",g=o?"/integrations":t.kind==="agent"?"/agents/"+t.id:"/apps";return i("article",{className:"flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-bg-card p-3 text-sm",children:[i("div",{className:"min-w-0",children:[n("strong",{children:t.name}),n("p",{className:"text-xs text-text-muted",children:e(o?"Connection needs attention":t.kind==="agent"?"Agent failed":"App failed")})]}),n("a",{className:"text-xs text-accent",href:g+"?"+new URLSearchParams({project:r,...o?{connection:String(t.id)}:{}}),children:e(o?"Reconnect":"View details")})]},t.kind+":"+t.id)})]})}
-export{fa};
-
-//# debugId=AD389277A382B5EF64756E2164756E21
-//# sourceMappingURL=main-7ybj56nn.js.map
