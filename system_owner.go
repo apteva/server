@@ -362,7 +362,12 @@ func (s *Server) showOwnerRequest(pid string, x interactionRow) {
 	req := framework.ApprovalRequest{Title: x.workTitle(), Body: x.Message}
 	switch {
 	case x.Approval != nil:
-		req.Title = "Allow " + x.Approval.Tool + "?"
+		req.Title = "Approval requested · " + x.Approval.Capability
+		// Text-only clients must still show the exact operation being approved.
+		req.Body += "\n" + x.Approval.Tool + " " + systemJSON(x.Approval.Arguments)
+		if x.Approval.Truncated {
+			req.Body += "\nPartial arguments · " + x.Approval.Fingerprint
+		}
 	case len(x.Choices) > 0:
 		for i, label := range x.Choices {
 			style := ""

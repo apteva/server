@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	sdk "github.com/apteva/app-sdk"
 	spec "github.com/apteva/app-sdk/agentsystem"
@@ -99,8 +101,42 @@ func checkServerRules(m *sdk.Manifest, fallback string, rules []grantRow) error 
 	return nil
 }
 
+// Read and consume the private Core header before forwarding an app request.
+// Neither label nor span participates in permissions, scope or tool arguments.
+type operatorActivity struct {
+	Span   string `json:"span"`
+	Reason string `json:"reason"`
+}
+
+func takeOperatorActivity(r *http.Request) operatorActivity {
+	const header = "X-Apteva-Tool-Activity"
+	raw := r.Header.Get(header)
+	r.Header.Del(header)
+	if raw == "" || len(raw) > 2048 {
+		return operatorActivity{}
+	}
+	var a operatorActivity
+	data, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil || json.Unmarshal(data, &a) != nil || a.Span == "" || len(a.Span) > 128 {
+		return operatorActivity{}
+	}
+	a.Reason = activityLabel(a.Reason)
+	return a
+}
+
+func activityLabel(text string) string {
+	text = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
+			return ' '
+		}
+		return r
+	}, text)
+	return truncateText(strings.Join(strings.Fields(text), " "), 160)
+}
+
 // toolRules is what a decision about one capability needs to know.
 type toolRules struct {
+	activity   operatorActivity
 	generation int64
 	kind       string
 	id         int64
@@ -234,7 +270,11 @@ func deniedTool(tool string) error {
 // the owner, or the person whom the rule names. Else it
 // asks, or says how the question stands. It reports whether it asked now.
 func (s *Server) requireApproval(ctx context.Context, pid string, actor interactionActor, t toolRules, approver, tool string, args map[string]any) (bool, error) {
-	reason, _ := args["_reason"].(string)
+	// Older gateways supplied a display hint in _reason. It has no authority.
+	if t.activity.Reason == "" {
+		reason, _ := args["_reason"].(string)
+		t.activity.Reason = activityLabel(reason)
+	}
 	args = visibleArguments(args)
 	if actor.thread == "" {
 		actor.thread = "main"
@@ -265,7 +305,7 @@ func (s *Server) requireApproval(ctx context.Context, pid string, actor interact
 		case last.Status == spec.ApprovalWaiting:
 			return false, routeError{409, who + " has not decided about this call yet (request " + last.ID + "). Do not call it again and do not look for another way. End your turn. The decision will reach you"}
 		case last.Status == spec.ApprovalApproved && last.UsedAt == "" && approvalAge(last) < approvalValid:
-			if first, err := s.store.useApproval(last.ID); err != nil {
+			if first, err := s.store.useApproval(last.ID, t.activity.Span); err != nil {
 				return false, errors.New("approvals are unavailable")
 			} else if first {
 				if actor.sim == nil && s.appBus != nil {
@@ -278,18 +318,16 @@ func (s *Server) requireApproval(ctx context.Context, pid string, actor interact
 		}
 	}
 	shown, _ := json.MarshalIndent(args, "", "  ")
-	text := "Use " + tool + " of " + t.name + "."
-	if reason = strings.TrimSpace(reason); reason != "" {
-		text += "\nReason given by the agent: " + truncateText(reason, 500)
+	text := t.activity.Reason
+	if text == "" {
+		text = strings.Join(strings.Fields(strings.ReplaceAll(tool, "_", " ")), " ")
 	}
-	approval := &spec.Approval{Capability: t.name, Tool: tool, Arguments: args}
-	exact := systemDigest(args)[:12]
+	approval := &spec.Approval{Capability: t.name, Tool: tool, Arguments: args,
+		Reason: t.activity.Reason, ReadOnly: t.tool(tool).ReadOnly, SpanID: t.activity.Span}
 	if len(shown) > 8<<10 {
+		approval.Truncated = true
+		approval.Fingerprint = systemDigest(args)[:12]
 		approval.Arguments = map[string]any{"truncated": truncateText(string(shown), 8<<10)}
-		shown = []byte(truncateText(string(shown), 8<<10) + "\n(The arguments are longer than shown here. Fingerprint: " + exact + ")")
-	}
-	if len(args) > 0 {
-		text += "\n\n" + string(shown)
 	}
 	actor.approval, actor.scope, actor.key = approval, call, key
 	asked, err := s.interact(ctx, pid, actor, spec.Input{Action: "request", To: approver, Parent: s.store.currentExchange(pid, actor), Message: text, Key: "approval"})
@@ -319,6 +357,7 @@ func visibleArguments(args map[string]any) map[string]any {
 // gateRequest checks the tool call in a request body and leaves the body
 // readable. It returns the body for an error response.
 func (s *Server) gateRequest(r *http.Request, agentID int64, t toolRules) ([]byte, error) {
+	t.activity = takeOperatorActivity(r)
 	body, err := io.ReadAll(r.Body)
 	r.Body.Close()
 	r.Body = io.NopCloser(bytes.NewReader(body))
@@ -376,7 +415,9 @@ func (s *Server) gateConnection(r *http.Request, app *AppTemplate, conn *Connect
 	if name == "" {
 		name = app.Slug
 	}
-	return s.gateTool(r.Context(), agent, r.Header.Get(sdk.HeaderFileReferenceThread), connectionToolRules(conn.ID, name, app), tool, args)
+	rules := connectionToolRules(conn.ID, name, app)
+	rules.activity = takeOperatorActivity(r)
+	return s.gateTool(r.Context(), agent, r.Header.Get(sdk.HeaderFileReferenceThread), rules, tool, args)
 }
 
 // Discovery and execution share the same effect calculation. Approval is

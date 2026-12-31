@@ -81,7 +81,7 @@ func TestMigrateLegacyWork(t *testing.T) {
 			t.Fatal(a, err)
 		}
 		for attempt := 0; attempt < 2; attempt++ {
-			ok, err := h.s.store.useApproval(a.ID)
+			ok, err := h.s.store.useApproval(a.ID, "")
 			if err != nil || ok != (i == 1 && attempt == 0) {
 				t.Fatal(i, attempt, ok, err)
 			}

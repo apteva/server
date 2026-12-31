@@ -48,6 +48,15 @@ func (s *Store) migrateWork() error {
 		}
 		return nil
 	}
+	var hasSpan bool
+	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('system_approvals') WHERE name='used_span')").Scan(&hasSpan); err != nil {
+		return err
+	}
+	if !hasSpan {
+		if err = run("ALTER TABLE system_approvals ADD COLUMN used_span TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+	}
 	state, err := column("state")
 	if err != nil {
 		return err

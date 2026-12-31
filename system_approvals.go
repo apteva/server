@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS system_approvals(
  decided_by INTEGER NOT NULL DEFAULT 0,
  created_at TEXT NOT NULL,
  decided_at TEXT NOT NULL DEFAULT '',
- used_at TEXT NOT NULL DEFAULT ''
+ used_at TEXT NOT NULL DEFAULT '',
+ used_span TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS system_approval_scope ON system_approvals(project_id,scope,seq);
 CREATE INDEX IF NOT EXISTS system_approval_list ON system_approvals(project_id,run_id,seq);
@@ -45,12 +46,25 @@ CREATE INDEX IF NOT EXISTS system_approval_trace ON system_approvals(project_id,
 CREATE INDEX IF NOT EXISTS system_approval_work ON system_approvals(work_id) WHERE work_id<>'';
 `
 
-const approvalColumns = `seq,id,agent_id,agent,approver,capability,tool,arguments,conversation,trace_id,work_id,status,note,decided_by,created_at,decided_at,used_at`
+const approvalColumns = `seq,id,agent_id,agent,approver,capability,tool,arguments,conversation,trace_id,work_id,status,note,decided_by,created_at,decided_at,used_at,used_span,
+ (SELECT json_extract(x.envelope,'$.approval') FROM system_interactions x WHERE x.id=system_approvals.id AND x.project_id=system_approvals.project_id)`
 
 func scanApproval(row interface{ Scan(...any) error }) (seq int64, a spec.ApprovalRecord, err error) {
 	var args string
-	if err = row.Scan(&seq, &a.ID, &a.AgentID, &a.Agent, &a.Approver, &a.Capability, &a.Tool, &args, &a.Conversation, &a.TraceID, &a.WorkID, &a.Status, &a.Note, &a.DecidedBy, &a.CreatedAt, &a.DecidedAt, &a.UsedAt); err == nil && args != "" {
+	var display sql.NullString
+	if err = row.Scan(&seq, &a.ID, &a.AgentID, &a.Agent, &a.Approver, &a.Capability, &a.Tool, &args, &a.Conversation, &a.TraceID, &a.WorkID, &a.Status, &a.Note, &a.DecidedBy, &a.CreatedAt, &a.DecidedAt, &a.UsedAt, &a.UsedSpanID, &display); err == nil && args != "" {
 		err = json.Unmarshal([]byte(args), &a.Arguments)
+	}
+	if display.Valid {
+		// Only copy display fields. The gate always reads the decision from system_approvals.
+		var metadata spec.Approval
+		if json.Unmarshal([]byte(display.String), &metadata) == nil {
+			a.Reason = metadata.Reason
+			a.ReadOnly = metadata.ReadOnly
+			a.SpanID = metadata.SpanID
+			a.Truncated = metadata.Truncated
+			a.Fingerprint = metadata.Fingerprint
+		}
 	}
 	return
 }
@@ -72,8 +86,8 @@ func (s *Store) lastApproval(pid, scope string) (*spec.ApprovalRecord, error) {
 }
 
 // useApproval lets one call through. Only the first of two calls gets it.
-func (s *Store) useApproval(id string) (bool, error) {
-	res, err := s.dbExec("UPDATE system_approvals SET used_at=? WHERE id=? AND status='approved' AND used_at=''", systemNow(), id)
+func (s *Store) useApproval(id, span string) (bool, error) {
+	res, err := s.dbExec("UPDATE system_approvals SET used_at=?, used_span=? WHERE id=? AND status='approved' AND used_at=''", systemNow(), span, id)
 	if err != nil {
 		return false, err
 	}
@@ -108,22 +122,25 @@ func (s *Store) showApprovals(ctx context.Context, list []spec.Interaction) erro
 	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := s.dbQueryContext(ctx, "SELECT id,status FROM system_approvals WHERE id IN (SELECT value FROM json_each(?))", systemJSON(ids))
+	rows, err := s.dbQueryContext(ctx, "SELECT id,status,used_span FROM system_approvals WHERE id IN (SELECT value FROM json_each(?))", systemJSON(ids))
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	found := map[string]string{}
+	type decision struct{ status, used string }
+	found := map[string]decision{}
 	for rows.Next() {
-		var id, status string
-		if err = rows.Scan(&id, &status); err != nil {
+		var id string
+		var d decision
+		if err = rows.Scan(&id, &d.status, &d.used); err != nil {
 			return err
 		}
-		found[id] = status
+		found[id] = d
 	}
 	for _, x := range list {
 		if x.Approval != nil {
-			x.Approval.Status = found[x.ID]
+			x.Approval.Status = found[x.ID].status
+			x.Approval.UsedSpanID = found[x.ID].used
 		}
 	}
 	return rows.Err()

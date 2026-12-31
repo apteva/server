@@ -359,18 +359,11 @@ func (s *Store) filteredInteractionHistory(ctx context.Context, pid, trace, befo
 			return out, e
 		}
 	}
-	// Expanding a trace joins only telemetry explicitly tagged with the Core
-	// execution. Never infer ownership from a thread, an agent or elapsed time.
-	if trace != "" {
-		for i := range out.Interactions {
-			x := &out.Interactions[i]
-			if x.ExecutionID == "" || x.RecipientID == 0 || (agent != 0 && x.RecipientID != agent) {
-				continue
-			}
-			x.Steps, e = s.interactionSteps(ctx, pid, *x)
-			if e != nil {
-				return out, e
-			}
+	// Operator chat includes compact activity on reload. Only expanded traces
+	// need the event lifecycle. Never attribute a call by name or proximity.
+	if trace != "" || operator > 0 {
+		if e = s.attachInteractionSteps(ctx, pid, out.Interactions, agent, trace != "", operator > 0); e != nil {
+			return out, e
 		}
 	}
 	return out, nil
@@ -417,33 +410,106 @@ func (s *Store) linkHelperCreations(ctx context.Context, pid string, uid int64, 
 	return rows.Err()
 }
 func (s *Store) interactionSteps(ctx context.Context, pid string, x spec.Interaction) ([]spec.Step, error) {
-	rows, e := s.dbQueryContext(ctx, `SELECT t.time,t.type,
+	items := []spec.Interaction{x}
+	err := s.attachInteractionSteps(ctx, pid, items, x.RecipientID, true, false)
+	return items[0].Steps, err
+}
+
+// Batch one page per recipient. Only inspect the explicitly authorized
+// execution IDs, and never project tool arguments or raw results into Chat.
+func (s *Store) attachInteractionSteps(ctx context.Context, pid string, items []spec.Interaction, agent int64, expanded, operator bool) error {
+	groups := map[int64]map[string]*spec.Interaction{}
+	legacy := map[string]*spec.Interaction{}
+	for i := range items {
+		x := &items[i]
+		if x.Approval != nil && x.Approval.SpanID == "" {
+			legacy[x.ID] = x
+		}
+		if x.ExecutionID == "" || x.RecipientID == 0 || (agent != 0 && x.RecipientID != agent) {
+			continue
+		}
+		if groups[x.RecipientID] == nil {
+			groups[x.RecipientID] = map[string]*spec.Interaction{}
+		}
+		groups[x.RecipientID][x.ExecutionID] = x
+	}
+	for id, group := range groups {
+		if err := s.executionSteps(ctx, pid, id, group, expanded, operator, legacy); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) executionSteps(ctx context.Context, pid string, agent int64, group map[string]*spec.Interaction, expanded, operator bool, legacy map[string]*spec.Interaction) error {
+	var ids []string
+	var since string
+	for id, x := range group {
+		ids = append(ids, id)
+		if since == "" || x.CreatedAt < since {
+			since = x.CreatedAt
+		}
+	}
+	kinds := "'tool.call','tool.result'"
+	if expanded {
+		kinds += ",'event.claimed','event.active','event.settled','event.error'"
+	}
+	rows, e := s.dbQueryContext(ctx, `SELECT DISTINCT t.rowid,ex.value,t.time,t.type,
  CASE WHEN t.type IN ('tool.call','tool.result') THEN substr(json_extract(t.data,'$.name'),1,160) END,
- CASE WHEN t.type='tool.result' THEN json_extract(t.data,'$.success') END
+ CASE WHEN t.type='tool.result' THEN json_extract(t.data,'$.success') END,
+ substr(json_extract(t.data,'$.tool_span_id'),1,128),
+ CASE WHEN ? AND t.type='tool.call' THEN substr(json_extract(t.data,'$.reason'),1,160) END,
+ CASE WHEN ? AND t.type='tool.call' THEN json_extract(t.data,'$.reason_source') END,
+ CASE WHEN ? AND t.type='tool.result' AND json_extract(t.data,'$.success')=0
+ THEN substr(json_extract(t.data,'$.result'),1,512) END
  FROM telemetry t JOIN agents a ON a.id=t.agent_id
- WHERE t.agent_id=? AND a.project_id=? AND t.time>=? AND t.type IN ('tool.call','tool.result','event.claimed','event.active','event.settled','event.error')
- AND CASE WHEN json_valid(t.data) THEN
- (json_extract(t.data,'$.execution_id')=? OR EXISTS(SELECT 1 FROM json_each(t.data,'$.execution_ids') i WHERE i.value=?)) ELSE 0 END
- ORDER BY t.time,t.rowid LIMIT 100`, x.RecipientID, pid, strings.Split(x.CreatedAt, ".")[0], x.ExecutionID, x.ExecutionID)
+ CROSS JOIN json_each(CASE WHEN json_valid(t.data) THEN
+ json_insert(CASE WHEN json_type(t.data,'$.execution_ids')='array'
+ THEN json_extract(t.data,'$.execution_ids') ELSE '[]' END,'$[#]',json_extract(t.data,'$.execution_id')) ELSE '[]' END) ex
+ WHERE t.agent_id=? AND a.project_id=? AND t.time>=? AND t.type IN (`+kinds+`)
+ AND ex.value IN (SELECT value FROM json_each(?))
+ ORDER BY t.time,t.rowid`, operator, operator, len(legacy) > 0, agent, pid, strings.Split(since, ".")[0], systemJSON(ids))
 	if e != nil {
-		return nil, e
+		return e
 	}
 	defer rows.Close()
-	var steps []spec.Step
 	for rows.Next() {
+		var row int64
+		var id string
 		var step spec.Step
-		var name sql.NullString
+		var name, span, reason, source, failure sql.NullString
 		var success sql.NullBool
-		if e = rows.Scan(&step.Time, &step.Type, &name, &success); e != nil {
-			return nil, e
+		if e = rows.Scan(&row, &id, &step.Time, &step.Type, &name, &success, &span, &reason, &source, &failure); e != nil {
+			return e
 		}
-		step.Name = name.String
+		x := group[id]
+		if x == nil || len(x.Steps) >= 100 || step.Time < strings.Split(x.CreatedAt, ".")[0] {
+			continue
+		}
+		step.Name, step.SpanID = name.String, span.String
+		step.Reason, step.ReasonSource = activityLabel(reason.String), source.String
 		if success.Valid {
 			step.Success = &success.Bool
 		}
-		steps = append(steps, step)
+		// Before span metadata, the gateway returned the durable request ID
+		// in a fixed error. Only link an existing approval in this same
+		// execution's trace. Never expose the error or use it for permission.
+		if failure.Valid && step.SpanID != "" && strings.HasPrefix(failure.String, "this call needs the approval of ") {
+			_, rest, _ := strings.Cut(failure.String, "(request ")
+			request, _, matched := strings.Cut(rest, "). Nothing was changed.")
+			if q := legacy[request]; matched && q != nil && q.SenderID == agent && q.TraceID == x.TraceID {
+				q.Approval.SpanID = step.SpanID
+				for _, start := range x.Steps {
+					if start.SpanID == step.SpanID && start.ReasonSource == "model" {
+						q.Approval.Reason = start.Reason
+						q.Message = start.Reason
+					}
+				}
+			}
+		}
+		x.Steps = append(x.Steps, step)
 	}
-	return steps, rows.Err()
+	return rows.Err()
 }
 
 // An app can address an attached agent directly or via an interface and
