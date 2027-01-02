@@ -58,6 +58,16 @@ try {
   await api("/auth/onboarding/complete", {interface_level: "personal"});
   const system = "/projects/" + project + "/system";
   const button = name => page.getByRole("button", {name, exact:true});
+  // Each test view has one work row. Actions open their own dialog.
+  const openAction = async name => {
+    await page.getByRole("button", {name: /^Actions for /}).click();
+    await page.getByRole("menuitem", {name, exact:true}).click();
+    await page.getByRole("dialog", {name, exact:true}).waitFor();
+  };
+  const checkCanFinish = async () => {
+    await openAction("Mark done");
+    await button("Cancel").click();
+  };
   const title = "Independent brief";
   const row = page.getByText(title, {exact:true}).first();
   await page.goto("/work?project=" + project);
@@ -89,6 +99,7 @@ try {
   assert.ok(!work[0].owner_id);
   assert.equal((await api(system + "/interactions")).interactions?.length || 0, 0);
   console.log("Created unassigned work with a file, retried once, no messages");
+  await openAction("Mark done");
   await page.getByLabel("Result", {exact:true}).fill("Ready to read");
   await button("Mark done").click();
   await row.waitFor({state:"hidden"});
@@ -98,13 +109,16 @@ try {
   // Use the item permalink to check the same work after the restart.
   await page.goto("/work?project=" + project + "&item=" + work[0].id);
   await page.getByText("Ready to read", {exact:true}).first().waitFor();
+  await openAction("Reopen");
   await page.getByLabel("Reason to reopen").fill("One more pass");
   await button("Reopen").click();
-  await button("Mark done").waitFor();
+  await page.getByRole("dialog").waitFor({state:"hidden"});
+  await page.getByText("Result", {exact:true}).waitFor({state:"hidden"});
+  await checkCanFinish();
   await stop();
   await start();
   await page.reload();
-  await button("Mark done").waitFor();
+  await checkCanFinish();
   assert.equal((await api(system + "/work")).items[0].id, work[0].id);
   console.log("Confirmed an empty Inbox, opened the result in Work, reopened the work and restarted Server");
   const stopped = await api("/agents", {
@@ -126,7 +140,7 @@ try {
   const item = await api(system + "/work", {action:"create", key:"track-memo", source_id:input.id, title:""});
   assert.ok(item.id);
   await page.goto("/work?project=" + project + "&item=" + item.id);
-  await button("Mark done").waitFor();
+  await checkCanFinish();
   await page.getByText("memo.txt", {exact:true}).first().waitFor();
   const tracked = (await api(system + "/work")).items.find(x => x.source_id === input.id);
   assert.equal(tracked.owner_id, stopped.id);
@@ -135,10 +149,11 @@ try {
   assert.equal(await page.getByRole("link", {name:/Open work/}).count(), 0);
   assert.equal((await api(system + "/interactions")).interactions.length, 1);
   await page.goto("/work?project=" + project + "&item=" + work[0].id);
-  await page.getByLabel("Change assignee").selectOption(agent);
+  await openAction("Assign");
+  await page.getByLabel("Assign to").selectOption(agent);
   await button("Assign").click();
   // Direct work never creates a chat, even after assignment to an agent.
-  await page.getByText("Writer for User", {exact:true}).waitFor();
+  await page.getByRole("button", {name: /^Independent brief.*Writer/}).waitFor();
   assert.equal(await page.getByRole("link", {name:"Open chat",exact:true}).count(), 0);
   const assigned = (await api(system + "/work?id=" + work[0].id)).items[0];
   assert.equal(assigned.owner_id, stopped.id);
