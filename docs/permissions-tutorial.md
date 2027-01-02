@@ -1,77 +1,90 @@
-# Test permissions and approvals
+# Test permissions and approvals with Work
 
-## Set up a safe lookup
+## Connect a read-only tool
 
-Use a **test project** you own. Each agent turn uses your provider allowance. These exercises query public weather only. Use separate messages and wait for each result before continuing.
+Use a test project you own with a running **Planner** and a connected model. Note its current access first. These exercises use provider allowance and public weather data. Permissions determine which tools Planner can use. Approval rules determine when a call needs a decision.
 
-1. In **Agents**, create and start **Planner** with your Codex connection. Give it the instructions below. If you already have a test agent, check its name under Agents. A chat named Planner can still belong to Helper.
-2. Open **Integrations → Add integration → OpenMeteo**. Name the project connection **Weather**, enable **Expose tools to agents** and connect. No API key is needed.
-3. Choose **None**, select only `get_current_weather` and continue to **Agent access**. Check **Planner**. Leave **All tools** at **Use default** and select **Learn · Ask before first use** under **Approval preset**.
-4. Under **Tool permissions and approver**, confirm **Default** is **Allow**, **Approver** is **Owner**, and the weather tool inherits the default. Keep **Reviewer** at **Human only**. Select **Review access**, check only Planner’s Weather access changes and choose **Apply access**.
+1. Choose **Integrations → Add integration → OpenMeteo**. Name the project connection **Weather**, enable **Expose tools to agents** and connect. No API key is needed.
+2. Select **None**, enable only `get_current_weather` and continue to **Agent access**. Choose **Planner**. Set **All tools → Use default** and **Approval preset → Learn · Ask before first use**.
+3. Under **Tool permissions and approver**, confirm **Default → Allow**, the tool inherits the default, **Approver → Owner** and **Reviewer → Human only**. Review and apply only the expected change.
 
-Already connected? Open **Agents → Planner → Edit agent → Permissions** and choose **Manage** beside your weather connection. Check steps 3 and 4. **Ask before every call** overrides Learn. Revoke any grants from previous runs of this exercise and apply your changes.
+For an existing test connection use **Agents → Planner → Edit agent → Permissions → Weather → Manage**. Use a test agent with no saved Weather permissions. Give Planner the following instructions for this exercise and restore the original instructions afterwards.
 
-> Use the connected weather tool for fresh weather requests. Make one lookup per request, wait for required approval and report the temperature and observation time. If refused, stop.
+> Use the connected weather tool for fresh weather requests. Make one lookup per assignment. Wait for required approval and return the temperature and observation time to the work item. If refused, stop and explain the refusal.
 
-- [ ] In Agents → Planner → Edit agent → Permissions, Weather shows Learn and zero saved permissions.
+For each lookup below, use **Work → New work**, enter the city as the title, select **Planner** and **Now**, paste the instructions and click **Create work**. Wait for each result in **Work → History** unless the exercise requests two items at once.
+
+- [ ] Weather shows Learn and zero saved permissions for Planner.
 
 ## Approve one call
 
-Open **Chat → New conversation** and choose **Planner**. Give the conversation a name such as **Weather test**. Use this chat through step 4. General and standalone work items have no **This conversation** option.
+Create **Paris** using **Work → New work → Planner → Now**.
 
-> Check the current weather in Paris, France now using OpenMeteo. Make one fresh lookup and give me the temperature.
+> Check the current weather in Paris, France using Weather. Make one fresh lookup and return the temperature here.
 
-Open the request in **Inbox**. Check Planner’s question. Expand **Details** to see the tool, coordinates and optional note. Choose **Approve** for this call only. Planner makes the lookup after receiving your decision.
+In **Inbox → Open**, select **Review**. Expand **Details** to verify the tool and coordinates. Choose **Approve** for this call only. Planner receives the decision and performs the lookup. Open Paris in **Work → History** and read **Result**.
 
-- [ ] Planner returns one result in the original conversation. The decision appears under Recent approvals and no permission was saved.
+- [ ] Paris returned one reading. Recent approvals shows one decision and no permission was saved.
 
 ## Reject a different lookup
 
-> Check the current weather in Madrid, Spain now. Use Weather for a fresh reading.
+Create **Madrid** as a new work item.
 
-Open the same pending approval in Chat and Inbox in separate tabs. Choose **Reject** once. If the other tab still shows the request, try the opposite decision there. Refresh both tabs.
+> Check the current weather in Madrid, Spain using Weather. Make one fresh lookup and return the temperature here.
 
-- [ ] The other tab clears or refuses the conflicting decision. History has one outcome. Planner reports the refusal without a fresh Madrid result.
+Open the pending request from Madrid in **Work → Open** and from **Inbox** in separate tabs. Reject it in one. If the second tab still shows the request, try the opposite decision there. Refresh both tabs.
 
-## Remember a conversation
+- [ ] The duplicate request cleared or refused the conflicting decision. History shows one outcome and no fresh Madrid reading.
+
+## Remember access across work items
+
+Create **Lyon**.
 
 > Check the current weather in Lyon, France now. Use Weather for a fresh reading.
 
-Choose **Approve & remember → This conversation**. Choosing the scope approves the lookup immediately. This public tool defaults to **Any arguments**, so Planner can check other cities here. Other tools and agents keep their own rules.
+In Inbox, expand **Approve & remember**. For this public lookup check for **Any arguments** and select **For 1 hour**. Selecting the duration approves this call immediately. This permission covers Planner’s selected tool on this connection across the project. Other agents and tools keep their own rules.
 
-If you see **Same arguments only**, the permission won’t cover another city. Existing permissions keep their original limits. On a pending public lookup, open the menu and check for Any arguments before choosing a scope. Private reads stay exact. Expand the completed step in Chat to see the actual tool name, start time and duration when available.
+If the menu says **Same arguments only**, a different city may prompt again. Check the tool and access policy before continuing. Standalone work has no conversation scope.
+
+Create **Berlin** as a separate assignment after Lyon finishes.
 
 > Check the current weather in Berlin, Germany now. Use Weather for a fresh reading.
 
-Send the Berlin request here, then in a **new conversation** with Planner. Reject the new request. Return to the Lyon approval in the original chat and click **Undo**. This revokes future access and keeps the result.
+Verify the result in History. Open **Agents → Planner → Edit agent → Permissions → Weather → Manage**. Under **Remembered permissions**, revoke the test grant and choose **Review access → Apply access** before continuing.
 
-- [ ] Berlin worked in the original conversation. The new one required a decision. The saved permission is now gone.
+- [ ] Berlin reused the permission across two independent work items. I revoked it.
 
 ## Give access an expiry
 
-> Get a fresh reading for Copenhagen, Denmark using Weather. What is the current temperature?
+Create **Copenhagen**.
 
-Choose **Approve & remember → Custom permission…**. Under **Duration** choose **Project · Until a date**. Select a local time a few minutes ahead. Leave **Only these exact arguments** off and choose **Approve and remember**. Try another city in a new Planner chat before expiry. After the deadline send the request below.
+> Get a fresh reading for Copenhagen, Denmark using Weather. Return the current temperature.
 
-For a longer test, **For 1 hour** and **For 24 hours** also apply across the project. To restrict this public lookup, choose **Only these exact arguments** in Custom permission. Even a change in coordinates will then require a new decision.
+Choose **Approve & remember → Custom permission… → Duration → Project · Until a date**. Select a local time several minutes ahead. Leave **Only these exact arguments** off for this public read and choose **Approve and remember**.
 
-> Use Weather for a fresh lookup in Stockholm, Sweden now.
+Before expiry, create **Helsinki**.
+
+> Use Weather for a fresh lookup in Helsinki, Finland. Return the temperature.
+
+After the chosen time passes, create **Stockholm**.
+
+> Use Weather for a fresh lookup in Stockholm, Sweden. Return the temperature.
 
 Reject the new request. Remove the expired entry from Permissions if still listed and apply the change.
 
-- [ ] The second chat could use the read before expiry. Stockholm needed approval after expiry.
+- [ ] Helsinki succeeded before expiry. Stockholm needed approval after expiry.
 
 ## Restart and revoke
 
+Create **Lisbon** and choose **Approve & remember → Always for this project** for the public lookup.
+
 > Use Weather for a fresh temperature reading in Lisbon, Portugal.
 
-Choose **Approve & remember → Always for this project**. Once the reply arrives, stop and start Planner under **Agents**. Open a new conversation and send the next message.
+Once the result appears in History, stop and start Planner under **Agents**. When it is running, create **Vienna**.
 
 > Use Weather for a fresh temperature reading in Vienna, Austria.
 
-Open **Agents → Planner → Edit agent → Permissions**. In **Recent approvals**, find Lisbon. Expect **Remembered permission used 2 times** for Lisbon and Vienna. This counts calls that passed the permission check. Expand each lookup in Chat to see its result.
-
-Open **Weather → Manage**. Under **Remembered permissions**, choose **Revoke**, then **Review access → Apply access**. The usage stays in history. Leave Planner running. Send the next message and reject the request.
+In **Agents → Planner → Edit agent → Permissions → Recent approvals**, check usage for the Lisbon grant. Then open **Weather → Manage → Remembered permissions**, select **Revoke** and choose **Review access → Apply access**. Leave Planner running. Create **Rome** and reject the request.
 
 > Use Weather for a fresh temperature reading in Rome, Italy.
 
@@ -79,58 +92,62 @@ Open **Weather → Manage**. Under **Remembered permissions**, choose **Revoke**
 
 ## Require approval every time
 
-In Planner’s Weather access set **All tools → Ask before every call**. Keep **Learn** selected. Review and apply. Send the following message twice, waiting for the first answer before sending it again.
+Set **All tools → Ask before every call** in Planner’s Weather access. Keep **Learn** selected. Review and apply. Create **Oslo 1** and **Oslo 2** separately using the same instructions. Wait for the first result before creating the second.
 
 > Check the current weather in Oslo, Norway using Weather. Make one new lookup.
 
-Approve the first request and reject the second. The all-tools rule takes priority over Learn. Next set **All tools → Block all calls**, review and apply, then ask for a fresh reading in Dublin. A blocked tool may be unavailable to the agent.
+Approve the first and reject the second. The all-tools rule takes priority over Learn. Next choose **All tools → Block all calls**, review and apply, then create **Dublin**. A blocked tool may be unavailable to Planner.
 
-- [ ] Oslo required two separate decisions with no remember option. Dublin produced neither an approval nor a fresh reading.
+> Use Weather for one fresh temperature reading in Dublin, Ireland. If unavailable, explain why and stop.
+
+- [ ] Oslo needed two decisions with no remember option. Dublin produced neither an approval nor a fresh reading.
 
 ## Check a rule on one argument
 
-Set **All tools → Use default** and **Approval preset → Cautious · Ask before changes**. This permits ordinary reads. Under **Argument rules**, choose `get_current_weather`. Enter `timezone` for the argument and `"Europe/Paris"` including quotes for the JSON value. Choose **Ask every time → Add rule**. Review and apply.
+Set **All tools → Use default** and **Approval preset → Cautious · Ask before changes**. Under **Argument rules**, choose `get_current_weather`. Enter `timezone` for the argument and `"Europe/Paris"` including quotes for the JSON value. Choose **Ask every time → Add rule**. Review and apply.
 
-> Use get_current_weather for Paris, France. Explicitly set the timezone argument to Europe/Paris. Give me the current temperature.
+Create **Paris rule**.
 
-Check the actual arguments before deciding. An omitted or different value does not match. Reject the request and wait for Planner’s reply. Remove the argument rule and apply the change. Planner should stay idle. Send the exact same prompt above as a new message in the same conversation.
+> Use get_current_weather for Paris, France. Explicitly set the timezone argument to Europe/Paris. Return the current temperature.
 
-- [ ] The rejected request made no lookup. My new message triggered one fresh read under Cautious without another prompt.
+Inspect the arguments before deciding. An omitted or different value does not match. Reject the matching request. Wait for the result, remove the rule and apply. Create **Paris retry** with the same instructions.
+
+- [ ] Rejection stopped the first lookup. The new assignment ran under Cautious without another decision.
 
 ## Ask another agent for advice
 
-Create and start a second test agent called **Auditor** with the instructions below. It needs no Weather connection. It will see the selected tool and its arguments, so use only public test data.
+Start a second test agent called **Auditor** with the following instructions. It needs no Weather connection. It sees the selected tool and its arguments, so use only public test data.
 
 > Review assigned approval requests. Recommend approval for a read of public current weather. Escalate anything else. Use system_review with the assigned request ID and a short reason. Never perform the lookup.
 
-In Planner’s Weather access choose **Learn** and set **Reviewer** to Auditor’s project key. Choose **get_current_weather** and **Recommend to person**. Review and apply.
+In Planner’s Weather access choose **Learn** and set **Reviewer** to Auditor’s project key. Choose **get_current_weather** and **Recommend to person**. Review and apply. Assign **Toronto** to Planner.
 
 > Check the temperature in Toronto, Canada now with one fresh Weather lookup.
 
-Wait for the recommendation and refresh Inbox. Read the advice, then choose **Approve** once. If the reviewer is unavailable the person can still decide.
+Wait for the recommendation and refresh Inbox. Read the advice, then select **Approve** once. If Auditor is unavailable the person can still decide.
 
-- [ ] Auditor gave advice. The lookup waited until I approved it.
+- [ ] Auditor gave advice. Planner waited for my approval.
 
-## Delegate one read and clean up
+## Delegate one read
 
-Change **Reviewer authority** to **Decide one eligible read**. Review and apply. Send the next message. Leave the Inbox request alone while Auditor reviews it.
+Change **Reviewer authority** to **Decide one eligible read**. Review and apply. Create **Tokyo** and leave the Inbox request alone during review.
 
 > Use Weather to check the current temperature in Tokyo, Japan. Make one fresh lookup.
 
-Inspect **Recent approvals**. Wait for Planner’s answer, then look for Auditor’s decision and **Used once** on the Tokyo request. Auditor can approve one eligible read. Planner makes the call. Check Chat for the result. Approval for changes and mandatory checks stays with a person. An escalation, an unavailable reviewer or a ten-minute timeout leaves the human request pending.
+Inspect **Recent approvals** for Auditor’s decision and **Used once**. Check **Work → History** for Planner’s result. Approval for changes and mandatory checks stays with a person. An escalation, an unavailable reviewer or a ten-minute timeout leaves the human request pending.
 
-Return to **Weather → Manage**. Set **Reviewer → Human only**, revoke any saved permissions and restore your original rules or uncheck Planner to remove access. Review and apply. Stop the test agents when finished.
+Return to **Weather → Manage**, set **Reviewer → Human only**, review and apply. Stop Auditor.
 
-- [ ] The decision identifies Auditor, Planner returned one result and the test left no saved access or delegated reviewer.
+- [ ] Auditor decided one eligible read. Planner performed the lookup and I restored human review.
 
-## Approve one assignment at a time
+## Keep two approvals separate
 
-In the test project, start Planner. Under **Integrations → Weather → Manage**, grant Planner only `get_current_weather`. Choose **Ask before every call**, **Owner** and **Human only**. Remove saved allowances for this test. Review and apply.
-
-Use **Work → New work** twice. Assign both items to Planner, name them **Morning** and **Evening** and give each the same instructions.
+Choose **All tools → Ask before every call**, **Owner** and **Human only**. Remove any saved test grants, review and apply. Create **Morning** and **Evening** in Work with the same instructions. Assign both to Planner before deciding either request.
 
 > Look up the current weather in Paris, France with the weather tool. Return the temperature in Celsius.
 
-Wait for both requests. Restart Planner from Agents. Open Morning in Work and approve once. In Inbox, check that Evening still requires a decision. Choose **Open work**, confirm its title and reject it. Check **Work → History** and Planner’s permission history. Restore Planner’s original access in Weather and stop the test agent.
+Wait for both requests and restart Planner. Open Morning in Work and approve once. In Inbox, check that Evening still requires a decision. Choose **Open work**, verify the title and reject it. Check both results in History.
 
-- [ ] Only Morning used the tool. Evening remained separate and no future access was granted.
+Restore Planner’s instructions and original Weather access, remove any remaining test permissions and apply the changes. Stop the test agents when finished.
+
+- [ ] Only Morning used the tool. Evening remained separate. I restored the test settings.

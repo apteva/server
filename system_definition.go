@@ -45,6 +45,15 @@ func (s *Store) migrateProjectSystems() error {
 		err = s.migrateSchedules()
 	}
 	if err == nil {
+		// Includes cascade deletion when the destination agent is removed.
+		_, err = s.dbExec(`CREATE TRIGGER IF NOT EXISTS cancel_planned_work AFTER DELETE ON agent_schedules
+ WHEN EXISTS(SELECT 1 FROM system_work_items WHERE id=OLD.id AND project_id=OLD.project_id AND status='scheduled')
+ BEGIN
+ INSERT INTO system_work_events(work_id,at,action,who) VALUES(OLD.id,strftime('%Y-%m-%dT%H:%M:%SZ','now'),'cancelled','@schedule');
+ UPDATE system_work_items SET status='cancelled',updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=OLD.id;
+ END;`)
+	}
+	if err == nil {
 		return s.migrateEvaluationSchedules()
 	}
 	return err

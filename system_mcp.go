@@ -19,6 +19,7 @@ import (
 )
 
 const systemMCPName = "apteva-system"
+const systemRequestTool = systemMCPName + "_system_request"
 const systemReplyTool = systemMCPName + "_system_reply"
 const systemMCPPath = "/api/apps/apteva-system/mcp"
 
@@ -68,7 +69,7 @@ func runtimeTools(helper bool) []toolDef {
 	}
 	desc := map[string]string{
 		"send":     "Send a one-way message to a permitted agent, to all of a group, or to @owner. Write to @owner when a result or problem matters to the owner and nobody asked for it. Do not report routine steps, and answer a received message with system_reply instead.",
-		"request":  "Ask a permitted agent, or @owner, for an asynchronous answer. In Chat, use system_reply for ordinary questions. Reserve @owner requests for explicit Inbox questions, required reviews or critical blockers. Ask before reporting work as blocked. If a rule makes a tool wait for the owner, just call the tool: the Server holds the call and asks for you. " + noApprovalNeeded + " when your role instructions call for this handoff. Wait for a system reply event.",
+		"request":  "Ask a permitted agent, or @owner, for an asynchronous answer. On a work item, ask @owner for required information before finishing. In Chat, use system_reply for ordinary questions and reserve @owner requests for explicit Inbox questions, required reviews or critical blockers. Ask before reporting work as blocked. If a rule makes a tool wait for the owner, just call the tool: the Server holds the call and asks for you. " + noApprovalNeeded + " when your role instructions call for this handoff. Wait for a system reply event.",
 		"delegate": "Delegate work to a permitted agent. With the name of a group, one of it that is free gets the work. " + noApprovalNeeded + " when your role instructions call for this handoff. Actions the teammate takes keep their own approval rules. Wait for its reply before reporting completion.",
 		"reply":    "Return one answer to the original requester of a received request, delegation or input. Write parent_id first, before message, using the original input ID so its recipient can see the reply as you write. For a work item this hands in the result and ends the work. Finish all other work on it first: a successful reply does not wake you again, only a failed one does. Call pace in the same step to set how you wait. " + noApprovalNeeded + " for the answer itself.",
 		"receive":  "In a project conversation, deliver an operator request to exactly one agent or named interface. Check system_history with the returned trace_id for its reply.",

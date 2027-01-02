@@ -1,6 +1,7 @@
 // Opt-in live test. Run with playwright-core and sqlite3 available. Set
 // SERVER_BIN, CORE_CMD and CHROME_BIN to absolute paths. SEED is an operator-
 // provided test executable that configures a Codex provider in TEST_CHAT_DIR.
+// Set SCHEDULES=1 for one-time and recurring work across restarts.
 // Set PERMISSIONS=1 to run the permission exercise instead. Uses model allowance and public weather calls. No existing project is used.
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
@@ -112,9 +113,7 @@ try {
   const a = await api("/agents", {
     name: "Planner",
     project_id: project,
-    directive: process.env.PERMISSIONS
-      ? "Use the connected weather tool for fresh weather requests. Make one lookup per request, wait for required approval and report the temperature and observation time. If refused, stop."
-      : "Help me plan my day and write messages. Keep it short and ask me if anything’s unclear.",
+    directive: "Help me organize my day, plan meetings and draft messages.",
     mode: "cautious",
     start: true,
     include_channels: false,
@@ -150,7 +149,7 @@ try {
   await button("Apply access").click();
   await page.getByText("Agent access saved.").waitFor({ timeout: 30000 });
 
-  const flow = process.env.PERMISSIONS
+  const flow = process.env.SCHEDULES ? scheduledFlow : process.env.PERMISSIONS
     ? async ({page,api,project,agent,executions,restart}) =>
         (await import("./permission_review.mjs")).permissionReview(page,api,project,agent,executions,restart)
     : workFlow;
@@ -208,7 +207,7 @@ async function workFlow({ page, api, project, agent, restart, executions }) {
     ),
     create(
       "Venue",
-      "Write an invitation for Friday. The meeting location is essential. Ask the owner for the missing venue via an Inbox free-text question first (no form or choices). Wait for the answer. Do not send anything externally.",
+      "Draft a short invitation for Friday at 10 AM. Ask me where we’re meeting before you write it. Don’t send the invitation.",
     ),
   ]);
   const ids = [one.id, two.id, three.id];
@@ -218,6 +217,7 @@ async function workFlow({ page, api, project, agent, restart, executions }) {
     ids.map(async (id) => (await requests()).find((x) => x.work_id === id)),
   );
   assert.ok(yes.approval && no.approval && !question.approval);
+  assert.ok(!question.choices?.length && !question.data?.card);
   assert.equal(executions(), 0);
   const news = await api(sys + "/news?inbox=1");
   assert.equal(news.unread[agent] ?? 0, 0, "Work must not add unread Chat messages");
@@ -233,7 +233,7 @@ async function workFlow({ page, api, project, agent, restart, executions }) {
   console.log("PASS server and agent restart");
   const open = async (item) => {
     await page.goto("/work?project=" + project + "&item=" + item.id);
-    await page.getByRole("heading", { name: item.title, exact: true }).waitFor();
+    await page.locator("article > div > button[aria-expanded=true]").filter({hasText:item.title}).first().waitFor();
   };
   const fit = async () => {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
@@ -259,16 +259,16 @@ async function workFlow({ page, api, project, agent, restart, executions }) {
     .locator('a[href*="item=' + one.id + '"]')
     .first()
     .click();
-  await page.getByRole("heading", { name: "Paris", exact: true }).waitFor();
+  await page.locator("article > div > button[aria-expanded=true]").filter({hasText:"Paris"}).first().waitFor();
   console.log("PASS dashboard widgets persisted, work link restored");
   await page.goto("/work?project=" + project);
-  await page.getByRole("button", { name: /Paris/ }).waitFor();
+  await page.locator("article > div > button[aria-expanded]").filter({hasText:"Paris"}).first().waitFor();
   assert.equal(await page.getByText("Recent approvals").count(), 0);
   assert.equal(await page.getByText("Needs you").count(), 0);
   await button("Upcoming").click();
   await page.getByText("No upcoming runs.").waitFor();
   await button("Open").click();
-  await page.getByRole("button", { name: /Venue/ }).waitFor();
+  await page.locator("article > div > button[aria-expanded]").filter({hasText:"Venue"}).first().waitFor();
   if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, "work.png") });
   const history = await api(sys + "/interactions?mine=1&agent_id=" + agent + "&conversation=default");
   assert.ok(!history.interactions.some((x) => ids.includes(x.work_id)));
@@ -292,8 +292,8 @@ async function workFlow({ page, api, project, agent, restart, executions }) {
   console.log("PASS mobile work review, rejection and reply");
   await until("all finished", async () => (await items()).every((x) => ["done", "failed"].includes(x.status)));
   await page.goto("/work?project=" + project + "&view=history");
-  await page.getByRole("button", { name: /Paris/ }).waitFor();
-  await page.getByRole("button", { name: /Madrid/ }).waitFor();
+  await page.locator("article > div > button[aria-expanded]").filter({hasText:"Paris"}).first().waitFor();
+  await page.locator("article > div > button[aria-expanded]").filter({hasText:"Madrid"}).first().waitFor();
   await fit();
   const all = await items();
   assert.match(all.find((x) => x.id === three.id).result, /Cedar Hall/i);
@@ -302,4 +302,122 @@ async function workFlow({ page, api, project, agent, restart, executions }) {
   assert.equal((await requests()).length, 0);
   assert.equal((await api(sys + "/news?inbox=1")).unread[agent] ?? 0, 0);
   console.log("PASS answers routed to correct work items, one approved execution, no rejected execution");
+
+  const draft = await create("Draft only", "Write a one-line question asking a guest which room they prefer. I only need the draft. Do not send it.");
+  await until("drafted question", async () => {
+    assert.ok(!(await pending()).some(x => x.work_id === draft.id), "A requested draft opened an Inbox question");
+    return (await items()).some(x => x.id === draft.id && x.status === "done" && x.result.includes("?"));
+  });
+  assert.equal(executions(), 1);
+  console.log("PASS a question requested as a draft stays in the work result");
+}
+
+async function scheduledFlow({ page, api, project, agent, restart, executions }) {
+  const sys = "/projects/" + project + "/system";
+  const items = async () => (await api(sys + "/work")).items;
+  const pending = async () => (await api(sys + "/requests")).requests || [];
+  const until = async (label, fn) => {
+    for (let i = 0; i < 130; i++) {
+      if (await fn()) return;
+      await delay(900);
+    }
+    console.log(
+      (await items()).map((x) => [x.title, x.status, x.result?.slice(0, 100), x.problem, x.waiting]),
+      (await pending()).map((x) => [x.work_id, x.message]),
+    );
+    throw Error(label);
+  };
+  const slots=async()=> (await api(sys+"/schedules")).schedules;
+  const state=async()=> (await api("/agents?project_id="+project)).find(x=>x.id===agent).status;
+  const start=new Date(Date.now()+40000).toISOString().replace(/\.\d+Z$/,"Z");
+  const once={agent:"planner",title:"Paris",message:"Use Weather for a fresh temperature reading in Paris, France. Make one lookup. Return the result to this work item.",schedule:{once:start}};
+  const repeat={agent:"planner",title:"Venue",message:"Draft a short invitation for Friday at 10 AM. Ask me where we’re meeting before you write it. Don’t send the invitation.",schedule:{every:"1m"}};
+  const work = "/work?project=" + project;
+  const button = name => page.getByRole("button", {name,exact:true});
+  await page.goto(work);
+  async function schedule(t) {
+    await button("New work").click();
+    const modal = page.getByRole("dialog");
+    await modal.getByLabel("Title").fill(t.title);
+    await modal.getByLabel("Assign to").selectOption("planner");
+    await modal.getByLabel("Instructions").fill(t.message);
+    if (t.schedule.once) {
+      await button("Later").click();
+      const local = await page.evaluate(time => {
+        const d = new Date(time);
+        return new Date(+d - d.getTimezoneOffset()*60000).toISOString().slice(0,19);
+      }, t.schedule.once);
+      await modal.getByLabel("Start time").fill(local);
+    } else {
+      await button("Recurring").click();
+      await modal.getByLabel("Work repeats").selectOption(t.schedule.every);
+    }
+    await button("Schedule work").click();
+    await Promise.race([modal.waitFor({state:"hidden",timeout:10000}),
+      modal.getByRole("alert").waitFor().then(async () => {throw Error(await modal.getByRole("alert").innerText())})]);
+    await button("Manage " + t.title).waitFor({timeout:10000});
+  }
+  await schedule(once);
+  await schedule(repeat);
+  const first=(await slots()).find(x=>x.title==="Paris").work_id;
+  assert.ok(first);assert((await items()).some(x=>x.id===first&&x.status==="scheduled"));
+  console.log("PASS planned stable ID. Agent",await state(),"starts",start);
+  await api("/agents/"+agent+"/stop",{});
+  await until("stopped",async()=>await state()==="stopped");
+  await restart();
+  if(await state()==="stopped")await api("/agents/"+agent+"/start",{});
+  await until("running",async()=>await state()==="running");
+  console.log("PASS pending start survives restart");
+  await until("both Inbox requests",async()=> (await pending()).length===2);
+  const req=await pending();
+  const yes=req.find(x=>x.work_id===first),ask=req.find(x=>x.work_id!==first);
+  console.log("Question",ask?.message?.slice(0,90),ask?.choices,ask?.data?.card?.type);
+  assert(yes?.approval && ask && !ask.approval);
+  assert.equal(executions(),0);
+  assert.equal((await items()).length,2);
+  console.log("PASS real tool approval and question with distinct IDs");
+  await api("/agents/"+agent+"/stop",{});
+  await until("stopped",async()=>await state()==="stopped");
+  await restart();
+  if(await state()==="stopped")await api("/agents/"+agent+"/start",{});
+  await until("running",async()=>await state()==="running");
+  assert.deepEqual((await pending()).map(x=>x.id).sort(),[yes.id,ask.id].sort());
+  await until("overlap skip",async()=> (await slots()).find(x=>x.title==="Venue").skipped_at);
+  assert.equal((await items()).length,2);
+  console.log("PASS persisted approval and skipped overlapping run");
+  await page.goto(work + "&view=upcoming");
+  await button("Manage Venue").click();
+  await button("Pause").click();
+  await until("pause schedule", async () => (await slots()).some(x => x.title === "Venue" && x.paused));
+  await page.setViewportSize({width:375,height:812});
+  await page.goto(work + "&item=" + first);
+  await page.locator("article article button").first().click();
+  await button("Approve").waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await button("Approve").click();
+  await until("approved", async () => !(await pending()).some(x => x.id === yes.id));
+  await page.goto("/inbox?project=" + project);
+  await page.getByRole("button").filter({hasText:ask.message}).first().click();
+  await page.getByLabel("Your answer").fill("Cedar Hall");
+  await button("Send answer").click();
+  await until("both done",async()=> (await items()).every(x=>x.status==="done"));
+  const finished=await items();
+  assert.equal(finished.length,2);
+  assert.match(finished.find(x=>x.id===ask.work_id).result,/Cedar Hall/i);
+  assert.match(finished.find(x=>x.id===first).result,/°|Celsius/i);
+  assert.equal(executions(),1);
+  console.log("PASS real Codex calls, mobile work approval, Inbox reply and both final results");
+  await page.goto(work + "&view=upcoming");
+  await button("Manage Venue").click();
+  await button("Resume").click();
+  await until("resumed", async () => (await slots()).some(x => x.title === "Venue" && x.next_at));
+  await until("second recurring run", async () => (await items()).length === 3);
+  await button("Manage Venue").click();
+  await button("Cancel trigger").click();
+  await button("Confirm cancellation").click();
+  await until("removed", async () => !(await slots()).some(x => x.title === "Venue"));
+  const next = (await items()).find(x => !finished.some(y => x.id === y.id));
+  assert.equal(next.title, "Venue");
+  assert.equal(executions(), 1);
+  console.log("PASS resumed recurrence created a distinct work item and cancellation removed future runs");
 }

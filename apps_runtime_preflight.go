@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -62,6 +63,23 @@ func runtimeReleaseTargetCompatibility(manifest sdk.Manifest, p runtimePlacement
 		return fmt.Errorf("artifact-independent target inspection or an explicit package platform is required before building")
 	}
 	if delivery != nil {
+		// A declared platform alone is not evidence that a Mac can run
+		// managed services. This gate also runs during package preparation.
+		if runtimeMacPlatform(platform) {
+			if info == nil {
+				return fmt.Errorf("macOS package delivery requires live target inspection")
+			}
+			passed := make(map[string]bool)
+			for _, c := range info.Checks {
+				passed[c.Name] = c.Status == "passed"
+			}
+			if !passed["launchd"] && !passed["service_manager"] {
+				return fmt.Errorf("backend must verify macOS service management")
+			}
+			if !passed["gateway"] || !(passed["capacity"] || passed["disk"] && passed["memory"]) {
+				return fmt.Errorf("backend must verify gateway access and disk and memory capacity")
+			}
+		}
 		_, archive := manifest.Runtime.Artifacts[platform]
 		if len(manifest.Runtime.Artifacts) > 0 && !archive {
 			return fmt.Errorf("release has no verified artifact for the target platform")
@@ -168,15 +186,17 @@ func (m *appRuntimeManager) preflight(ctx context.Context, id int64, project str
 		timeout, cancel := context.WithTimeout(ctx, 15*time.Second)
 		info, err := m.inspectTarget(timeout, p, project)
 		cancel()
-		if err != nil {
+		var diagnosticFailure *runtimeTargetDiagnosticError
+		if err != nil && !errors.As(err, &diagnosticFailure) {
 			code, message := runtimeInspectionFailure(err)
 			checks = append(checks, runtimeCheck("Target inspection", code, fmt.Errorf("%s", message)))
 		} else {
 			target = &info
-			checks = append(checks, runtimeCompatibilityCheck{Name: "Target platform", Status: "passed", Message: info.Platform})
+			checks = append(checks, runtimeCompatibilityCheck{Name: "Target platform", Code: "target_platform", Status: "passed", Message: info.Platform})
 			for _, diagnostic := range info.Checks {
 				c := runtimeCompatibilityCheck{Name: "Target " + diagnostic.Name, Status: diagnostic.Status, Code: "target_" + diagnostic.Name}
 				if diagnostic.Status != "passed" {
+					c.Code += "_" + diagnostic.Status
 					c.Message = "Backend reports " + diagnostic.Name + " " + diagnostic.Status
 				}
 				checks = append(checks, c)

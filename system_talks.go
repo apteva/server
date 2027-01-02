@@ -93,7 +93,7 @@ func (s *Server) openTalkThread(a *Agent, thread string) error {
 	// turn. Give the worker exact grants for the protocol it must use to
 	// answer. These calls still pass through the authenticated MCP handlers.
 	if slices.Contains(names, systemMCPName) {
-		tools = append(tools, systemReplyTool, systemMCPName+"_system_request")
+		tools = append(tools, systemReplyTool, systemRequestTool)
 		if isWorkThread(thread) {
 			tools = append(tools, systemMCPName+"_system_work_update")
 		}

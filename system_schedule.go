@@ -59,6 +59,7 @@ DROP TABLE agent_schedules_old;`); err != nil {
 }
 
 type agentSchedule struct {
+	raw                   string
 	group                 string
 	id, project, name     string
 	user, agent           int64
@@ -83,6 +84,7 @@ func readSchedules(query func(string, ...any) (*sql.Rows, error), where string, 
 		if json.Unmarshal([]byte(data), &x.trigger) != nil || x.trigger.Schedule == nil {
 			return nil, fmt.Errorf("invalid stored schedule %s", x.name)
 		}
+		x.raw = data
 		x.trigger.Paused = !enabled
 		out = append(out, x)
 	}
@@ -123,6 +125,12 @@ func (s *Server) planSchedule(uid int64, st *systemState, p *systemPlan, k strin
 		change.Row = &row
 	}
 	sameTime := used && systemJSON(row.Trigger.Schedule) == systemJSON(next.Schedule)
+	if used && ((row.Trigger.Schedule.Once != "") != (next.Schedule.Once != "") || next.Schedule.Once != "" && (row.Trigger.Title == "") != (next.Title == "")) {
+		p.problem("triggers.%s: create a separate trigger to change the type of a one-time run", k)
+	}
+	if !sameTime && next.Schedule.Once != "" && next.Schedule.Next(time.Now()).IsZero() {
+		p.problem("triggers.%s: choose a future start time", k)
+	}
 	if !sameTime && s.agentModeAllowedFor(change.User, "autonomous") != "autonomous" {
 		p.problem("triggers.%s: this server does not allow scheduled messages", k)
 		return used
@@ -144,25 +152,60 @@ func applySchedule(tx *sql.Tx, pid string, c triggerChange, agent *Agent, group 
 		id = agent.ID
 	}
 	t := *c.Next
-	next := t.Schedule.Next(now).Unix()
+	at := t.Schedule.Next(now)
+	once := t.Schedule.Once != ""
+	if once && at.IsZero() && (c.Row == nil || c.Row.Trigger.Schedule.Once != t.Schedule.Once || c.Row.Trigger.Paused && !t.Paused) {
+		return invalidRoute("choose a future start time")
+	}
+	next := at.Unix()
 	t.Agent, t.Paused = "", false // The columns hold both.
 	if c.Row == nil {
+		key := rand.Text()
 		_, err := tx.Exec("INSERT INTO agent_schedules(id,project_id,agent_id,group_name,user_id,name,data,enabled,next_at) VALUES(?,?,?,?,?,?,?,?,?)",
-			rand.Text(), pid, id, group, c.User, c.Key, systemJSON(t), !c.Next.Paused, next)
+			key, pid, id, group, c.User, c.Key, systemJSON(t), !c.Next.Paused, next)
+		if err == nil && once {
+			return planOnceWork(tx, pid, key, c, agent)
+		}
 		return err
 	}
 	// Another text or agent does not move the next time. A pause does: what came
 	// due meanwhile is not sent later.
-	keep := !c.Row.Trigger.Paused && systemJSON(c.Row.Trigger.Schedule) == systemJSON(c.Next.Schedule)
-	_, err := tx.Exec("UPDATE agent_schedules SET agent_id=?,group_name=?,user_id=?,data=?,enabled=?,next_at=CASE WHEN ? THEN next_at ELSE ? END WHERE id=?",
-		id, group, c.User, systemJSON(t), !c.Next.Paused, keep, next, c.Row.ID)
+	keep := (once || !c.Row.Trigger.Paused) && systemJSON(c.Row.Trigger.Schedule) == systemJSON(c.Next.Schedule)
+	res, err := tx.Exec("UPDATE agent_schedules SET agent_id=?,group_name=?,user_id=?,data=?,enabled=?,next_at=CASE WHEN ? THEN next_at ELSE ? END WHERE id=? AND (?=0 OR next_at>0)",
+		id, group, c.User, systemJSON(t), !c.Next.Paused, keep, next, c.Row.ID, once)
+	if err == nil && once {
+		if n, e := res.RowsAffected(); e != nil || n != 1 {
+			return errSystemConflict
+		}
+		return planOnceWork(tx, pid, c.Row.ID, c, agent)
+	}
 	return err
+}
+
+// A worker can read a due row just before an edit. Check it again while
+// reserving delivery, including a manual run racing the automatic one.
+func (a agentSchedule) checkRecurring(tx *sql.Tx) error {
+	var current, open bool
+	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM agent_schedules WHERE id=? AND project_id=? AND next_at=? AND enabled=1
+ AND data=? AND COALESCE(agent_id,0)=? AND group_name=? AND user_id=?),
+ EXISTS(SELECT 1 FROM system_work_items WHERE project_id=? AND trigger_name=? AND run_id='' AND `+workOpenStatus+`)`,
+		a.id, a.project, a.next, a.raw, a.agent, a.group, a.user, a.project, a.name).Scan(&current, &open)
+	if err != nil {
+		return err
+	}
+	if !current {
+		return errSystemConflict
+	}
+	if open {
+		return errWorkOpen
+	}
+	return nil
 }
 
 // followSchedules sends what is due. An agent that is stopped or paused gets
 // one message once it works again.
 func (s *Server) followSchedules(ctx context.Context, scope handoffScope, now time.Time) error {
-	due, err := readSchedules(s.store.dbQuery, "enabled=1 AND next_at<=? ORDER BY next_at LIMIT 500", now.Unix())
+	due, err := readSchedules(s.store.dbQuery, "enabled=1 AND next_at>0 AND next_at<=? ORDER BY next_at LIMIT 500", now.Unix())
 	if err != nil {
 		return err
 	}
@@ -187,13 +230,21 @@ func (s *Server) followSchedule(ctx context.Context, scope handoffScope, x agent
 	due := time.Unix(x.next, 0)
 	if length, err := spec.Duration(x.trigger.Expires); err == nil && x.trigger.Expires != "" && now.Sub(due) >= length {
 		// Nobody could take it while it was of use.
+		if x.trigger.Schedule.Once != "" {
+			return s.store.expireOnce(x, now)
+		}
 		_, err = s.store.dbExec("UPDATE agent_schedules SET next_at=?,skipped_at=? WHERE id=? AND next_at=?", x.trigger.Schedule.Next(now).Unix(), now.Unix(), x.id, x.next)
 		return err
 	}
 	if !slices.ContainsFunc(st.Doc.Members(x.trigger.Agent), func(k string) bool { return scope.canWork(s, st.Rows[k]) }) {
 		return nil
 	}
-	actor := interactionActor{user: x.user, trigger: x.name, since: due, key: "schedule-" + x.id + "-" + strconv.FormatInt(x.next, 10)}
+	actor := interactionActor{schedule: &x, user: x.user, trigger: x.name, since: due, key: "schedule-" + x.id + "-" + strconv.FormatInt(x.next, 10)}
+	if x.trigger.Schedule.Once != "" {
+		actor.key = onceKey(x.id)
+		_, err = s.sendScheduled(ctx, x.project, actor, x.trigger)
+		return err
+	}
 	if _, err = s.sendScheduled(ctx, x.project, actor, x.trigger); errors.Is(err, errWorkOpen) {
 		column = "skipped_at"
 	} else if err != nil {
@@ -224,7 +275,7 @@ func (s *Server) sendScheduled(ctx context.Context, pid string, actor interactio
 		return none, errWorkOpen
 	}
 	actor.source = spec.Scheduler
-	rows, err := s.interact(ctx, pid, actor, spec.Input{Action: "receive", Agent: t.Agent, Title: t.Title, Message: t.Message, Urgent: t.Urgent, Expires: t.Expires, Key: "schedule"})
+	rows, err := s.interact(ctx, pid, actor, spec.Input{Action: "receive", Agent: t.Agent, Title: t.Title, Message: t.Message, Due: t.Due, Urgent: t.Urgent, Expires: t.Expires, Key: "schedule"})
 	if err != nil {
 		return none, err
 	}
@@ -252,6 +303,10 @@ func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request, pid str
 		out := spec.Schedules{Schedules: []spec.ScheduleStatus{}}
 		for _, x := range list {
 			v := spec.ScheduleStatus{Trigger: x.name, Title: x.trigger.Title, Schedule: x.trigger.Schedule, Agent: x.target(st), Paused: x.trigger.Paused, LastAt: unixTime(x.last), SkippedAt: unixTime(x.skippedAt)}
+			if x.trigger.Schedule.Once != "" && v.Title != "" {
+				v.WorkID = x.id
+				v.Due = x.trigger.Due
+			}
 			if !v.Paused {
 				v.NextAt = unixTime(x.next)
 			}
@@ -271,8 +326,20 @@ func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request, pid str
 	}
 	x := list[i]
 	x.trigger.Agent = x.target(st)
-	v, err := s.sendScheduled(r.Context(), pid, interactionActor{user: uid, trigger: x.name, key: "schedule-" + x.id + "-now-" + rand.Text()}, x.trigger)
-	if err == nil {
+	if x.trigger.Paused {
+		writeRouteError(w, routeError{409, "this trigger is paused"})
+		return
+	}
+	actor := interactionActor{schedule: &x, user: uid, trigger: x.name, key: "schedule-" + x.id + "-now-" + rand.Text()}
+	if x.trigger.Schedule.Once != "" {
+		if x.next <= 0 {
+			writeRouteError(w, routeError{409, "this one-time trigger is no longer pending"})
+			return
+		}
+		actor.key = onceKey(x.id)
+	}
+	v, err := s.sendScheduled(r.Context(), pid, actor, x.trigger)
+	if err == nil && x.trigger.Schedule.Once == "" {
 		_, err = s.store.dbExec("UPDATE agent_schedules SET last_at=? WHERE id=?", time.Now().Unix(), x.id)
 	}
 	if err != nil {

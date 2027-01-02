@@ -11,10 +11,11 @@ import (
 )
 
 type runtimeCompatibilityCheck struct {
-	Name    string `json:"name"`
-	Status  string `json:"status"`
-	Code    string `json:"code,omitempty"`
-	Message string `json:"message,omitempty"`
+	HostProfiles map[string]string `json:"host_profiles,omitempty"`
+	Name         string            `json:"name"`
+	Status       string            `json:"status"`
+	Code         string            `json:"code,omitempty"`
+	Message      string            `json:"message,omitempty"`
 }
 
 func runtimeCheck(name, code string, err error) runtimeCompatibilityCheck {

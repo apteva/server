@@ -370,7 +370,7 @@ func (s *Store) listWork(ctx context.Context, pid string, f workFilter) (spec.Wo
 		where("(status='waiting' OR waiting_for<>'')")
 	case "working", "open":
 		where("status=? AND waiting_for=''", f.status)
-	case "done", "cancelled", "failed":
+	case "scheduled", "done", "cancelled", "failed":
 		where("status=?", f.status)
 	default:
 		return out, invalidRoute("unknown work status")

@@ -8,6 +8,40 @@ import (
 	spec "github.com/apteva/app-sdk/agentsystem"
 )
 
+func TestWorkQuestionGuidanceFollowsAssignment(t *testing.T) {
+	h := newHandoffTest(t)
+	user := interactionActor{user: 1}
+	item := h.update(user, spec.WorkUpdate{Action: "create", Title: "Invitation", Message: "Ask me where we’re meeting before you write it."}, spec.WorkOpen)
+	h.update(user, spec.WorkUpdate{Action: "assign", ID: item.ID, Agent: "files"}, spec.WorkOpen)
+	x := h.rows("receive")[0]
+	if x.ID == item.ID || x.WorkID != item.ID || !x.state.WorkGuide {
+		t.Fatalf("assignment %s lost work ID %s or its delivery format", x.ID, item.ID)
+	}
+	prompt := h.wire.calls[0]
+	if !strings.Contains(prompt, systemRequestTool+" with parent_id="+item.ID) ||
+		!strings.Contains(prompt, systemReplyTool+" with parent_id="+item.ID) ||
+		strings.Contains(prompt, chatClarificationGuide) {
+		t.Fatal(prompt)
+	}
+
+	worker := interactionActor{agent: h.files, thread: x.recipientThread}
+	q := oneInteraction(t, h.s, h.pid, worker, spec.Input{Action: "request", To: spec.Owner, Parent: item.ID, Key: "where", Message: "Where are we meeting?"})
+	if w := h.work(item.ID); q.WorkID != item.ID || w.BlockedBy != "question" || w.Result != "" {
+		t.Fatal(q, w)
+	}
+	if _, err := h.s.answerOwner(t.Context(), h.pid, user, spec.Answer{ID: q.ID, Message: "Cedar Hall"}, false); err != nil {
+		t.Fatal(err)
+	}
+	answer := h.wire.calls[len(h.wire.calls)-1]
+	if !strings.Contains(answer, "Continue the original work item "+item.ID) || strings.Contains(answer, workAssignmentGuide(item.ID)) {
+		t.Fatal(answer)
+	}
+	oneInteraction(t, h.s, h.pid, worker, spec.Input{Action: "reply", Parent: item.ID, Key: "finished", Message: "See you at Cedar Hall!"})
+	if w := h.work(item.ID); w.Status != spec.WorkDone || w.Result != "See you at Cedar Hall!" {
+		t.Fatal(w)
+	}
+}
+
 func TestQuestionAndWorkHaveIndependentResults(t *testing.T) {
 	h := newHandoffTest(t)
 	_, x := h.delegate("report")

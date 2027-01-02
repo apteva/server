@@ -60,6 +60,14 @@ func runtimeInspectionFailure(err error) (string, string) {
 			return "ssh_unreachable", "Target SSH is unavailable"
 		case "systemd_unavailable":
 			return "systemd_unavailable", "Target systemd is unavailable"
+		case "launchd_unavailable":
+			return "launchd_unavailable", "Target launchd is unavailable"
+		case "deployment_disabled":
+			return "deployment_disabled", "App deployment is disabled on this target"
+		case "disk_insufficient":
+			return "disk_insufficient", "Target has insufficient disk space"
+		case "memory_insufficient":
+			return "memory_insufficient", "Target has insufficient memory"
 		case "gateway_unreachable":
 			return "gateway_unreachable", "Target cannot reach the management gateway"
 		case "capacity_insufficient":
@@ -73,7 +81,7 @@ func runtimeInspectionFailure(err error) (string, string) {
 		case 401, 403:
 			return "backend_authentication_failed", "Backend rejected target-inspection authentication or authorization"
 		}
-		return "backend_inspection_failed", fmt.Sprintf("Backend target inspection failed (HTTP %d); no SSH, systemd or gateway diagnosis was returned", response.Status)
+		return "backend_inspection_failed", fmt.Sprintf("Backend target inspection failed (HTTP %d); no target diagnosis was returned", response.Status)
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return "inspection_timeout", "Target inspection did not complete within the request deadline"
@@ -126,7 +134,7 @@ func validateRuntimeTargetInfo(info sdk.RuntimeTargetInfo, caps runtimeBackendCa
 	if info.StateAvailableBytes != nil && *info.StateAvailableBytes < 0 {
 		return fmt.Errorf("invalid state filesystem capacity")
 	}
-	if info.HostKey == "" || len(info.HostKey) > 512 || !runtimeContains(caps.Platforms, info.Platform) || len(info.Formats) == 0 || len(info.SystemLibraries) > 2048 || len(info.Checks) > 4 {
+	if info.HostKey == "" || len(info.HostKey) > 512 || !runtimeContains(caps.Platforms, info.Platform) || len(info.Formats) == 0 || len(info.SystemLibraries) > 2048 || len(info.Checks) > 12 {
 		return fmt.Errorf("invalid target platform/identity metadata")
 	}
 	for _, format := range info.Formats {
@@ -134,7 +142,8 @@ func validateRuntimeTargetInfo(info sdk.RuntimeTargetInfo, caps runtimeBackendCa
 			return fmt.Errorf("target returned an unadvertised delivery format")
 		}
 	}
-	if info.ABI != "" && info.ABI != "gnu" && info.ABI != "musl" {
+	darwin := runtimeMacPlatform(info.Platform)
+	if info.ABI != "" && (darwin || info.ABI != "gnu" && info.ABI != "musl") {
 		return fmt.Errorf("unsupported target ABI")
 	}
 	for _, lib := range info.SystemLibraries {
@@ -151,7 +160,13 @@ func validateRuntimeTargetInfo(info sdk.RuntimeTargetInfo, caps runtimeBackendCa
 			return fmt.Errorf("duplicate target diagnostic category")
 		}
 		seen[check.Name] = true
-		if check.Name != "ssh" && check.Name != "systemd" && check.Name != "gateway" && check.Name != "capacity" {
+		switch check.Name {
+		case "ssh", "connection", "gateway", "capacity", "disk", "memory", "deployment", "dependencies", "service_manager":
+		case "systemd", "launchd":
+			if (check.Name == "launchd") != darwin {
+				return fmt.Errorf("target service manager does not match platform")
+			}
+		default:
 			return fmt.Errorf("invalid target diagnostic category")
 		}
 		if check.Status != "passed" && check.Status != "blocked" && check.Status != "unknown" {

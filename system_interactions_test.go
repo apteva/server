@@ -739,6 +739,9 @@ func TestInteractionReplyGuidanceIsScopedToRequests(t *testing.T) {
 		}
 		x := oneInteraction(t, s, pid, actor, in)
 		prompt := transport.calls[len(transport.calls)-1]
+		if strings.Contains(prompt, workAssignmentGuide(x.ID)) != (action == "delegate") {
+			t.Fatalf("wrong work guidance for %s: %s", action, prompt)
+		}
 		if action != "receive" && (strings.Contains(prompt, chatReadGuide) || strings.Contains(prompt, chatReminderGuide) || strings.Contains(prompt, chatClarificationGuide)) {
 			t.Fatal("chat guidance leaked into an agent handoff")
 		}

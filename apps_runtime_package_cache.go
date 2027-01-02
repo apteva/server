@@ -95,6 +95,10 @@ func verifyRuntimePreparedPackage(root string, p runtimePreparedPackage) error {
 	if !found || total > runtimePackageLimit {
 		return fmt.Errorf("package missing verified executable or exceeds size limit")
 	}
+	if runtimeMacPlatform(p.Metadata.Platform) {
+		_, arch, _ := runtimePackagePlatform(p.Metadata.Platform)
+		return checkRuntimeMachO(filepath.Join(root, p.Metadata.Executable), arch)
+	}
 	return nil
 }
 func (m *appRuntimeManager) cachedRuntimePackage(buildKey string) (runtimePreparedPackage, error) {

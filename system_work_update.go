@@ -56,6 +56,9 @@ func (s *Server) updateWork(ctx context.Context, pid string, actor interactionAc
 	if err != nil {
 		return none, err
 	}
+	if w.Status == spec.WorkScheduled {
+		return none, routeError{409, "edit the trigger before the scheduled work starts"}
+	}
 	if isWorkThread(actor.thread) && (actor.agent == nil || w.workerThread != actor.thread || w.OwnerID != actor.agent.ID) {
 		return none, deniedRoute()
 	}

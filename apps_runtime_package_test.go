@@ -24,6 +24,7 @@ import (
 )
 
 type packageBackendFixture struct {
+	target                                                   *sdk.RuntimeTargetInfo
 	mu                                                       sync.Mutex
 	server                                                   *httptest.Server
 	id, token                                                string
@@ -93,6 +94,10 @@ func (f *packageBackendFixture) serve(w http.ResponseWriter, r *http.Request) {
 	tail := strings.TrimPrefix(r.URL.Path, prefix)
 	if tail == "describe" {
 		caps := runtimeBackendCaps{Contract: runtimeBackendContract, ID: f.id, RuntimeKinds: []string{"source", "service"}, Platforms: []string{"linux-amd64", "linux-arm64"}, Formats: []string{"binary"}, Protocols: []string{"tcp", "udp"}, ConfirmedStop: true}
+		if f.target != nil {
+			caps.Platforms = append(caps.Platforms, f.target.Platform)
+			caps.TargetInspection = true
+		}
 		if f.automatic {
 			caps.TargetInspection = true
 			caps.PackageDelivery = &runtimePackageDeliveryCaps{Protocol: runtimePackageProtocol, Formats: []string{"binary"}}
@@ -172,6 +177,12 @@ func (f *packageBackendFixture) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if tail == "inspect-target" {
+		if f.target != nil {
+			info := *f.target
+			info.HostKey = runtimeHostKey(request.Target)
+			writeJSON(w, info)
+			return
+		}
 		writeJSON(w, sdk.RuntimeTargetInfo{Platform: "linux-amd64", HostKey: runtimeHostKey(request.Target), ABI: "gnu", SystemLibraries: []string{"libc.so.6", "libdl.so.2", "libpthread.so.0"}, Formats: []string{"binary"}})
 		return
 	}
@@ -651,10 +662,35 @@ func TestManagedRuntimePackageDeliveryCapabilityValidation(t *testing.T) {
 
 func TestManagedRuntimePackageVerifiedArchiveHandoff(t *testing.T) {
 	packageTestCompiler(t)
+	testRuntimeArchive(t, "linux-amd64")
+}
+
+func TestManagedRuntimeDarwinPackage(t *testing.T) {
+	// Use the real Go toolchain for both the source deployment and the
+	// release archive derived from it. Only the machine backend is simulated.
+	for _, platform := range []string{"darwin-arm64", "darwin-amd64"} {
+		t.Run(platform, func(t *testing.T) { testRuntimeArchive(t, platform) })
+	}
+}
+
+func testRuntimeArchive(t *testing.T, platform string) {
 	s, m, f, p := packageTestSetup(t, "archive-provider")
+	if runtimeMacPlatform(platform) {
+		f.mu.Lock()
+		f.target = &sdk.RuntimeTargetInfo{Platform: platform, Formats: []string{"binary"}, Checks: []sdk.RuntimeTargetCheck{
+			{Name: "ssh", Status: "passed"}, {Name: "launchd", Status: "passed"}, {Name: "gateway", Status: "passed"},
+			{Name: "memory", Status: "passed"}, {Name: "disk", Status: "passed"}, {Name: "deployment", Status: "passed"},
+		}}
+		f.mu.Unlock()
+		reg, _ := m.registration(p.Backend)
+		if err := m.registerBackend(reg); err != nil {
+			t.Fatal(err)
+		}
+		p.Package = nil
+	}
 	manifest := packageTestSource(t)
 	id := packageTestInstall(t, s, manifest)
-	op, err := m.begin(id, "prepare", "source-package", p, &manifest)
+	op, err := m.begin(id, "upgrade", "source-package", p, &manifest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -662,6 +698,35 @@ func TestManagedRuntimePackageVerifiedArchiveHandoff(t *testing.T) {
 		t.Fatal(got.Error)
 	}
 	d, _ := m.loadDeployment(op.DeploymentID)
+	if d.Package.Metadata.Platform != platform || d.Execution.Platform != platform {
+		t.Fatal("wrong package or execution platform")
+	}
+	if runtimeMacPlatform(platform) {
+		root, _ := m.packageCacheRoot()
+		file := filepath.Join(root, d.Package.Metadata.ID, d.Package.Metadata.Executable)
+		wrongArch := "amd64"
+		if platform == "darwin-amd64" {
+			wrongArch = "arm64"
+		}
+		checkInvalidMacVariants(t, file, platform)
+		if err := checkRuntimeMachO(file, wrongArch); err == nil {
+			t.Fatal("accepted wrong CPU")
+		}
+		if err := runtimePackageCheckELF(file, "linux-arm64"); err == nil {
+			t.Fatal("accepted Mach-O as ELF")
+		}
+		restart, err := m.begin(id, "restart", "restart-target", d.Placement, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := waitPackageOperation(t, m, restart); got.Status != "succeeded" {
+			t.Fatal(got.Error)
+		}
+		current, err := m.active(id)
+		if err != nil || current.Execution.Platform != platform || current.Execution.ReleaseDigest != d.Package.ExecutableSHA256 {
+			t.Fatal("restart changed platform or release")
+		}
+	}
 	var archive bytes.Buffer
 	gz := gzip.NewWriter(&archive)
 	writer := tar.NewWriter(gz)
@@ -688,8 +753,8 @@ func TestManagedRuntimePackageVerifiedArchiveHandoff(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(archive.Bytes()) }))
 	defer upstream.Close()
 	sha := runtimeHash(archive.Bytes())
-	manifest.Runtime.Artifacts = map[string]sdk.BundleSpec{"linux-amd64": {URL: upstream.URL, SHA256: sha}}
-	p.Package.AppCapabilities = &d.Package.Metadata.AppCapabilities
+	manifest.Runtime.Artifacts = map[string]sdk.BundleSpec{platform: {URL: upstream.URL, SHA256: sha}}
+	p.Package = &runtimePackageSpec{Platform: platform, AppCapabilities: &d.Package.Metadata.AppCapabilities}
 	p.Package.Files = []string{"native"}
 	rejectID := packageTestInstall(t, s, manifest)
 	rejected, err := m.begin(rejectID, "prepare", "unsupported-archive", p, &manifest)
@@ -720,7 +785,7 @@ func TestManagedRuntimePackageVerifiedArchiveHandoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if req.Manifest.Runtime.Artifacts["linux-amd64"].SHA256 != sha || req.Package.ArchiveSHA256 != sha {
+	if req.Manifest.Runtime.Artifacts[platform].SHA256 != sha || req.Package.ArchiveSHA256 != sha {
 		t.Fatal("original archive verification removed from backend handoff")
 	}
 }

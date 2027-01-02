@@ -139,6 +139,9 @@ func (r *simulationRun) playInputs() error {
 				at = at.Add(delay)
 			} else {
 				at = trigger.Schedule.Next(at)
+				if at.IsZero() {
+					return invalidRoute("this schedule has no later run")
+				}
 			}
 			if _, err := r.env.clock.Advance(at); err != nil {
 				return err

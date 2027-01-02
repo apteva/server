@@ -54,6 +54,9 @@ func runtimeHostSetupStatus(manifest sdk.Manifest, p runtimePlacement, caps runt
 			unverified = append(unverified, name)
 		}
 	}
+	if info != nil && runtimeMacPlatform(info.Platform) && len(unverified) != 0 {
+		return install, unverified, fmt.Errorf("target did not verify required host profiles: %s", strings.Join(unverified, ", "))
+	}
 	if len(unsupported) > 0 {
 		return install, unverified, fmt.Errorf("target cannot provide host profile %s", strings.Join(unsupported, ", "))
 	}
@@ -65,6 +68,17 @@ func runtimeHostSetupStatus(manifest sdk.Manifest, p runtimePlacement, caps runt
 func runtimeHostSetupCheck(manifest sdk.Manifest, p runtimePlacement, caps runtimeBackendCaps, info *sdk.RuntimeTargetInfo) runtimeCompatibilityCheck {
 	install, unverified, err := runtimeHostSetupStatus(manifest, p, caps, info)
 	c := runtimeCheck("Host setup", "host_setup_required", err)
+	// Expose only dependencies of the selected release, not host inventory.
+	if info != nil {
+		c.HostProfiles = make(map[string]string)
+		for _, name := range runtimeRequiredHostProfiles(manifest) {
+			state := info.HostProfiles[name]
+			if state == "" {
+				state = "unknown"
+			}
+			c.HostProfiles[name] = state
+		}
+	}
 	if err != nil {
 		if strings.HasPrefix(err.Error(), "target cannot") {
 			c.Code = "host_profile_unsupported"

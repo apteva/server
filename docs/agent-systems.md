@@ -4,6 +4,8 @@ Each project has one current `agentsystem/v1alpha1` definition. The existing pro
 
 ## Try it
 
+[Test work items](work-tutorial.md) starts with an immediate draft. Follow assignments through Inbox questions, independent tool decisions, scheduled starts and recurring work with saved access.
+
 No app installation is required. With editor access, open **Work → New work**, give the item a title and select **Create work**. You can leave it unassigned, attach a brief, set a deadline and complete it yourself. This path requires no model, agent or chat. Assign it later to hand it to an agent. A stopped agent receives the handoff when it starts.
 
 With a model provider connected, open **Chat** and ask Helper to create an agent. Review the draft, edit its name or instructions, then choose **Create and start agent**. Helper reports the outcome in Chat. No messaging app is required.
@@ -101,19 +103,52 @@ Install Storage in the project for this example. Start both agents. Ask Helper i
 
 ### Work, messages and decisions
 
-Open **Work → New work**, enter a title and optional instructions, then choose an agent or leave the item unassigned. Expand an item to assign it, change its deadline, inspect progress and history, or mark it done with a result. Cancellation needs a reason. Select **History** to reopen a finished item with an explanation and optionally a different agent. An app that created work expects one answer from the chosen agent. To change that assignment, cancel the item and start again in the app.
+Open **Work → New work**, enter a title and optional instructions, then choose an agent or leave the item unassigned. Expand an item to inspect progress and history. Use its **⋯** menu to assign it, change its deadline or mark it done with a result. Cancellation needs a reason. Select **History** to reopen a finished item with an explanation and optionally a different agent. An app that created work expects one answer from the chosen agent. To change that assignment, cancel the item and start again in the app.
 
 A delegation or a titled input creates work. An agent can also record a commitment made in chat with `system_work_update` and action `accept`. This creates no extra message. An item's ID survives assignment and reopening. A related message carries `work_id`, and its delivery status stays separate from the work status. A settled turn can leave work open. A question can leave it waiting. Answering the question lets work continue. Submitting a result closes the work and preserves the earlier messages.
 
 Server checks unanswered user questions, scheduled work with a title, delegated work and commitments made in chat. After an idle turn it reminds the agent, allowing time for delivery, active turns and outstanding dependencies. If the agent stays silent, Server reports the problem and still accepts a late answer. A deadline warning leaves work open. Agents can record an explicit wait and an optional wake time.
 
-**Open** shows unfinished items and their latest progress. **Upcoming** combines active schedules and timed follow-ups in your local time zone. A deadline alone never schedules a run. **History** contains completed, failed and cancelled work. Filter by agent or add **Work** and **Upcoming** separately in Dashboard. The widgets link back to the same records.
+**Open** shows unfinished items and their latest progress. **Upcoming** lists timed runs and follow-ups in your local time zone, plus paused and event triggers. A deadline alone never schedules a run. **History** contains completed, failed and cancelled work. Filter by agent or add **Work** and **Upcoming** separately in Dashboard. The widgets link back to the same records.
 
 Each new direct assignment has its own execution thread. Reply from the item or **Inbox**. The bell, Inbox and Work all address the same request. The answer returns to the worker without creating a General chat. A reassignment or reopening keeps the work ID and starts a fresh assignment. An old single-use decision cannot authorize that assignment. Work tracked from an existing chat retains its source context.
 
 Open the waiting item to review its own questions and approval requests. Approving allows a single matching call with the same arguments and scope. A second call subject to mandatory approval requires a fresh decision. In Learn, an owner can separately review and save a permission for a declared read. Silence never grants permission. See **Recent approvals** in the agent’s permissions for decisions and when an approval was used.
 
 [Test permissions and approvals](permissions-tutorial.md) covers the four approval choices, blocking, saved scopes, expiry, revocation and agent review. Agent access stores review rules in the existing capability permission set. A matching denial wins, followed by mandatory checks, then the approval preset. Importing an old definition cannot create or restore saved permissions. Revoke them before moving a definition to another project.
+
+#### Choose when work begins
+
+In **New work**, select an agent and choose a start. Only **Now** supports file attachments. A deadline sets the finish target.
+
+| Start | What happens |
+| --- | --- |
+| Now | The agent receives the assignment immediately. Leave it unassigned to keep a brief in Open. Assigning that brief starts it. |
+| Later | The project reserves one work ID when it saves the trigger. In Upcoming, expand it and select **Open work** to bookmark the item. |
+| Recurring | Each occurrence creates a new item. The scheduler skips occurrences while the preceding item is open, including while it waits for an answer or approval. |
+| On an event | Each matching event from the selected capability creates work. Delivery depends on the configured app or connection. |
+
+For a one-time test, schedule **Venue** five minutes ahead. Set a deadline tomorrow. Restart the test agent and verify the same item under **Upcoming**. Use **⋯** to reschedule, pause or choose **Run now**. Starting early consumes the one-time occurrence. Answer the agent’s question from Inbox and check the same ID in History.
+
+For a recurring test, set **Paris** to **Every minute**. Wait for one approval and leave it open through the next minute. Check **Last skipped** and pause the trigger. Approve once. Resume after completion, wait for a new item, then **Cancel trigger** and reject the second request. Removing a trigger cancels a pending one-time start or ends future repetitions. Already dispatched work continues.
+
+Work uses the same project triggers as the agent system editor. For example, with a future start and an existing agent key, the following entries belong under `triggers` in the project definition.
+
+```yaml
+venue:
+  agent: planner
+  title: Venue
+  message: Ask the owner for the venue and draft the invitation.
+  schedule: {once: "2030-01-03T09:00:00+01:00"}
+  due: "2030-01-03T12:00:00Z"
+review:
+  agent: planner
+  title: Review
+  message: Review outstanding invitations.
+  schedule: {every: week, on: [monday], at: "09:00", timezone: Europe/Paris}
+```
+
+Include the time zone offset or Z in `once`. Use whole seconds. A trigger deadline requires a titled one-time start and must follow it. Keep the same trigger key when editing. A consumed entry stays in the definition so reapplying it cannot repeat the run. Use a new key for a new occurrence.
 
 #### Try three assignments without Chat
 
@@ -129,13 +164,13 @@ In **Work → New work**, assign the following items to Planner before respondin
 
 Wait for three requests and restart Planner. Open Venue from Inbox and answer “Cedar Hall”. Reject Madrid and approve Paris. In **History**, confirm the invitation uses Cedar Hall and only Paris returned fresh weather. General chat should stay unchanged.
 
-The optional live check in [work_flow.mjs](../testdata/work_flow.mjs) uses a temporary database and an operator-provided Codex test fixture. It restarts the server and agent, reloads both widgets, answers at phone width and checks the execution count.
+The optional live check in [work_flow.mjs](../testdata/work_flow.mjs) uses a temporary database and an operator-provided Codex test fixture. It restarts the server and agent, reloads both widgets, answers at phone width and checks the execution count. Set `SCHEDULES=1` for the one-time and recurring browser exercise with overlapping runs, approvals and restarts.
 
 #### Client behavior
 
 Use a fresh `key` per create or accept operation and reuse it for transport retries. A changed payload with the same key returns a conflict. To track an existing input, pass its `source_id` instead of an agent or new attachments. The input reports `tracked_work_id` and `work_status` separately from delivery. New operator messages and new standalone items accept `uploads` with `filename`, `mimeType` and base64 `data` for up to 10 files totaling 25 MiB.
 
-Under `/api/projects/{id}/system`, use `GET /work?attention=1` for results and problems. Use `status=active` for unfinished work or `status=history` for past work. Use `owner` for the numeric agent ID and `timed=1` for timed waits. Pass the previous page's `next` as `before` on work and approvals or as `after` on requests. The Go client offers `WorkPage`, `RequestsPage` and `ReceiveWithFiles`. Refetch after reconnecting and on `system.interaction`, `system.work` and `system.approval`. Event payloads are change notifications. Fetch the authorized record for details.
+Under `/api/projects/{id}/system`, use `GET /work?attention=1` for results and problems. Use `status=scheduled` for planned one-time items, `status=active` for open work or `status=history` for past work. Use `owner` for the numeric agent ID and `timed=1` for timed waits. Pass the previous page's `next` as `before` on work and approvals or as `after` on requests. The Go client offers `WorkPage`, `RequestsPage` and `ReceiveWithFiles`. Refetch after reconnecting and on `system.interaction`, `system.work` and `system.approval`. Event payloads are change notifications. Fetch the authorized record for details.
 
 ### Tools and access
 
