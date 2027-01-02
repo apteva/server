@@ -46,6 +46,11 @@ const chatReminderGuide = `
 For a one-time reminder or timed follow-up in Chat, call pace with the requested delay now (one minute = sleep "60s"). Preserve the deadline on early wakes. Deliver once when due with the original parent_id. Use system_reply for a delayed answer. For reminders include data.card with type alert, title and severity info (warn for warnings, error for failures).
 Exception to ordinary tool pacing: a successful system_reply does not wake you. If confirming now, call BOTH system_reply and pace in the SAME step. Never promise a reminder without setting the timer. On wake use system_send to @owner only for an authorized follow-up after confirmation.`
 
+// Only new human chat inputs get this guidance. A decision or a wake
+// must never prompt an automatic retry of a rejected request.
+const chatReadGuide = `
+A rejection ends that request. Never retry it on your own or try another route. If this new user message explicitly requests a read again, even in identical words, make a fresh call through the normal tool under current permissions. Respect standing restrictions. A new message never grants approval or authorizes repeating a change.`
+
 // Only attach to individual inputs where @owner reaches the person chatting.
 // A shared thread can receive inputs from more than one user.
 const chatClarificationGuide = `

@@ -35,10 +35,14 @@ func (t toolRules) validateReview(r *spec.ToolReview) error {
 // An exception is local even when a project definition is copied or an
 // agent is cloned. Changing the tool contract invalidates the exception.
 func (t toolRules) binding(agent int64, tool string) string {
-	scope := []any{t.project, agent, t.kind, t.id, t.name, t.tool(tool)}
+	// Keep exact grants valid when a catalog adds the public-read classification.
+	contract := t.tool(tool)
+	contract.PublicRead = false
+	scope := []any{t.project, agent, t.kind, t.id, t.name, contract}
 	if app := t.connection; app != nil {
 		for _, def := range app.Tools {
 			if def.Name == tool {
+				def.PublicRead = false
 				scope = append(scope, app.Slug, app.BaseURL, def)
 				break
 			}
@@ -46,6 +50,8 @@ func (t toolRules) binding(agent int64, tool string) string {
 	}
 	return systemDigest(scope)
 }
+func publicBinding(binding string) string { return systemDigest([]string{"public_read", binding}) }
+
 func conversationScope(thread string) string {
 	if !isTalkThread(thread) && !strings.HasPrefix(thread, "chat-") {
 		return ""
@@ -53,7 +59,7 @@ func conversationScope(thread string) string {
 	return systemDigest(thread)
 }
 func (t *toolRules) reviewEffect(p spec.PermissionSet, agent int64, thread, tool string, args map[string]any) (string, error) {
-	t.learn = false
+	t.learn, t.rememberedID = false, ""
 	effect, err := t.effect(p, tool, args)
 	r := p.Review
 	if err != nil || r == nil || effect == "deny" {
@@ -100,7 +106,13 @@ func (t *toolRules) reviewEffect(p spec.PermissionSet, agent int64, thread, tool
 	}
 	t.learn = true
 	for _, g := range r.Remembered {
-		if g.Tool != tool || g.Binding != t.binding(agent, tool) || g.Approval == "" {
+		if g.Tool != tool || g.Approval == "" {
+			continue
+		}
+		binding := t.binding(agent, tool)
+		// Older grants have an exact contract digest. New broad grants also
+		// require the catalog to keep declaring public access.
+		if g.Binding != binding && !(g.Arguments == "" && t.tool(tool).PublicRead && g.Binding == publicBinding(binding)) {
 			continue
 		}
 		if g.Thread != "" && g.Thread != conversationScope(thread) {
@@ -115,6 +127,7 @@ func (t *toolRules) reviewEffect(p spec.PermissionSet, agent int64, thread, tool
 				continue
 			}
 		}
+		t.rememberedID = g.Approval
 		return "allow", nil
 	}
 	return "ask", nil
@@ -122,7 +135,9 @@ func (t *toolRules) reviewEffect(p spec.PermissionSet, agent int64, thread, tool
 
 func (t toolRules) describeReview(s *Server, pid string, actor interactionActor, a *spec.Approval) {
 	a.TargetKind, a.TargetID, a.Generation = t.kind, t.id, t.generation
-	a.Rememberable = t.learn && a.ReadOnly
+	tool := t.tool(a.Tool)
+	a.Rememberable = t.learn && a.ReadOnly && tool.ReadOnly && !tool.HumanApproval && !a.Truncated
+	a.AllowAnyArguments = a.Rememberable && tool.PublicRead
 	if a.Rememberable {
 		a.Binding = t.binding(actor.agent.ID, a.Tool)
 		a.ThreadScope = conversationScope(actor.thread)
@@ -141,6 +156,39 @@ func (t toolRules) describeReview(s *Server, pid string, actor interactionActor,
 	}
 	a.ReviewAgent, a.ReviewID = r.Reviewer, reviewer.ID
 	a.Advisory = r.Advisory || !a.Rememberable
+}
+
+// A request may have been queued before public_read was introduced. Recheck
+// the current manifest against the original call binding, both when offering
+// the option and when saving it. Never upgrade an existing grant.
+func (s *Server) publicReadForApproval(pid string, agent int64, a *spec.Approval) bool {
+	if !a.Rememberable || !a.ReadOnly || a.Truncated || a.Binding == "" || a.TargetID <= 0 {
+		return false
+	}
+	var rules toolRules
+	switch a.TargetKind {
+	case policyConnection:
+		var slug string
+		if s.catalog == nil || s.store.dbQueryRow("SELECT app_slug FROM connections WHERE id=?", a.TargetID).Scan(&slug) != nil {
+			return false
+		}
+		app := s.catalog.Get(slug)
+		if app == nil {
+			return false
+		}
+		rules = connectionToolRules(a.TargetID, a.Capability, app)
+	case policyApp:
+		m, err := s.loadInstallManifest(a.TargetID)
+		if err != nil {
+			return false
+		}
+		rules = appToolRules(a.TargetID, a.Capability, m)
+	default:
+		return false
+	}
+	rules.project = pid
+	tool := rules.tool(a.Tool)
+	return tool.PublicRead && tool.ReadOnly && !tool.HumanApproval && rules.binding(agent, a.Tool) == a.Binding
 }
 
 type rememberEdit struct {
@@ -166,7 +214,7 @@ func (s *Server) rememberAccess(pid string, uid int64, change accessEdit, p *spe
 	if change.ConnectionID != 0 {
 		t.kind, t.id = policyConnection, change.ConnectionID
 	}
-	if a.TargetID != t.id || a.TargetKind != t.kind {
+	if a.TargetID != t.id || a.TargetKind != t.kind || (m.AnyArguments && !s.publicReadForApproval(pid, x.SenderID, a)) {
 		return deniedRoute()
 	}
 	generation, err := s.accessGeneration(context.Background(), x.SenderID, t)
@@ -182,7 +230,9 @@ func (s *Server) rememberAccess(pid string, uid int64, change accessEdit, p *spe
 		return conflictRoute()
 	}
 	g := spec.RememberedCall{Tool: a.Tool, Binding: a.Binding, Approval: x.ID, Created: x.CreatedAt}
-	if !m.AnyArguments {
+	if m.AnyArguments {
+		g.Binding = publicBinding(a.Binding)
+	} else {
 		g.Arguments = systemDigest(visibleArguments(a.Arguments))
 	}
 	switch m.Scope {

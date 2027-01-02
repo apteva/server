@@ -14,6 +14,7 @@ import (
 type accessEdit struct {
 	Review        *spec.ToolReview `json:"review,omitempty"`
 	Remember      *rememberEdit    `json:"remember,omitempty"`
+	Revoke        string           `json:"revoke,omitempty"`
 	applyRemember bool
 	AgentID       int64  `json:"agent_id,omitempty"`
 	InstallID     int64  `json:"install_id,omitempty"`
@@ -45,7 +46,7 @@ func (s *Server) accessChange(pid string, uid int64, st *systemState, input acce
 	if len(edit.bindings) != 1 {
 		return nil, deniedRoute()
 	}
-	if (input.Review != nil || input.Remember != nil) && (helper || input.Remove) {
+	if (input.Review != nil || input.Remember != nil || input.Revoke != "") && (helper || input.Remove) {
 		return nil, deniedRoute()
 	}
 	if input.Remove {
@@ -55,7 +56,7 @@ func (s *Server) accessChange(pid string, uid int64, st *systemState, input acce
 		edit.action = "remove"
 		return edit, nil
 	}
-	if input.Review == nil && input.Remember == nil && input.Default == "" && input.Approver == "" && len(input.Rules) == 0 {
+	if input.Revoke == "" && input.Review == nil && input.Remember == nil && input.Default == "" && input.Approver == "" && len(input.Rules) == 0 {
 		return edit, nil
 	}
 	// Preserve existing grants, including inherited deny and app resource scopes.
@@ -84,6 +85,16 @@ func (s *Server) accessChange(pid string, uid int64, st *systemState, input acce
 	}
 	if p.Default == "" {
 		p.Default = "allow"
+	}
+	if input.Revoke != "" {
+		if input.Remember != nil || input.Review != nil || len(input.Rules) > 0 || input.Default != "" || input.Approver != "" || s.effectiveRoleOnProject(uid, pid) != ProjectOwner || p.Review == nil {
+			return nil, deniedRoute()
+		}
+		i := slices.IndexFunc(p.Review.Remembered, func(g spec.RememberedCall) bool { return g.Approval == input.Revoke })
+		if i < 0 {
+			return nil, conflictRoute()
+		}
+		p.Review.Remembered = slices.Delete(p.Review.Remembered, i, i+1)
 	}
 	if input.Remember != nil {
 		if input.Review != nil || len(input.Rules) > 0 || input.Default != "" || input.Approver != "" {

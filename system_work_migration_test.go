@@ -77,7 +77,7 @@ func TestMigrateLegacyWork(t *testing.T) {
 			t.Fatal(err)
 		}
 		a, err := h.s.store.lastApproval(h.pid, strings.TrimPrefix(key, "approval-")[:64])
-		if err != nil || a == nil || a.Status != status || a.Arguments["number"] != float64(i+1) || (a.UsedAt != "") != (i == 0) || (a.DecidedAt != "") != (i != 3) {
+		if err != nil || a == nil || a.Status != status || a.Arguments["number"] != float64(i+1) || a.RememberedCalls != 0 || a.LastRememberedAt != "" || (a.UsedAt != "") != (i == 0) || (a.DecidedAt != "") != (i != 3) {
 			t.Fatal(a, err)
 		}
 		for attempt := 0; attempt < 2; attempt++ {

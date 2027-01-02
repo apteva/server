@@ -38,7 +38,9 @@ CREATE TABLE IF NOT EXISTS system_approvals(
  created_at TEXT NOT NULL,
  decided_at TEXT NOT NULL DEFAULT '',
  used_at TEXT NOT NULL DEFAULT '',
- used_span TEXT NOT NULL DEFAULT ''
+ used_span TEXT NOT NULL DEFAULT '',
+ remembered_calls INTEGER NOT NULL DEFAULT 0,
+ last_remembered_at TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS system_approval_scope ON system_approvals(project_id,scope,seq);
 CREATE INDEX IF NOT EXISTS system_approval_list ON system_approvals(project_id,run_id,seq);
@@ -46,13 +48,13 @@ CREATE INDEX IF NOT EXISTS system_approval_trace ON system_approvals(project_id,
 CREATE INDEX IF NOT EXISTS system_approval_work ON system_approvals(work_id) WHERE work_id<>'';
 `
 
-const approvalColumns = `seq,id,agent_id,agent,approver,capability,tool,arguments,conversation,trace_id,work_id,status,note,decided_by,created_at,decided_at,used_at,used_span,
+const approvalColumns = `seq,id,agent_id,agent,approver,capability,tool,arguments,conversation,trace_id,work_id,status,note,decided_by,created_at,decided_at,used_at,used_span,remembered_calls,last_remembered_at,
  (SELECT json_extract(x.envelope,'$.approval') FROM system_interactions x WHERE x.id=system_approvals.id AND x.project_id=system_approvals.project_id)`
 
 func scanApproval(row interface{ Scan(...any) error }) (seq int64, a spec.ApprovalRecord, err error) {
 	var args string
 	var display sql.NullString
-	if err = row.Scan(&seq, &a.ID, &a.AgentID, &a.Agent, &a.Approver, &a.Capability, &a.Tool, &args, &a.Conversation, &a.TraceID, &a.WorkID, &a.Status, &a.Note, &a.DecidedBy, &a.CreatedAt, &a.DecidedAt, &a.UsedAt, &a.UsedSpanID, &display); err == nil && args != "" {
+	if err = row.Scan(&seq, &a.ID, &a.AgentID, &a.Agent, &a.Approver, &a.Capability, &a.Tool, &args, &a.Conversation, &a.TraceID, &a.WorkID, &a.Status, &a.Note, &a.DecidedBy, &a.CreatedAt, &a.DecidedAt, &a.UsedAt, &a.UsedSpanID, &a.RememberedCalls, &a.LastRememberedAt, &display); err == nil && args != "" {
 		err = json.Unmarshal([]byte(args), &a.Arguments)
 	}
 	if display.Valid {
@@ -84,6 +86,22 @@ func (s *Store) lastApproval(pid, scope string) (*spec.ApprovalRecord, error) {
 		return nil, nil
 	}
 	return &a, err
+}
+
+// Record admission at the gate, never a preview, decision or tool result.
+// Do not consume the one-shot token or attach unrelated calls to its span.
+func (s *Store) recordRememberedCall(ctx context.Context, pid string, agentID, generation int64, tool, id string) error {
+	// Revocation can commit while waiting for the database writer.
+	res, err := s.dbExecContext(ctx, `UPDATE system_approvals SET remembered_calls=remembered_calls+1, last_remembered_at=?
+ WHERE id=? AND project_id=? AND agent_id=? AND tool=? AND status='approved' AND run_id=''
+ AND COALESCE((SELECT generation FROM system_access_sync WHERE agent_id=system_approvals.agent_id),0)=?`, systemNow(), id, pid, agentID, tool, generation)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return errors.Join(err, deniedRoute())
+	}
+	return nil
 }
 
 // useApproval lets one call through. Only the first of two calls gets it.
@@ -198,7 +216,76 @@ func (s *Server) handleApprovals(w http.ResponseWriter, r *http.Request, pid str
 		writeRouteError(w, err)
 		return
 	}
+	rows.Close()
+	if s.effectiveRoleOnProject(uid, pid) == ProjectOwner {
+		saved := map[string]*spec.Approval{}
+		for i := range out.Approvals {
+			a := &out.Approvals[i]
+			if a.Status == spec.ApprovalApproved {
+				saved[a.ID] = &a.Approval
+			}
+		}
+		if err := s.store.savedPermissions(pid, saved); err != nil {
+			writeRouteError(w, err)
+			return
+		}
+	} else {
+		// The original approver may lack access to subsequent conversations.
+		for i := range out.Approvals {
+			out.Approvals[i].RememberedCalls = 0
+			out.Approvals[i].LastRememberedAt = ""
+		}
+	}
 	writeJSON(w, out)
+}
+
+// Decorate owner history with the current grants only. A past approval alone
+// cannot establish whether a permission has expired or been revoked.
+func (s *Store) savedPermissions(pid string, approvals map[string]*spec.Approval) error {
+	if len(approvals) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(approvals))
+	for id := range approvals {
+		ids = append(ids, id)
+	}
+	rows, err := s.dbQuery(`SELECT a.id,p.kind,p.target_id,g.value
+      FROM system_approvals a JOIN agent_tool_policies p ON p.agent_id=a.agent_id
+      JOIN json_each(p.policy,'$.review.remembered') g ON json_extract(g.value,'$.approval')=a.id
+      WHERE a.project_id=? AND a.status='approved' AND a.id IN (SELECT value FROM json_each(?))`, pid, systemJSON(ids))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, kind, raw string
+		var target int64
+		if err := rows.Scan(&id, &kind, &target, &raw); err != nil {
+			return err
+		}
+		var g spec.RememberedCall
+		if err := json.Unmarshal([]byte(raw), &g); err != nil {
+			return err
+		}
+		a := approvals[id]
+		if a == nil || a.Tool != g.Tool {
+			continue
+		}
+		scope := "project"
+		if g.Thread != "" {
+			scope = "conversation"
+		}
+		if g.Expires != "" {
+			end, err := time.Parse(time.RFC3339, g.Expires)
+			if err != nil || !time.Now().Before(end) {
+				continue
+			}
+			scope = "until"
+		}
+		a.TargetKind, a.TargetID = kind, target
+		a.SavedPermission = &spec.SavedPermission{Scope: scope, AnyArguments: g.Arguments == "", Expires: g.Expires}
+	}
+	return rows.Err()
 }
 
 // approvalAge is the time since the decision.

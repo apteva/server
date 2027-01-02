@@ -722,7 +722,7 @@ func TestChatInputGuidance(t *testing.T) {
 		in := spec.Input{Agent: "manager", Action: "receive", Key: tc.key, Title: tc.title, Message: "Remind me in a minute"}
 		oneInteraction(t, s, pid, interactionActor{user: tc.user, expectedTarget: manager.ID}, in)
 		prompt := transport.calls[len(transport.calls)-1]
-		if strings.Contains(prompt, chatReminderGuide) != tc.reminder || strings.Contains(prompt, chatConfirmationGuide) != tc.owner || strings.Contains(prompt, chatClarificationGuide) != tc.owner {
+		if strings.Contains(prompt, chatReadGuide) != tc.reminder || strings.Contains(prompt, chatReminderGuide) != tc.reminder || strings.Contains(prompt, chatConfirmationGuide) != tc.owner || strings.Contains(prompt, chatClarificationGuide) != tc.owner {
 			t.Errorf("%s: unexpected guidance: %s", tc.key, prompt)
 		}
 	}
@@ -739,7 +739,7 @@ func TestInteractionReplyGuidanceIsScopedToRequests(t *testing.T) {
 		}
 		x := oneInteraction(t, s, pid, actor, in)
 		prompt := transport.calls[len(transport.calls)-1]
-		if action != "receive" && (strings.Contains(prompt, chatReminderGuide) || strings.Contains(prompt, chatClarificationGuide)) {
+		if action != "receive" && (strings.Contains(prompt, chatReadGuide) || strings.Contains(prompt, chatReminderGuide) || strings.Contains(prompt, chatClarificationGuide)) {
 			t.Fatal("chat guidance leaked into an agent handoff")
 		}
 		if action == "send" {

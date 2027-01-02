@@ -1,7 +1,7 @@
 // Opt-in live test. Run with playwright-core and sqlite3 available. Set
 // SERVER_BIN, CORE_CMD and CHROME_BIN to absolute paths. SEED is an operator-
 // provided test executable that configures a Codex provider in TEST_CHAT_DIR.
-// Uses model allowance and one read-only public weather call. No existing project is used.
+// Set PERMISSIONS=1 to run the permission exercise instead. Uses model allowance and public weather calls. No existing project is used.
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
@@ -22,8 +22,8 @@ socket.close();
 await once(socket, "close");
 const root = await mkdtemp(join(tmpdir(), "apteva-browser-"));
 let server, browser, page;
-async function start() {
-  server = spawn(process.env.SERVER_BIN, [], {
+async function start(binary = process.env.SERVER_BIN) {
+  server = spawn(binary, [], {
     cwd: root,
     stdio: "ignore",
     env: {
@@ -63,7 +63,8 @@ async function stop() {
   }
 }
 try {
-  await start();
+  // Optional upgrade test: queue the first request with the previous server.
+  await start(process.env.PERMISSIONS ? process.env.PREVIOUS_SERVER_BIN : undefined);
   browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
   page = await (await browser.newContext({ baseURL })).newPage();
   page.setDefaultTimeout(65000);
@@ -111,7 +112,9 @@ try {
   const a = await api("/agents", {
     name: "Planner",
     project_id: project,
-    directive: "Help me plan my day and write messages. Keep it short and ask me if anything’s unclear.",
+    directive: process.env.PERMISSIONS
+      ? "Use the connected weather tool for fresh weather requests. Make one lookup per request, wait for required approval and report the temperature and observation time. If refused, stop."
+      : "Help me plan my day and write messages. Keep it short and ask me if anything’s unclear.",
     mode: "cautious",
     start: true,
     include_channels: false,
@@ -140,13 +143,18 @@ try {
   await items.first().check();
   await button("Continue to agent access").click();
   await page.getByRole("checkbox", { name: "Planner" }).check();
-  await page.getByLabel("All tools").selectOption("ask");
+  if (process.env.PERMISSIONS) await page.getByLabel("Approval preset").selectOption("learn");
+  else await page.getByLabel("All tools").selectOption("ask");
   await snap("access", true);
   await button("Review access").click();
   await button("Apply access").click();
   await page.getByText("Agent access saved.").waitFor({ timeout: 30000 });
 
-  await workFlow({
+  const flow = process.env.PERMISSIONS
+    ? async ({page,api,project,agent,executions,restart}) =>
+        (await import("./permission_review.mjs")).permissionReview(page,api,project,agent,executions,restart)
+    : workFlow;
+  await flow({
     page,
     api,
     project,

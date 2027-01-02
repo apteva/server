@@ -500,6 +500,7 @@ func (s *Server) recordApproval(agentID int64, thread string, req framework.Appr
 // rechecks the current binding independently of this presentation hint.
 func (s *Server) decisionAccess(pid string, uid int64, items []spec.Interaction) error {
 	var addresses []string
+	saved := map[string]*spec.Approval{}
 	owner := s.effectiveRoleOnProject(uid, pid) == ProjectOwner
 	for i := range items {
 		x := &items[i]
@@ -517,12 +518,20 @@ func (s *Server) decisionAccess(pid string, uid int64, items []spec.Interaction)
 		if strings.HasPrefix(x.From, helperPrefix) {
 			can = x.UserID == uid
 		}
+		if owner && x.Approval != nil {
+			if x.Approval.Status == spec.ApprovalApproved {
+				saved[x.ID] = x.Approval
+			} else if x.Approval.Status == spec.ApprovalWaiting || x.Status == "pending" {
+				x.Approval.AllowAnyArguments = s.publicReadForApproval(pid, x.SenderID, x.Approval)
+			}
+		}
 		if !owner && x.Approval != nil {
 			x.Approval.Rememberable = false
+			x.Approval.AllowAnyArguments = false
 		}
 		x.CanAnswer = &can
 	}
-	return nil
+	return s.store.savedPermissions(pid, saved)
 }
 
 // Answer history follows the same address rules as pending questions. Use
