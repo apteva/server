@@ -233,7 +233,7 @@ async function workFlow({ page, api, project, agent, restart, executions }) {
   console.log("PASS server and agent restart");
   const open = async (item) => {
     await page.goto("/work?project=" + project + "&item=" + item.id);
-    await page.locator("article > div > button[aria-expanded=true]").filter({hasText:item.title}).first().waitFor();
+    await page.getByRole("region",{name:"Work details"}).locator("h2").filter({hasText:item.title}).first().waitFor();
   };
   const fit = async () => {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
@@ -259,41 +259,49 @@ async function workFlow({ page, api, project, agent, restart, executions }) {
     .locator('a[href*="item=' + one.id + '"]')
     .first()
     .click();
-  await page.locator("article > div > button[aria-expanded=true]").filter({hasText:"Paris"}).first().waitFor();
+  await page.getByRole("region",{name:"Work details"}).locator("h2").filter({hasText:"Paris"}).first().waitFor();
   console.log("PASS dashboard widgets persisted, work link restored");
   await page.goto("/work?project=" + project);
-  await page.locator("article > div > button[aria-expanded]").filter({hasText:"Paris"}).first().waitFor();
+  await page.locator("article > button:not([aria-haspopup])").filter({hasText:"Paris"}).first().waitFor();
   assert.equal(await page.getByText("Recent approvals").count(), 0);
   assert.equal(await page.getByText("Needs you").count(), 0);
-  await button("Upcoming").click();
+  await button("Scheduled").click();
   await page.getByText("No upcoming runs.").waitFor();
-  await button("Open").click();
-  await page.locator("article > div > button[aria-expanded]").filter({hasText:"Venue"}).first().waitFor();
+  await button("Ongoing").click();
+  await page.locator("article > button:not([aria-haspopup])").filter({hasText:"Venue"}).first().waitFor();
   if (process.env.SHOTS) await page.screenshot({ path: join(process.env.SHOTS, "work.png") });
   const history = await api(sys + "/interactions?mine=1&agent_id=" + agent + "&conversation=default");
   assert.ok(!history.interactions.some((x) => ids.includes(x.work_id)));
   await page.setViewportSize({ width: 375, height: 812 });
   await open(three);
-  await page.locator("article article button").first().click();
   await page.getByLabel("Your answer").fill("Cedar Hall");
   await fit();
   await button("Send answer").click();
   await until("question cleared", async () => !(await requests()).some((x) => x.id === question.id));
   await open(two);
-  await page.locator("article article button").first().click();
   await button("Approve").waitFor();
   await fit();
   await button("Reject").click();
   await until("rejected", async () => !(await requests()).some((x) => x.id === no.id));
   assert.equal(executions(), 0);
   await open(one);
-  await page.locator("article article button").first().click();
   await button("Approve").click();
   console.log("PASS mobile work review, rejection and reply");
   await until("all finished", async () => (await items()).every((x) => ["done", "failed"].includes(x.status)));
+  // The selected item must remain open after its row moves to Completed.
+  const detail = page.getByRole("region", {name:"Work details"});
+  await detail.getByText("Result",{exact:true}).first().waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("item"),one.id);
+  const tool = detail.locator('details[class~="group/call"]').first();
+  await tool.locator("summary").click();
+  await tool.getByText("Arguments",{exact:true}).waitFor({timeout:10000});
+  assert.match(await tool.innerText(), /latitude/);
+  await tool.getByText("Result",{exact:true}).waitFor();
+  await fit();
+  console.log("PASS selected result and scoped Weather call details");
   await page.goto("/work?project=" + project + "&view=history");
-  await page.locator("article > div > button[aria-expanded]").filter({hasText:"Paris"}).first().waitFor();
-  await page.locator("article > div > button[aria-expanded]").filter({hasText:"Madrid"}).first().waitFor();
+  await page.locator("article > button:not([aria-haspopup])").filter({hasText:"Paris"}).first().waitFor();
+  await page.locator("article > button:not([aria-haspopup])").filter({hasText:"Madrid"}).first().waitFor();
   await fit();
   const all = await items();
   assert.match(all.find((x) => x.id === three.id).result, /Cedar Hall/i);
@@ -355,7 +363,7 @@ async function scheduledFlow({ page, api, project, agent, restart, executions })
     await button("Schedule work").click();
     await Promise.race([modal.waitFor({state:"hidden",timeout:10000}),
       modal.getByRole("alert").waitFor().then(async () => {throw Error(await modal.getByRole("alert").innerText())})]);
-    await button("Manage " + t.title).waitFor({timeout:10000});
+    await button("Edit schedule for " + t.title).waitFor({timeout:10000});
   }
   await schedule(once);
   await schedule(repeat);
@@ -386,12 +394,11 @@ async function scheduledFlow({ page, api, project, agent, restart, executions })
   assert.equal((await items()).length,2);
   console.log("PASS persisted approval and skipped overlapping run");
   await page.goto(work + "&view=upcoming");
-  await button("Manage Venue").click();
-  await button("Pause").click();
+  await button("Edit schedule for Venue").click();
+  await button("Pause schedule").click();
   await until("pause schedule", async () => (await slots()).some(x => x.title === "Venue" && x.paused));
   await page.setViewportSize({width:375,height:812});
   await page.goto(work + "&item=" + first);
-  await page.locator("article article button").first().click();
   await button("Approve").waitFor();
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await button("Approve").click();
@@ -408,12 +415,12 @@ async function scheduledFlow({ page, api, project, agent, restart, executions })
   assert.equal(executions(),1);
   console.log("PASS real Codex calls, mobile work approval, Inbox reply and both final results");
   await page.goto(work + "&view=upcoming");
-  await button("Manage Venue").click();
-  await button("Resume").click();
+  await button("Edit schedule for Venue").click();
+  await button("Resume schedule").click();
   await until("resumed", async () => (await slots()).some(x => x.title === "Venue" && x.next_at));
   await until("second recurring run", async () => (await items()).length === 3);
-  await button("Manage Venue").click();
-  await button("Cancel trigger").click();
+  await button("Edit schedule for Venue").click();
+  await button("Cancel schedule").click();
   await button("Confirm cancellation").click();
   await until("removed", async () => !(await slots()).some(x => x.title === "Venue"));
   const next = (await items()).find(x => !finished.some(y => x.id === y.id));

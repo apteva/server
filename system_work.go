@@ -108,6 +108,7 @@ CREATE INDEX IF NOT EXISTS system_work_history ON system_work_events(work_id,seq
 // The entries of the history of a work item.
 const (
 	workCreated   = "created"
+	workEdited    = "edited"
 	workAssigned  = "assigned"
 	workStarted   = "started"
 	workWaits     = "waiting"
@@ -257,8 +258,8 @@ func changeWork(tx *sql.Tx, pid, id string, ev workEvent, change func(*workRow) 
 	if !quiet {
 		w.UpdatedAt = systemNow()
 	}
-	if _, err = tx.Exec(`UPDATE system_work_items SET message_id=?,worker=?,worker_id=?,worker_thread=?,status=?,waiting=?,until_at=?,due=?,due_told=?,problem=?,told=?,reminded=?,reminders=?,result=?,data=?,result_files=?,updated_at=? WHERE id=?`,
-		append(w.values(), w.ID)...); err != nil {
+	if _, err = tx.Exec(`UPDATE system_work_items SET message_id=?,worker=?,worker_id=?,worker_thread=?,status=?,waiting=?,until_at=?,due=?,due_told=?,problem=?,told=?,reminded=?,reminders=?,result=?,data=?,result_files=?,updated_at=?,title=?,instructions=? WHERE id=?`,
+		append(w.values(), w.Title, w.Instructions, w.ID)...); err != nil {
 		return w, err
 	}
 	if ev.action == "" {
@@ -314,6 +315,8 @@ func (w workRow) asMessage() interactionRow {
 }
 
 type workFilter struct {
+	recent                                bool
+	search                                string
 	owner                                 int64
 	status                                string
 	timed                                 bool
@@ -393,14 +396,32 @@ func (s *Store) listWork(ctx context.Context, pid string, f workFilter) (spec.Wo
 	if f.conversation != "" {
 		where("conversation=?", f.conversation)
 	}
+	if f.search != "" {
+		where("(instr(lower(title),lower(?))>0 OR instr(lower(instructions),lower(?))>0)", f.search, f.search)
+	}
+	order := "seq DESC"
+	if f.recent {
+		order = "updated_at DESC,seq DESC"
+	}
 	if f.before != "" {
-		n, err := strconv.ParseInt(f.before, 10, 64)
+		cursor, stamp, _ := strings.Cut(f.before, "|")
+		n, err := strconv.ParseInt(cursor, 10, 64)
 		if err != nil || n <= 0 {
 			return out, invalidRoute("invalid cursor")
 		}
-		where("seq<?", n)
+		if f.recent {
+			if _, err := time.Parse(time.RFC3339Nano, stamp); err != nil {
+				return out, invalidRoute("invalid cursor")
+			}
+			where("(updated_at,seq)<(?,?)", stamp, n)
+		} else {
+			if cursor != f.before {
+				return out, invalidRoute("invalid cursor")
+			}
+			where("seq<?", n)
+		}
 	}
-	rows, err := s.dbQueryContext(ctx, query+" ORDER BY seq DESC LIMIT "+strconv.Itoa(workPerPage+1), args...)
+	rows, err := s.dbQueryContext(ctx, query+" ORDER BY "+order+" LIMIT "+strconv.Itoa(workPerPage+1), args...)
 	if err != nil {
 		return out, err
 	}
@@ -409,6 +430,9 @@ func (s *Store) listWork(ctx context.Context, pid string, f workFilter) (spec.Wo
 	for rows.Next() {
 		if len(out.Items) == workPerPage {
 			out.Next = strconv.FormatInt(last, 10)
+			if f.recent {
+				out.Next += "|" + out.Items[len(out.Items)-1].UpdatedAt
+			}
 			break
 		}
 		var waits, blocked, undelivered, progress, source string
@@ -535,11 +559,20 @@ func (s *Server) notifyWork(w workRow) {
 func (s *Server) handleSystemWork(w http.ResponseWriter, r *http.Request, pid string, uid int64) {
 	actor := interactionActor{user: uid}
 	if r.Method == http.MethodPost {
-		var in spec.WorkUpdate
+		var in struct {
+			spec.WorkUpdate
+			ExpectedUpdatedAt string `json:"expected_updated_at"`
+		}
 		if !decodeSystemUpload(w, r, &in) {
 			return
 		}
-		v, err := s.updateWork(r.Context(), pid, actor, in)
+		var v spec.WorkItem
+		var err error
+		if in.Action == "edit" {
+			v, err = s.editWork(r.Context(), pid, uid, in.WorkUpdate, in.ExpectedUpdatedAt)
+		} else {
+			v, err = s.updateWork(r.Context(), pid, actor, in.WorkUpdate)
+		}
 		if err != nil {
 			writeRouteError(w, err)
 			return
@@ -549,6 +582,12 @@ func (s *Server) handleSystemWork(w http.ResponseWriter, r *http.Request, pid st
 	}
 	q := r.URL.Query()
 	f := workFilter{showActors: true, attention: q.Get("attention") == "1", open: q.Get("open") == "1", before: q.Get("before"), id: q.Get("id"), now: actor.now()}
+	if q.Has("span") {
+		s.handleWorkCall(w, r, pid, f.id, q.Get("span"))
+		return
+	}
+	f.search = strings.TrimSpace(q.Get("search"))
+	f.recent = q.Get("order") == "recent"
 	f.status = q.Get("status")
 	f.timed = q.Get("timed") == "1"
 	if owner := q.Get("owner"); owner != "" {

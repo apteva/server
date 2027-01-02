@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -279,5 +280,113 @@ func TestWorkAssignmentApprovalScope(t *testing.T) {
 	chat, e := h.s.store.filteredInteractionHistory(t.Context(), h.pid, "", "", h.manager.ID, 1, "default")
 	if e != nil || len(chat.Interactions) != 0 {
 		t.Fatal("work leaked into chat", chat, e)
+	}
+}
+
+func TestWorkEditBeforeAssignment(t *testing.T) {
+	h := newHandoffTest(t)
+	user := interactionActor{user: 1}
+	create := spec.WorkUpdate{Action: "create", Title: "Invite", Message: "Old instructions", Due: "2035-01-03T14:06:00Z", Key: "invite"}
+	item := h.update(user, create, spec.WorkOpen)
+	draft, err := h.s.store.work(h.pid, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit := spec.WorkUpdate{Action: "edit", ID: item.ID, Title: " Venue ", Message: " Ask me for the venue. "}
+	if _, err = h.s.editWork(t.Context(), h.pid, 0, edit, item.UpdatedAt); err == nil {
+		t.Fatal("missing user")
+	}
+	if _, err = h.s.updateWork(t.Context(), h.pid, interactionActor{agent: h.files}, edit); err == nil {
+		t.Fatal("agent could edit draft")
+	}
+	updated, err := h.s.editWork(t.Context(), h.pid, 1, edit, item.UpdatedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Title != "Venue" || updated.Instructions != "Ask me for the venue." || updated.ID != item.ID || updated.Due != item.Due || updated.UpdatedAt == item.UpdatedAt || updated.OwnerID != 0 || len(updated.Events) != 2 || updated.Events[1].Action != workEdited || updated.Events[1].UserID != 1 {
+		t.Fatal(updated)
+	}
+	edit.Message = "Overwrite"
+	if _, err = h.s.editWork(t.Context(), h.pid, 1, edit, item.UpdatedAt); err == nil {
+		t.Fatal("stale edit won")
+	}
+	if got := h.update(user, create, spec.WorkOpen); got.Title != updated.Title || got.ID != item.ID {
+		t.Fatal("create retry changed work", got)
+	}
+	assign := spec.WorkUpdate{Action: "assign", ID: item.ID, Agent: "files"}
+	if err = h.s.handOver(t.Context(), h.pid, user, draft, workEvent{who: spec.Owner, user: 1}, assign); err == nil || len(h.wire.calls) != 0 || len(h.rows("receive")) != 0 {
+		t.Fatal("delivered stale version", err)
+	}
+	assigned := h.update(user, assign, spec.WorkOpen)
+	if _, err = h.s.editWork(t.Context(), h.pid, 1, edit, assigned.UpdatedAt); err == nil {
+		t.Fatal("changed assigned work")
+	}
+	if len(h.wire.calls) != 1 || !strings.Contains(h.wire.calls[0], updated.Instructions) || strings.Contains(h.wire.calls[0], item.Instructions) {
+		t.Fatal(h.wire.calls)
+	}
+}
+
+func TestWorkCallDetailsBoundToAssignment(t *testing.T) {
+	h := newHandoffTest(t)
+	user := interactionActor{user: 1}
+	one := h.update(user, spec.WorkUpdate{Action: "create", Agent: "files", Title: "Check rates"}, spec.WorkOpen)
+	two := h.update(user, spec.WorkUpdate{Action: "create", Agent: "files", Title: "Other task"}, spec.WorkOpen)
+	row, err := h.s.store.work(h.pid, one.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = h.s.store.dbExec("UPDATE system_interactions SET execution_id='exec-a' WHERE work_id=?", one.ID); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if err = h.s.store.InsertTelemetry([]TelemetryEvent{
+		activityTestEvent("call", h.files.ID, row.workerThread, "tool.call", now, `{"name":"fetch","tool_span_id":"read","execution_ids":["exec-a"],"args":{"city":"Paris"}}`),
+		activityTestEvent("result", h.files.ID, row.workerThread, "tool.result", now.Add(time.Second), `{"name":"fetch","tool_span_id":"read","execution_id":"exec-a","result":"Sunny"}`),
+		activityTestEvent("wrong", h.files.ID, "other", "tool.result", now, `{"tool_span_id":"read","execution_id":"exec-a","result":"Other"}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := h.s.store.workCall(t.Context(), row, "read")
+	if err != nil || got["result"] != "Sunny" || systemJSON(got["arguments"]) != `{"city":"Paris"}` {
+		t.Fatal(got, err)
+	}
+	other, err := h.s.store.work(h.pid, two.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err = h.s.store.workCall(t.Context(), other, "read"); err != nil || len(got) != 0 {
+		t.Fatal(got, err)
+	}
+}
+
+func TestWorkRecentSearchCursor(t *testing.T) {
+	h := newHandoffTest(t)
+	actor := interactionActor{user: 1}
+	var oldest spec.WorkItem
+	for i := 0; i <= workPerPage; i++ {
+		title := "Task " + strconv.Itoa(i)
+		x := h.update(actor, spec.WorkUpdate{Action: "create", Title: title, Key: "work-" + strconv.Itoa(i), Message: "Plan for Cedar Hall"}, spec.WorkOpen)
+		if i == 0 {
+			oldest = x
+		}
+	}
+	h.update(actor, spec.WorkUpdate{Action: "create", Title: "Other", Key: "other"}, spec.WorkOpen)
+	edit := spec.WorkUpdate{Action: "edit", ID: oldest.ID, Title: "Updated task", Message: "Plan for Cedar Hall"}
+	if _, err := h.s.editWork(t.Context(), h.pid, actor.user, edit, oldest.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	f := workFilter{recent: true, search: "cedar", status: "active"}
+	page, err := h.s.store.listWork(t.Context(), h.pid, f)
+	if err != nil || len(page.Items) != workPerPage || page.Items[0].ID != oldest.ID || page.Next == "" {
+		t.Fatalf("unexpected first page: %d items, cursor %q, err %v", len(page.Items), page.Next, err)
+	}
+	f.before = page.Next
+	last, err := h.s.store.listWork(t.Context(), h.pid, f)
+	if err != nil || len(last.Items) != 1 || last.Items[0].Title != "Task 1" || last.Next != "" {
+		t.Fatalf("unexpected second page: %+v, %v", last, err)
+	}
+	f.before = "1|bad"
+	if _, err := h.s.store.listWork(t.Context(), h.pid, f); err == nil {
+		t.Fatal("invalid recent cursor accepted")
 	}
 }

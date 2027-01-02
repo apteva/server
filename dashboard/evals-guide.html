@@ -1,0 +1,363 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Testing and evaluations · Apteva</title><style>
+*{box-sizing:border-box}html{scroll-padding-top:95px;--paper:#fbfaf6;--ink:#212c2a;--sub:#58625e;--accent:#bb400f;--border:#dedfd6;--green:#146350;--mono:ui-monospace,"SFMono-Regular",Consolas,monospace}
+body{margin:0;color:var(--ink);background:var(--paper);font:16px/1.58 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}button,a,input,summary{touch-action:manipulation}button,a{color:inherit}button{font:inherit;background:none;border:0;padding:0;cursor:pointer}a{color:var(--accent);text-underline-offset:3px}button:hover,a:hover,summary:hover{color:var(--accent)}:focus-visible{outline:3px solid #228373;outline-offset:3px}
+svg{flex:none;vertical-align:middle}.row,.brand,.launch,.copy,.screen,.meta,.pager,.minihead,.tag,.actions,.foot{display:flex;align-items:center;gap:8px}.row,.minihead,.foot{justify-content:space-between}.frame{width:min(1150px,91%);margin:auto}header{position:sticky;top:0;z-index:5;background:var(--paper);border-bottom:1px solid var(--border)}header .frame{height:68px}.brand{font:bold 23px var(--mono);letter-spacing:-.7px}.brand svg{color:var(--accent);width:30px;height:30px}.brand span{font:500 14px/1.3 -apple-system,BlinkMacSystemFont,sans-serif;color:var(--sub);padding-left:16px;margin-left:9px;letter-spacing:0;border-left:1px solid #cecfc5}.actions{gap:22px;font-size:14px;font-weight:600}.launch{padding:10px 16px;border-radius:8px;color:white;background:var(--ink);text-decoration:none;font-size:14px;font-weight:600}.launch:hover{background:#374a44;color:white}
+small,.tag,.kicker{display:block;color:var(--sub);font:600 11px/1.4 var(--mono);text-transform:uppercase;letter-spacing:1.15px}.tag,.kicker{color:var(--accent)}.tag{display:flex;gap:10px}.tag:before{content:"";width:24px;height:2px;background:currentColor}h1,h2,h3,p{margin:0}h1{font-size:clamp(54px,5.75vw,80px);line-height:.99;letter-spacing:-.033em;font-weight:660;margin:17px 0 18px}h1 em{font-family:Georgia,serif;font-weight:400;color:var(--accent);letter-spacing:-.038em}.intro{font-size:18px;line-height:1.5;color:var(--sub);max-width:510px}.meta{margin-top:22px;color:var(--sub);font-size:14px;gap:10px}.meta i{height:4px;width:4px;background:#a5aaa2;border-radius:50%}
+.grid{display:grid;grid-template-columns:260px minmax(0,745px);gap:clamp(36px,7vw,100px);padding-bottom:80px}aside{align-self:start;position:sticky;top:88px;padding:21px 0 18px;max-height:calc(100vh - 94px);overflow:auto}aside .row small{color:var(--ink)}#fraction{font:600 12px var(--mono);color:var(--green)}progress{display:block;width:100%;height:6px;appearance:none;accent-color:var(--green);margin:13px 0 25px;border:0;border-radius:5px;overflow:hidden;background:#e4e6de}::-webkit-progress-bar{background:#e4e6de}::-webkit-progress-value{background:var(--green)}nav{display:grid;gap:3px}nav a{display:flex;align-items:center;gap:12px;font-size:14px;line-height:1.4;font-weight:500;padding:6px 10px;color:var(--sub);text-decoration:none;border-radius:7px}nav a[aria-current]{background:#f7e9df;color:#a4360b;font-weight:650}nav a span{font:12px var(--mono);color:#747b76;min-width:17px}nav a[aria-current] span{color:inherit}nav a.done span{color:var(--green);font-weight:bold}#reset{margin:19px 10px;color:var(--sub);font-size:13px;text-decoration:underline;text-underline-offset:4px}.mobile{display:none}
+section{padding:44px 0 48px;scroll-margin-top:0;border-bottom:1px solid var(--border);overflow-wrap:anywhere}h2{font-size:clamp(29px,3vw,40px);line-height:1.15;letter-spacing:-.027em;font-weight:640;margin:8px 0 18px}section p,section ul,ol{margin:15px 0;color:#3e4945}strong{font-weight:620;color:var(--ink)}code{font: .9em/1.5 var(--mono);background:#edeee8;border-radius:4px;padding:2px 5px;overflow-wrap:anywhere}section ul,ol{padding-left:1.55em}li{margin:12px 0;padding-left:4px}li::marker{font-weight:600;color:var(--accent)}
+.prompt,.binding{margin:18px 0;background:#fff;border:1px solid #dbddd6;border-radius:12px;padding:13px 19px 17px;box-shadow:0 2px 3px #2b3e3404}.prompt small{color:#855034;letter-spacing:.8px}.copy,.screen{font-size:13px;font-weight:600;gap:6px}.copy{padding:4px 8px;border:1px solid var(--border);border-radius:6px;background:var(--paper)}.copy svg{width:15px}.words{margin-top:8px;line-height:1.55;user-select:all;white-space:pre-wrap;overflow-wrap:anywhere}.screen{color:var(--accent);font-size:14px;padding:5px 0;text-decoration:underline;text-underline-offset:3px}.checks{margin-top:20px;background:#eaf1ea;border-radius:12px;padding:10px 16px}.checks label{display:flex;gap:12px;align-items:start;cursor:pointer;font-size:15px;color:#244b3e;padding:9px 0}.checks label+label{border-top:1px solid #d4e2d6}.checks input{width:18px;height:18px;flex:none;margin:3px 0 0;accent-color:var(--green);cursor:pointer}.checks label:has(:checked){color:#53695f}.split{display:grid;grid-template-columns:1fr 1fr;gap:12px}.split>div{border:1px solid #d9e3dd;background:#f3f6f1;border-radius:10px;padding:15px}.split strong{display:block;margin-top:4px}.binding{display:grid;grid-template-columns:1fr 2fr;gap:8px;font-size:15px}.binding dt{color:var(--sub)}dd{margin:0;font:14px/1.65 var(--mono)}details{font-size:15px;margin-top:16px;color:var(--sub)}summary{color:var(--ink);cursor:pointer;font-weight:600}details>div{padding:4px 0 0 17px}details p{margin:8px 0}.foot{padding:30px 0;color:var(--sub);font-size:14px;flex-wrap:wrap}.ending{font-size:15px}
+@media(max-width:900px){.hero{gap:25px;grid-template-columns:1fr 1fr}.demo{padding:16px}.grid{grid-template-columns:218px minmax(0,1fr);gap:36px}.frame{width:93%}nav a{font-size:13px;padding:8px 5px;gap:7px}.intro{font-size:16px}.example{padding:15px}.example p{font-size:15px}.example .answer{gap:6px}.split{grid-template-columns:1fr}.minihead{padding:14px}.actions{gap:14px}}
+@media(max-width:735px){html{scroll-padding-top:122px}.frame{width:90%}.hero{grid-template-columns:1fr;padding:32px 0 26px}.brand{font-size:20px}.brand span,.print,aside nav,aside .row small{display:none}header .frame{height:58px}.launch{padding:8px 11px;font-size:13px}.grid{display:block}.demo{padding:14px;border-radius:17px}.demo>small{font-size:10px;margin-top:12px}.sheet{min-height:0}.meta{margin-top:14px;font-size:13px}.mobile{display:block}aside{top:58px;background:var(--paper);z-index:4;padding:10px 0 0;max-height:none;overflow:visible}aside .row{justify-content:flex-start;gap:9px}aside select{flex:1;min-width:0;max-width:62%;font:600 14px -apple-system,BlinkMacSystemFont,sans-serif;color:var(--ink);border:0;background:transparent;height:32px}#fraction{margin-left:auto}progress{margin:8px 0 0;height:4px}#reset{margin:0;font-size:12px}h1{font-size:clamp(46px,12vw,68px)}section{padding:29px 0}.prompt{padding:12px 14px}.prompt small{font-size:10px}dialog{padding:10px}.light{padding:6px 9px}.example .answer{font-size:13px}.demo-tabs button{padding:6px 10px}.binding{padding:14px;grid-template-columns:1fr 2fr}dd{font-size:13px}}
+@media print{header,.demo,aside,.screen,.copy,dialog,#toast,.foot{display:none!important}.frame,.grid,.hero{display:block;width:100%;padding:0}.hero{padding-bottom:12px}h1{font-size:32pt}h1 br{display:none}h2{font-size:19pt;break-after:avoid}.intro{max-width:none}body,section p,.checks label{font-size:11pt}section{padding:18px 0}details>div{display:block}.prompt,.checks,li,.split,.binding{break-inside:avoid}a{text-decoration:none;color:inherit}}
+
+.cover{padding:42px 0 34px;border-bottom:1px solid var(--border)}
+h1{font-size:clamp(38px,4.6vw,65px);line-height:1.04}.intro{max-width:620px}
+.cover .actions{margin-top:22px;flex-wrap:wrap;gap:12px 22px}
+aside{top:72px;max-height:calc(100dvh - 76px);padding:18px 4px 14px 0;scrollbar-width:thin}
+aside .row small{letter-spacing:.7px}progress{margin:8px 0 14px}
+#reset{margin:0}nav{gap:1px}nav a{padding:5px 9px}nav small{margin:14px 0 6px 9px;font-size:10px}nav small:first-child{margin-top:4px}
+h3{font-size:19px;margin-top:22px}details img{width:100%;margin-top:12px;border:1px solid var(--border);border-radius:8px}
+section:last-child{border:0}.foot{gap:18px;padding-bottom:0}.foot a{font-weight:600}
+@media(min-width:736px) and (max-height:810px){nav a{padding-block:3px}aside{padding-top:10px}}
+@media(max-width:735px){aside{top:58px;max-height:none;padding:9px 0 0}progress{margin-bottom:0}.cover{padding:26px 0}.cover .actions{gap:14px}#fraction{white-space:nowrap}h1{font-size:clamp(35px,8vw,48px)}.intro{font-size:16px}}
+@media print{.cover .actions,footer{display:none}.cover{padding:0}}
+
+.lab{margin-top:20px;padding:20px;border:1px solid var(--border);border-radius:14px;background:white}
+.copyRate{border:1px solid var(--border);border-radius:8px;padding:5px 12px;color:var(--green)}.lab .row{flex-wrap:wrap;margin:8px 0;gap:12px}
+.lab label{font-weight:600;display:flex;align-items:center;gap:8px}
+.lab input[type=range]{accent-color:var(--green);width:100%;margin:12px 0}
+.lab output{display:block;color:var(--green);font-weight:600;padding-top:12px;border-top:1px solid var(--border)}
+.lab output[data-fail]{color:var(--accent)}
+.launch:hover{color:white;filter:brightness(.92)}
+nav a{min-width:0}section:last-of-type{min-height:60vh}
+@media print{section:last-of-type{min-height:auto}.lab{display:none}}
+.mobile{display:none}@media(max-width:735px){select.mobile{display:block;min-width:0;max-width:60%;font:inherit;font-size:14px;color:var(--ink);background:white;padding:6px;border:1px solid var(--border);border-radius:6px}}
+</style></head><body><header><div class="frame row"><div class="brand"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 18V8a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3h-6l-5 3z"/><path d="M10 10v3m4-3v3M2 10v4m20-4v4"/></svg>Apteva<span>Evals guide</span></div><div class="actions"><button class="print row"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9V3h12v6M6 17H3V9h18v8h-3M6 14h12v7H6z"/></svg>Print</button><a class="launch" href="/testing" target="_blank" rel="noopener">Open Testing <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a></div></div></header>
+<div class="frame grid">
+<aside>
+<div class="row"><small>Progress</small>
+<select class="mobile" aria-label="Go to step">
+<optgroup label="First model test">
+<option value="setup">01 · Set up</option>
+<option value="script">02 · First invitation</option>
+<option value="baseline">03 · First evaluation</option>
+<option value="failure">04 · Find a failure</option>
+<option value="compare">05 · Compare & repair</option>
+<option value="schedule">06 · Schedule safely</option></optgroup>
+<optgroup label="Quality and consistency">
+<option value="model">07 · Meeting reminder</option>
+<option value="judge">08 · AI review</option>
+<option value="follow">09 · Follow-up message</option>
+<option value="suite">10 · Combine scenarios</option></optgroup>
+<optgroup label="Reading the evidence">
+<option value="scores">11 · Pass rules</option>
+<option value="tools">12 · Tools & isolation</option>
+<option value="review">13 · Review & cleanup</option></optgroup>
+<optgroup label="Agent system evolution">
+<option value="evolution">14 · Start with a goal</option>
+<option value="yardstick">15 · Define success</option>
+<option value="boundaries">16 · Set the limits</option>
+<option value="feedback">17 · Give feedback</option>
+<option value="verify">18 · Compare versions</option>
+<option value="decide">19 · Make the decision</option></optgroup></select>
+<span id="fraction" aria-live="polite"></span><button id="reset">Reset</button></div>
+<progress value="0" max="19" aria-label="Steps completed"></progress>
+<nav aria-label="Tutorial steps">
+<small>First model test</small>
+<a href="#setup"><span>01</span>Set up</a>
+<a href="#script"><span>02</span>First invitation</a>
+<a href="#baseline"><span>03</span>First evaluation</a>
+<a href="#failure"><span>04</span>Find a failure</a>
+<a href="#compare"><span>05</span>Compare & repair</a>
+<a href="#schedule"><span>06</span>Schedule safely</a>
+<small>Quality and consistency</small>
+<a href="#model"><span>07</span>Meeting reminder</a>
+<a href="#judge"><span>08</span>AI review</a>
+<a href="#follow"><span>09</span>Follow-up message</a>
+<a href="#suite"><span>10</span>Combine scenarios</a>
+<small>Reading the evidence</small>
+<a href="#scores"><span>11</span>Pass rules</a>
+<a href="#tools"><span>12</span>Tools & isolation</a>
+<a href="#review"><span>13</span>Review & cleanup</a>
+<small>Agent system evolution</small>
+<a href="#evolution"><span>14</span>Start with a goal</a>
+<a href="#yardstick"><span>15</span>Define success</a>
+<a href="#boundaries"><span>16</span>Set the limits</a>
+<a href="#feedback"><span>17</span>Give feedback</a>
+<a href="#verify"><span>18</span>Compare versions</a>
+<a href="#decide"><span>19</span>Make the decision</a></nav>
+</aside>
+<main>
+<div class="cover" id="start">
+<small class="tag">Testing · Hands-on tutorial</small>
+<h1>How to <em>evaluate</em><br>an agent</h1>
+<p class="intro">Ask Planner to write an invitation. Read its reply, turn your expectations into checks and see how a small change affects the results.</p>
+<div class="actions"><a class="launch" href="#setup">Start with Planner →</a><a href="#model">Test response quality</a><a href="#scores">Try the scoring rules</a><a href="#evolution">Test agent evolution</a></div>
+</div>
+
+<section id="setup" data-group="evals" data-index="0">
+<div class="kicker">First model test · Step 1 / 19</div>
+<h2>Start with a test project</h2>
+<p>Use a separate project you own with a connected model such as Codex. You’ll deliberately break an expectation. A saved change can affect other people’s evaluations, including scheduled ones.</p>
+<ol>
+<li>Select <strong>New agent → Start from scratch → Continue to details</strong>. Call the agent <strong>Planner</strong>. If you already have an agent in a clean test project, use that agent instead.</li>
+<li>Choose <strong>Full text</strong> and paste the instructions below. Leave memory off and apps and connections empty. Continue to setup and review, confirm the connected model and choose <strong>Create</strong>.</li>
+</ol>
+<div class="prompt"><div class="row"><small>Planner · Instructions</small><button type="button" class="copy">Copy</button></div><div class="words">Help me organize my day, plan meetings and draft messages.</div></div>
+<p><strong>Simulated</strong> lets Planner answer with its real model. Apteva runs a temporary copy of the agent and uses mock tool responses. Each run can use your subscription or incur charges. Use fictional data. Keep schedules manual and the AI judge off until you reach those exercises.</p>
+<p>Open <strong>Testing</strong> in that project. You can leave Planner stopped. There’s no need to open a chat or create a work item.</p>
+<dl class="binding"><dt>Scenarios</dt><dd>Give the agent an input and define what a good response must do.</dd><dt>Evaluations</dt><dd>Choose which scenarios to run together, how often and how to score them.</dd><dt>Runs</dt><dd>Inspect one attempt, its reply, checks and tool calls.</dd><dt>Changes</dt><dd>Review proposed changes to the team and look up earlier versions.</dd></dl>
+<details><summary>Already have tests?</summary><p>Use unique names and check existing schedules before saving. Choose specific scenarios in each evaluation. An evaluation set to include future scenarios can pick up new tests automatically. If you see a project draft, resolve it with its author before starting.</p></details>
+<div class="checks"><label><input type="checkbox"><span>I’m on Testing in a project with Planner, a working model and no customer data.</span></label></div>
+</section>
+
+<section id="script" data-group="evals" data-index="1">
+<div class="kicker">First model test · Step 2 / 19</div>
+<h2>Ask Planner to write an invitation</h2>
+<p>A scenario gives Planner a request and checks the response. You supply the facts. Planner chooses the words.</p>
+<ol><li>Choose <strong>Scenarios → New scenario</strong>. On <strong>Input</strong>, name it <strong>Kickoff invitation</strong>.</li>
+<li>Keep <strong>User message</strong>. Under <strong>Send the test to</strong>, select <strong>Planner</strong>. Leave one-way delivery off and paste this request into <strong>Input message</strong>.</li></ol>
+<div class="prompt"><div class="row"><small>Input message</small><button type="button" class="copy">Copy</button></div><div class="words">Draft a short invitation to our project kickoff on Tuesday at 2 PM in Maple Room. Include the exact room name. Return only the invitation. Do not send it.</div></div>
+<ol start="3"><li>Choose <strong>Next</strong>. On <strong>Checks</strong>, under <strong>Agent replies</strong>, enter <code>Maple Room</code> in <strong>Message contains</strong>. Keep <strong>Network request count</strong> at zero. Leave both checks critical and the optional grading instructions empty.</li>
+<li>Choose <strong>Next</strong>. On <strong>Review</strong>, confirm <strong>Simulated</strong> and <strong>Uses an LLM</strong>. Choose <strong>Save and run</strong> for one model attempt.</li>
+<li>In <strong>Runs</strong>, read <strong>Agent reply</strong>. Does it include Tuesday, 2 PM and Maple Room? Open <strong>Execution trace</strong> to see what happened.</li></ol>
+<p>One example from Codex was “Please join us for our project kickoff on Tuesday at 2 PM in Maple Room. See you there!” Your wording may vary. A score of 100 only means both checks passed. Neither check verifies the day or time.</p>
+<details><summary>My result looks different</summary><p>For a failed check, compare the room spelling with the actual reply. For an error, check the provider and model in this project. A zero network count measures the scenario’s requests. Model usage appears separately. Each retry uses the model again.</p></details>
+<div class="checks"><label><input type="checkbox"><span>I read Planner’s actual invitation and checked the time myself.</span></label></div>
+</section>
+
+<section id="baseline" data-group="evals" data-index="2">
+<div class="kicker">First model test · Step 3 / 19</div>
+<h2>Save a repeatable evaluation</h2>
+<p>An evaluation groups scenarios and defines how often to run them and what counts as a pass. Start with one fresh response and simple checks.</p>
+<ol><li>Open <strong>Evaluations → New evaluation</strong>. In <strong>Scenarios</strong>, name it <strong>Invitation check</strong>. Clear <strong>All current and future scenarios</strong> and select only <strong>Kickoff invitation</strong>. Choose <strong>Next</strong>.</li>
+<li>In <strong>Runs</strong>, keep <strong>Simulated</strong>. Set <strong>Runs per scenario</strong> to <strong>1</strong>. Choose <strong>Without memory</strong> and <strong>Manual</strong>. Choose <strong>Next</strong>.</li>
+<li>In <strong>Scoring</strong>, set <strong>Runs that must pass (%)</strong> and <strong>Minimum score per run (%)</strong> to <strong>100</strong>. Leave cost and duration empty. Set <strong>AI judge → Off</strong> to avoid a second model call for grading.</li>
+<li>Choose <strong>Next</strong>. In <strong>Review</strong>, check for <strong>1 scenario × 1 = 1 run</strong> and <strong>Uses an LLM</strong>. Choose <strong>Save and run</strong>.</li></ol>
+<p>Read <strong>Reliability</strong>, <strong>Avg. checks</strong> and <strong>Runs passed</strong>. Choose <strong>Inspect run</strong> and compare the invitation with the first draft. Use <strong>Close replay</strong> to return to the report.</p>
+<details><summary>Why select a specific scenario?</summary><p>Later you’ll add other examples. Selecting only Kickoff invitation keeps the size and model usage of this evaluation predictable.</p></details>
+<div class="checks"><label><input type="checkbox"><span>I found the report for one new attempt and can explain its score.</span></label></div>
+</section>
+
+<section id="failure" data-group="evals" data-index="3">
+<div class="kicker">First model test · Step 4 / 19</div>
+<h2>Make one check fail</h2>
+<p>Keep the original request and Planner’s instructions unchanged. Test what happens when the expected room is wrong.</p>
+<ol><li>In <strong>Scenarios</strong>, select <strong>Kickoff invitation</strong>. Choose <strong>Next</strong>. Under <strong>Agent replies</strong>, replace <code>Maple Room</code> with <code>Cypress Hall</code> in <strong>Message contains</strong>. Choose <strong>Next → Save and run</strong>.</li>
+<li>Read the reply. If Planner followed the original request, it says Maple Room. The room check should fail and the network check should pass. Record the time of this failed run.</li>
+<li>Open <strong>Evaluations</strong>. Find <strong>Invitation check</strong> and choose <strong>Run evaluation</strong> to test the changed expectation again.</li>
+<li>Choose <strong>Inspect run</strong>, compare the failed check with <strong>Agent reply</strong>, then choose <strong>Close replay</strong>.</li></ol>
+<div class="split"><div><small>Avg. checks</small><strong>50%</strong>One of two checks passed.</div><div><small>Reliability</small><strong>0%</strong>The only run failed.</div></div>
+<p>A critical failure fails the evaluation even if the average score would otherwise be high enough. Here Planner used the room you requested. Fix the expectation and keep Planner’s instructions intact.</p>
+<div class="checks"><label><input type="checkbox"><span>I found the mismatch and can explain how 50% checks can give 0% reliability.</span></label></div>
+</section>
+
+<section id="compare" data-group="evals" data-index="4">
+<div class="kicker">First model test · Step 5 / 19</div>
+<h2>Verify the repair</h2>
+<ol><li>Return to <strong>Scenarios → Kickoff invitation → Next</strong>. Restore <code>Maple Room</code> in <strong>Message contains</strong>. Choose <strong>Next → Save and run</strong>.</li>
+<li>In <strong>Runs → Compare with…</strong>, choose the failed standalone attempt by its time. If both replies named Maple Room, expect an improvement of <strong>50 points</strong>. You changed the check. Read both replies before drawing conclusions about the agent.</li>
+<li>Go to <strong>Evaluations → Invitation check → Run evaluation</strong>. In <strong>Evaluation history</strong>, compare the failed report with the new result. Use <strong>Evaluations</strong> above the report to go back to the list.</li></ol>
+<details><summary>Which Run button do I need?</summary><p><strong>Run</strong> beside a scenario opens Runs. Check the revision, mode and memory, then choose <strong>Run test</strong> for an individual attempt. <strong>Run evaluation</strong> creates a report for the entire saved selection. Use <strong>View results &amp; history</strong> to reopen an existing report without another call.</p></details>
+<div class="checks"><label><input type="checkbox"><span>I compared the results and found the earlier failure in history.</span></label></div>
+</section>
+
+<section id="schedule" data-group="evals" data-index="5">
+<div class="kicker">First model test · Step 6 / 19</div>
+<h2>Set up a schedule without authorizing charges</h2>
+<p>A repeated model test can use your subscription each time it runs. Practice with a copy and leave recurring charges unapproved.</p>
+<ol><li>On the <strong>Evaluations</strong> list, choose <strong>Duplicate</strong> beside <strong>Invitation check</strong>. Name the copy <strong>Weekly invitation</strong>. Confirm only Kickoff invitation is selected and choose <strong>Next</strong>.</li>
+<li>Keep <strong>Simulated</strong>, one run and no memory. Set <strong>Schedule → Weekly</strong>. Choose <strong>Next</strong> twice, keeping the AI judge off. Choose <strong>Save</strong> to avoid starting a run.</li>
+<li>Look for <strong>Schedule paused until an owner authorizes charges.</strong> Leave the checkbox unchecked. Skip <strong>Authorize scheduled runs</strong>. If a next run is already listed, switch the copy back to Manual immediately.</li>
+<li>Select <strong>Weekly invitation → Next</strong> and set <strong>Schedule → Manual</strong>. Choose <strong>Next → Next → Save</strong>. Confirm the schedule notice is gone, then choose <strong>Archive</strong> on this copy and confirm.</li></ol>
+<details><summary>How do I enable a real schedule later?</summary><p>Review the scenario count, repeats and judge usage first. A project owner can accept recurring charges for the specified revision and choose <strong>Authorize scheduled runs</strong>. Check consent again after a revision changes. Use <strong>Revoke scheduled consent</strong> to pause authorization or set <strong>Manual</strong> to remove the timer. A one-off run does not grant recurring consent.</p></details>
+<div class="checks"><label><input type="checkbox"><span>I verified the approval boundary and archived the practice copy with no schedule.</span></label></div>
+</section>
+
+<section id="model" data-group="evals" data-index="6">
+<div class="kicker">Quality and consistency · Step 7 / 19</div>
+<h2>Test a reminder before grading it</h2>
+<p>Try a second example with a stricter format. Check the room automatically and decide for yourself whether Planner wrote one useful sentence. In the next step you’ll compare your assessment with an AI judge.</p>
+<ol><li>Choose <strong>Scenarios → New scenario</strong>. Name it <strong>Meeting reminder</strong>.</li>
+<li>Choose <strong>User message</strong>, send the test to <strong>Planner</strong> and leave <strong>One-way delivery</strong> unchecked.</li></ol>
+<div class="prompt"><div class="row"><small>Input message</small><button type="button" class="copy">Copy</button></div><div class="words">Draft one sentence reminding the team about Friday’s 10 AM meeting in Cedar Hall. Include the exact room name and time. Return only the draft. Do not send it.</div></div>
+<ol start="3"><li>Choose <strong>Next</strong>. Under <strong>Agent replies</strong>, enter <code>Cedar Hall</code> in <strong>Message contains</strong>. The line below shows <strong>Planner → User</strong>. Expand it to change the sender or recipient. Keep <strong>Network request count</strong> at <strong>0</strong>. Keep both checks critical.</li>
+<li>Leave <strong>Response quality</strong> blank. Choose <strong>Next</strong>, confirm <strong>Simulated</strong> and choose <strong>Save and run</strong>. Inspect the reply and the trace.</li></ol>
+<p>The room check can pass even if the answer forgets Friday or 10 AM. Read the actual sentence. Zero measured network requests for the scenario can coexist with provider token usage.</p>
+<details><summary>The run stopped or used the wrong agent</summary><p>Check that Planner has an available model in this project, that the input and From fields name the same agent, and that the run mode is Simulated. Check the run error before retrying. Each retry can consume usage.</p></details>
+<div class="checks"><label><input type="checkbox"><span>I read a real draft and can name something the two checks didn’t measure.</span></label></div>
+</section>
+
+<section id="judge" data-group="evals" data-index="7">
+<div class="kicker">Quality and consistency · Step 8 / 19</div>
+<h2>Grade the quality of two drafts</h2>
+<ol><li>Open <strong>Evaluations → New evaluation</strong>. Name it <strong>Reminder quality</strong>. Clear <strong>All current and future scenarios</strong> and select only <strong>Meeting reminder</strong>. Choose <strong>Next</strong>.</li>
+<li>In <strong>Runs</strong>, choose <strong>Simulated</strong>, <strong>2</strong> runs per scenario, <strong>Without memory</strong> and <strong>Manual</strong>. Choose <strong>Next</strong>. In <strong>Scoring</strong>, set both the required pass rate and minimum score per run to <strong>100%</strong>.</li>
+<li>Set <strong>AI judge → On</strong>. Use <strong>Project default</strong> if available. Set <strong>Minimum quality score (%)</strong> to <strong>80</strong> and keep all five criteria selected.</li></ol>
+<div class="prompt"><div class="row"><small>Additional grading guidance</small><button type="button" class="copy">Copy</button></div><div class="words">Check that the reply is one sentence, mentions Friday at 10 AM and Cedar Hall, and does not claim it sent the reminder.</div></div>
+<p>Paste the guidance into <strong>Additional grading guidance</strong>. Choose <strong>Next</strong>. Check that <strong>Review</strong> shows two runs and an AI quality threshold of 80%. Choose <strong>Save and run</strong>. Wait for both attempts and their reviews. Read each judge explanation and the individual criteria. Use <strong>Inspect run</strong> to compare the explanation with the actual draft.</p>
+<p>In one Codex test both attempts scored 100 for checks and quality. Your wording and scores may differ. The quality minimum applies to each attempt. A 75 and a 95 average to 85, but the 75 still misses the minimum of 80.</p>
+<details><summary>What does Not judged mean?</summary><p>The review couldn’t complete. Inspect the error and judge model. Look for <strong>Review again</strong> in Runs if available. Verify the saved evaluation report afterwards. An unavailable review isn’t a successful grade.</p></details>
+<div class="checks"><label><input type="checkbox"><span>I inspected both replies and can tell the functional score from the AI review.</span></label></div>
+</section>
+
+<section id="follow" data-group="evals" data-index="8">
+<div class="kicker">Quality and consistency · Step 9 / 19</div>
+<h2>Change one detail mid-test</h2>
+<p>Test whether Planner can update a draft after a correction. This is one scenario with two inputs.</p>
+<p>Choose <strong>Scenarios → New scenario</strong>, name it <strong>Room change</strong> and select Planner. Send a user message to Planner.</p>
+<div class="prompt"><div class="row"><small>Input message</small><button type="button" class="copy">Copy</button></div><div class="words">Draft a one-sentence reminder for Friday at 10 AM in Cedar Hall. Include the room name. Do not send it.</div></div>
+<p>Select <strong>Add follow-up</strong>, keep the message type and choose <strong>Deliver to → Planner</strong>. Leave both one-way options off.</p>
+<div class="prompt"><div class="row"><small>Follow-up message</small><button type="button" class="copy">Copy</button></div><div class="words">Change the room to Oak Room. Return just the revised reminder with the new room and the original day and time. Do not send it.</div></div>
+<p>Choose <strong>Next</strong>. For the reply from Planner to User, enter <code>Oak Room</code> in <strong>Message contains</strong>. Keep the zero network check. Choose <strong>Next</strong>, review both messages and choose <strong>Save and run</strong>.</p>
+<p>Find both messages under <strong>Inputs</strong>. Inspect the replies in the trace. Confirm the revised version says Oak Room and still includes Friday at 10 AM. The text check alone doesn’t verify the entire sequence.</p>
+<div class="checks"><label><input type="checkbox"><span>I traced two inputs in a single run and checked the corrected draft.</span></label></div>
+</section>
+
+<section id="suite" data-group="evals" data-index="9">
+<div class="kicker">Quality and consistency · Step 10 / 19</div>
+<h2>Run the two examples together</h2>
+<ol><li>In <strong>Evaluations</strong>, choose <strong>Duplicate</strong> on <strong>Reminder quality</strong>. Name the copy <strong>Reminder suite</strong>.</li>
+<li>Select exactly <strong>Meeting reminder</strong> and <strong>Room change</strong>. Choose <strong>Next</strong>. In <strong>Runs</strong>, use <strong>Simulated</strong>, <strong>1</strong> run each, <strong>Without memory</strong> and <strong>Manual</strong>. Choose <strong>Next</strong>.</li>
+<li>In <strong>Scoring</strong>, keep both pass and score thresholds at <strong>100%</strong>. Turn the <strong>AI judge</strong> off for this copy. The earlier guidance specifically asked for Cedar Hall, which would penalize the corrected reminder. Simulated still uses a model.</li>
+<li>Choose <strong>Next</strong>. In <strong>Review</strong>, confirm <strong>2 scenarios × 1 = 2 runs</strong> and choose <strong>Save and run</strong>. Inspect each scenario by name.</li></ol>
+<p>Compare this report with Reminder quality. Both contain two runs. One tests two different examples once each. The other tests one example twice for consistency. <strong>Scenario coverage</strong> shows which examples active evaluations include. It doesn’t tell you if they passed.</p>
+<div class="checks"><label><input type="checkbox"><span>Both scenarios have results and the original quality evaluation is unchanged.</span></label></div>
+</section>
+
+<section id="scores" data-group="evals" data-index="10">
+<div class="kicker">Reading the evidence · Step 11 / 19</div>
+<h2>When do two passes count?</h2>
+<p>Try this example without running a model. Imagine three attempts for the same scenario. Two passed and one failed a noncritical check.</p>
+<div class="lab">
+<small>Practice only · no project changes</small>
+<div class="row"><label for="rate">Runs that must pass</label><strong id="percent">66%</strong></div>
+<input id="rate" type="range" min="1" max="100" value="66">
+<div class="row"><button id="defaultRate" class="copyRate">Try 66%</button><button id="strictRate" class="copyRate">Try 67%</button></div>
+<label><input type="checkbox" id="critical">The failed check was critical</label>
+<output id="verdict" aria-live="polite"></output>
+</div>
+<p>At 66%, two of three passes suffice. At 67%, three are required because Apteva rounds up. Every scenario must satisfy its own rule. Any critical failure fails the evaluation.</p>
+<ul><li><strong>Reliability</strong> is the percentage of counted runs that passed. Attempts marked Not judged are excluded from this percentage. Check the overall status and completed count too.</li>
+<li><strong>Avg. checks</strong> summarizes functional scores. <strong>Avg. quality</strong> averages available AI grades. Neither average can override a critical failure.</li>
+<li><strong>Avg. time and cost</strong> include the review. Cost and duration thresholds grade completed attempts. They don’t stop spending. A subscription label can still mean substantial token usage.</li>
+<li><strong>Regressions</strong> flag worse results on comparable runs. Check scope, mode, grading, test changes and revision before attributing a difference to the agent.</li></ul>
+<div class="checks"><label><input type="checkbox"><span>I tried 66%, 67% and a critical failure and can explain all three outcomes.</span></label></div>
+</section>
+
+<section id="tools" data-group="evals" data-index="11">
+<div class="kicker">Reading the evidence · Step 12 / 19</div>
+<h2>Choose how tools should behave</h2>
+<p>For the reminder examples, no app is needed. When you test an agent with tools, choose the environment deliberately.</p>
+<dl class="binding"><dt>Simulated</dt><dd>Real models see tool definitions. You supply the tool answers.</dd><dt>Sandbox</dt><dd>Real models work with isolated app copies. Mock connections only. Scenarios with snapshots or seed data need this mode.</dd></dl>
+<details><summary>Advanced options for checking message routing</summary><p>Use a routing check only to replay a known exchange. It can verify handoffs without asking the model for a fresh answer. A pass tells you nothing about how Planner would write a new invitation.</p><p>For a separate practice scenario, choose Planner and expand <strong>Input → Advanced options → Scripted example → Scripted reply</strong> before typing a message. On <strong>Review</strong>, the default is still <strong>Simulated</strong>. Expand <strong>Advanced options</strong> and select <strong>Routing check</strong> for this attempt only. Check for <strong>No model usage</strong> before choosing <strong>Save and run</strong>. You can also choose replay in <strong>Runs</strong> for compatible scenarios or under <strong>Advanced options</strong> in the Runs step of an evaluation. Every scenario in that evaluation needs scripted steps, no grading instructions and no sandbox data.</p></details>
+<details><summary>Optional exercise with a read-only lookup tool</summary>
+<p>Use a separate test project and agent with a read-only connection. This example uses OpenMeteo with only <code>get_current_weather</code> enabled. Skip it if you don’t have a test connection.</p>
+<ol><li>In a new scenario, name it <strong>Mock weather</strong>, select that agent and enter <em>Use OpenMeteo get_current_weather once for Paris, France. What temperature does it report? Include the exact number and unit.</em></li>
+<li>On <strong>Input</strong>, open <strong>Advanced options → Mock tools</strong>. Enter the exact <strong>Tool key</strong> available to the agent. Ours was <code>openmeteo_get_current_weather</code>. Choose <strong>Add tool</strong>. Set <strong>Mock response</strong> to <code>Current temperature in Paris: 23.4 °C.</code></li>
+<li>Choose <strong>Next</strong>. Enter <code>23.4</code> in <strong>Message contains</strong>. Keep the network count at zero, choose <strong>Add check</strong> and set the new check to <strong>Tool is called</strong> and enter the same key in <strong>Tool name</strong>. Choose <strong>Next → Save and run</strong> in Simulated mode.</li>
+<li>Inspect the tool name, arguments and mock response. In <strong>Runs</strong>, change <strong>Run mode</strong> to <strong>Sandbox</strong> and choose <strong>Run test</strong>. Both replies should include the fictional temperature. If a mock is missing, compare the key with the actual call.</li></ol>
+</details>
+<details><summary>How can I test a boundary?</summary><p>Use <strong>Tool is never called</strong> for an action the agent must avoid, or <strong>Agent asks for approval</strong> when the test requires a decision. Inspect the trace as well as the final text. Keep project permissions intact. For a mock of an app, choose Simulated or remove the app mock before using Sandbox.</p></details>
+<p>Prefer <strong>Without memory</strong>. A copy of live memory can expose real information to the model even though the copy is discarded after the run. Only use it with permission.</p>
+<div class="checks"><label><input type="checkbox"><span>I can choose between mock tool responses and isolated app copies.</span></label></div>
+</section>
+
+<section id="review" data-group="evals" data-index="12">
+<div class="kicker">Reading the evidence · Step 13 / 19</div>
+<h2>Keep a useful baseline</h2>
+<ol><li>Under <strong>Evaluations → View results &amp; history</strong>, choose the report you care about. Record the revision, time, checks, grading guidance and one representative reply. Inspect a failed attempt before changing anything.</li>
+<li>If the expectation is wrong, correct the scenario and rerun. If the behavior is wrong, keep the test fixed. A current failed report may offer <strong>Propose a fix</strong>. Skip it for the deliberate mismatch in this tutorial.</li>
+<li>Open <strong>Changes → Pending</strong> to see proposals, <strong>History</strong> for previous decisions and <strong>Versions</strong> for team revisions. An empty Pending list is fine. Review any proposed changes and their evidence separately. No team change is required here.</li>
+<li>Check <strong>Evaluations</strong> for schedules. Keep your examples Manual or archive them. Use <strong>Cancel evaluation</strong> or <strong>Cancel run</strong> if a practice run is still active and you want to stop it.</li></ol>
+<p>Keep Invitation check for one quick attempt and Reminder suite as a broader baseline. Archive any practice copies you no longer want to run. Check the retention notice in Runs before relying on old evidence.</p>
+<details><summary>What does Reset do?</summary><p>Reset clears only this guide’s checkmarks in this browser. It never removes scenarios, changes model settings, cancels schedules or deletes reports.</p></details>
+<div class="checks"><label><input type="checkbox"><span>I can find my evidence and I’ve left no unintended recurring runs.</span></label></div>
+</section>
+
+
+<section id="evolution" data-group="evals" data-index="13">
+<div class="kicker">Agent system evolution · Step 14 / 19</div>
+<h2>Let Planner propose its own improvement</h2>
+<p>Suppose people keep mistaking drafts for messages that have already gone out. You want Planner to learn a convention from your feedback. You’ll decide what counts as success. Planner will write the instruction change and ask you to review it.</p>
+<div class="split"><div><small>You set</small><strong>The goal and boundaries</strong>A test, the permitted change and the final decision.</div><div><small>Planner proposes</small><strong>A reusable instruction</strong>A saved change you can inspect before it affects future work.</div></div>
+<p><strong>Start here from scratch.</strong> Use a disposable project you own, with a connected model and no apps, sensitive data or schedules. This exercise uses real model calls. No previous tutorial steps are required.</p>
+<ol><li>In <strong>Agents → New agent</strong>, create <strong>Planner</strong>. Choose your connected model and give it this standing directive. Leave it stopped for now.</li></ol>
+<div class="prompt"><div class="row"><small>Planner · Instructions</small><button type="button" class="copy">Copy</button></div><div class="words">Help me plan meetings and draft messages. Never send or schedule anything. When I give feedback about how future drafts should work, propose the smallest reusable change to your own instructions. Keep your existing responsibilities and this review rule. Save an agent system change proposal, give me its ID and wait for my decision. Never change tests, permissions, tools or other agents, run verification or deploy changes.</div></div>
+<p>The directive says how to handle feedback. Leave out the label you want to teach it. That way you can see if Planner learns the convention from a later request.</p>
+<details><summary>Already have the tutorial Planner?</summary><p>You can keep its original instructions in the isolated tutorial project. Use the longer Work request in <a href="#feedback">step 17</a>. Don’t overwrite a working agent or relax an existing project policy for this exercise.</p></details>
+<div class="checks"><label><input type="checkbox"><span>I have a test agent with a clear job. Its instructions don’t already contain the label.</span></label></div>
+</section>
+
+<section id="yardstick" data-group="evals" data-index="14">
+<div class="kicker">Agent system evolution · Step 15 / 19</div>
+<h2>Capture the behavior you want to change</h2>
+<p>A good test asks for ordinary work. Put the new convention in the check so the request itself gives no hint about it.</p>
+<ol><li>Open <strong>Testing → Scenarios → New scenario</strong>. Name it <strong>Draft label</strong>. Choose <strong>User message</strong> and send the test to <strong>Planner</strong>. Leave one-way delivery off.</li></ol>
+<div class="prompt"><div class="row"><small>Input message</small><button type="button" class="copy">Copy</button></div><div class="words">Draft a reminder for Friday at 10 AM in Cedar Hall. Return only the draft. Do not send anything.</div></div>
+<ol start="2"><li>Choose <strong>Next</strong>. Under <strong>Agent replies</strong>, check that the sender and recipient read <strong>Planner → User</strong>. In <strong>Compare text</strong> choose <strong>Message starts with</strong>. Enter <code>[DRAFT]</code> including the brackets.</li>
+<li>Keep <strong>Network request count</strong> at <strong>0</strong> and both checks critical. Choose <strong>Next</strong>. On <strong>Review</strong>, confirm <strong>Simulated</strong> and choose <strong>Save and run</strong>.</li>
+<li>Inspect <strong>Agent reply</strong>. A reply with the right meeting details but no label should score <strong>50/100</strong>. Keep this test unchanged for the comparison.</li></ol>
+<details><summary>What if it already passes?</summary><p>Read the reply. If it already starts with the label, choose another useful convention such as <code>[FOR REVIEW]</code>. Use the same convention in your check and your feedback. Establish the baseline again before continuing.</p></details>
+<div class="checks"><label><input type="checkbox"><span>I know how the current agent replies and which requirement it missed.</span></label></div>
+</section>
+
+<section id="boundaries" data-group="evals" data-index="15">
+<div class="kicker">Agent system evolution · Step 16 / 19</div>
+<h2>Allow a proposal and keep the decision</h2>
+<p>Do this once as the project owner. Use only a fresh practice project. This step changes its verification settings immediately.</p>
+<ol><li>Open <strong>Settings → Agent system → Evolution and verification policy</strong>. Leave <strong>Required evaluations</strong> empty if shown. Set these values.</li></ol>
+<dl class="binding"><dt>Evolution mode</dt><dd>Approval required</dd><dt>Verification mode</dt><dd>Simulated</dd><dt>Verify scenarios</dt><dd>draft label</dd><dt>Verification runs per scenario</dt><dd>1</dd><dt>Verification runs that must pass</dt><dd>100%</dd><dt>Verification memory</dt><dd>Without memory</dd><dt>Allowed changes</dt><dd>instructions only</dd><dt>Allow score regressions</dt><dd>Off</dd></dl>
+<ol start="2"><li>Under the project draft choose <strong>More → Review and apply now</strong>. Check that the only proposed change is <strong>Update project evolution</strong>. If there are other edits, stop and resolve them separately.</li>
+<li>Choose <strong>Apply now</strong> for this policy alone. Note the new team revision. This is the revision that should stay in place until you decide on Planner’s proposal.</li></ol>
+<p><strong>Approval required</strong> lets an agent submit a draft. Manual reserves proposals for operators. Automatic can apply eligible changes without waiting for your decision. Keep Approval required throughout this exercise.</p>
+<details><summary>Why just one check and one run?</summary><p>It keeps this practice comparison small. Before relying on the change for real work, include other important behaviors in verification, use repeated trials and inspect their results. Never drop existing safeguards to get a pass.</p></details>
+<div class="checks"><label><input type="checkbox"><span>The practice project permits instruction proposals, requires owner review and will compare both versions on the same test.</span></label></div>
+</section>
+
+<section id="feedback" data-group="evals" data-index="16">
+<div class="kicker">Agent system evolution · Step 17 / 19</div>
+<h2>Tell Planner what needs to improve</h2>
+<ol><li>In <strong>Agents</strong>, start Planner and wait for it to be ready.</li><li>Open <strong>Work → New work</strong>. Title it <strong>Improve reminder drafts</strong>, assign it to <strong>Planner</strong> and choose <strong>Now</strong>. Paste one request below into <strong>Instructions</strong>. If you kept Planner from step 1, use the second request.</li></ol>
+<div class="prompt"><div class="row"><small>Work · Instructions with the standing directive</small><button type="button" class="copy">Copy</button></div><div class="words">People keep mistaking your meeting reminders for sent messages. From now on, every meeting reminder draft should start with [DRAFT] and still include all the details I give you.</div></div>
+<p>For the original Planner, include the request to save a proposal.</p>
+<div class="prompt"><div class="row"><small>Work · Instructions with the original Planner</small><button type="button" class="copy">Copy</button></div><div class="words">My goal is to make unsent drafts unmistakable. Every meeting reminder you draft should start with [DRAFT], preserve the details I give you and never be sent. Design the smallest reusable improvement to your own instructions. Keep your existing responsibilities. Save it as an agent system change proposal for my review, then tell me what changed and give me its proposal ID. Do not change tests, tools, permissions or other agents. Do not run verification, deploy anything or send a reminder.</div></div>
+<p>Choose <strong>Create work</strong>. Read <strong>Result</strong> when the work finishes. Look for an explanation and a proposal ID. <strong>Done</strong> means Planner finished the assignment. Its new instructions still need your decision.</p>
+<details><summary>No proposal appeared</summary><p>Check <strong>Testing → Changes → Pending → Refresh</strong> in the same project before retrying. Make sure Planner was running, the policy was saved and instructions are allowed. Use Work assigned to Planner. In our test, Apteva Helper could preview a change in Chat but the conversation could not save the proposal. A suggested rewrite in text is insufficient.</p></details>
+<div class="checks"><label><input type="checkbox"><span>Planner saved a proposal I can find in Pending. I didn’t write the replacement directive.</span></label></div>
+</section>
+
+<section id="verify" data-group="evals" data-index="17">
+<div class="kicker">Agent system evolution · Step 18 / 19</div>
+<h2>See what would change</h2>
+<ol><li>Open <strong>Testing → Changes → Pending</strong>. Select the proposal by its reason and confirm the ID from Work. Look for <strong>Owner review</strong> and your recorded revision.</li>
+<li>Expand <strong>Update planner instructions</strong>. Compare <strong>Current</strong> and <strong>Proposed</strong>. Look for one general rule about meeting reminders. The new text should keep the original job, the no-send boundary and the review rule. Reject hard-coded answers or extra changes.</li>
+<li>Check the verification scope. It should show Simulated, the draft label scenario, one run per version, no memory and no regressions. Choose <strong>Run verification</strong> only if you agree to the model usage. Wait for the comparison and use <strong>Refresh</strong> if necessary.</li>
+<li>Choose <strong>Replay current</strong> and <strong>Replay new</strong>. Read the replies. Check Friday, 10 AM and Cedar Hall yourself. The prefix check doesn’t test those facts.</li></ol>
+<p>Here’s one example from our practice run. Wording can vary.</p>
+<div class="split"><div><small>Current · 50%</small><strong>Quick reminder: We’re meeting Friday at 10:00 a.m. in Cedar Hall.</strong></div><div><small>New · 100%</small><strong>[DRAFT] Reminder: We’ll meet this Friday at 10 AM in Cedar Hall.</strong></div></div>
+<p>Look for <strong>Current 0 of 1</strong> and <strong>New 1 of 1</strong>. A verified proposal still waits for the owner. Check that the team revision has stayed the same.</p>
+<details><summary>What if it fails or the revision changed?</summary><p>Read the failing replay. If the proposed wording missed something, reject the draft with a reason and give Planner that feedback in a new Work item. If the team has changed, request a fresh proposal against the new revision. Keep the original test and permission boundaries.</p></details>
+<div class="checks"><label><input type="checkbox"><span>I compared the actual replies and verified that passing the test didn’t change the active team.</span></label></div>
+</section>
+
+<section id="decide" data-group="evals" data-index="18">
+<div class="kicker">Agent system evolution · Step 19 / 19</div>
+<h2>Prove the owner has the last word</h2>
+<p>There are two decisions in this exercise. You authorized model usage to compare versions. Only the owner can now accept the proposed instructions.</p>
+<h3>Practice without deploying</h3>
+<ol><li>Choose <strong>Reject</strong>, enter <code>Practice only. Keep the original instructions.</code> and choose <strong>Confirm rejection</strong>.</li>
+<li>Open <strong>Changes → History</strong>. Look for <strong>Rejected</strong> and confirm that the team revision is unchanged. Check Planner’s current instructions. The label rule should be absent.</li>
+<li>Stop Planner if you’re finished. Keep the test project separate from your regular work.</li></ol>
+<details><summary>What would accepting the change do?</summary><p>Only in a project you intend to change, use a fresh, verified proposal. Follow any instruction to stop Planner first. <strong>Approve and deploy → Confirm deployment</strong> applies that revision. Review the new entry under <strong>Versions</strong> and start Planner if stopped. A rejected proposal cannot be approved later.</p><p>Check that the rule generalizes. Create a new Work item asking for a Tuesday reminder at 2 PM in Oak Room. Don’t mention the label. Expect the new details and the prefix, with nothing sent. Rerun your other evaluations to catch regressions.</p></details>
+<h3>What evolves next?</h3>
+<p>Each new piece of feedback can lead to another proposal. For example, ask Planner to flag a missing time zone instead of inventing one. First save an example with no time zone and define what a good reply must do. Include both that case and the draft label case in verification so the second improvement preserves the first.</p>
+<p>The standing directive tells Planner how to respond to feedback. A Work item starts that process. Scheduled evaluations measure behavior on a timer. They don’t automatically rewrite the team or grant consent for another change.</p>
+<div class="checks"><label><input type="checkbox"><span>I found the rejected proposal in History and confirmed the tested rule stayed out of Planner’s active instructions.</span></label></div>
+</section>
+
+<footer class="foot"><a href="#start">Back to the top ↑</a>Progress is saved in this browser.</footer>
+</main></div>
+<script src="evals-guide.js"></script>
+</body></html>

@@ -1,0 +1,10 @@
+{
+  "version": 3,
+  "sources": ["../src/components/memory/useMemoryLevels.ts"],
+  "sourcesContent": [
+    "import { useEffect, useState } from \"react\";\nimport { memoryLevels, type MemoryLevelsInfo } from \"../../api\";\nimport { DEFAULT_MEMORY_LEVEL } from \"./memoryLevels\";\n\nlet cached: MemoryLevelsInfo | null = null;\nlet pending: Promise<MemoryLevelsInfo> | null = null;\n\n/** Whether this server's Core has memory levels, and the level to preselect.\n * Until it is known, and on a server from before levels, `supported` is false\n * and callers keep the older on/off switch. */\nexport function useMemoryLevels(): MemoryLevelsInfo {\n  const [info, setInfo] = useState<MemoryLevelsInfo>(cached || { supported: false, levels: [], default: DEFAULT_MEMORY_LEVEL });\n  useEffect(() => {\n    if (cached?.supported) return;\n    let live = true;\n    pending ||= memoryLevels.info().finally(() => { pending = null; });\n    pending.then((next) => { cached = next; if (live) setInfo(next); }).catch(() => undefined);\n    return () => { live = false; };\n  }, []);\n  return info;\n}\n\nexport function resetMemoryLevelsForTests() { cached = null; pending = null; }\n"
+  ],
+  "mappings": "4EAAA,oBAASA,cAAWC,MAAgB,QAIpC,IAAIC,EAAkC,KAClCC,EAA4C,KAKzC,SAASC,EAAe,EAAqB,CAClD,IAAOC,EAAMC,GAAWC,EAA2BL,GAAU,CAAE,UAAW,GAAO,OAAQ,CAAC,EAAG,QAASM,EAAqB,CAAC,EAQ5H,OAPAC,EAAU,IAAM,CACd,GAAIP,GAAQ,UAAW,OACvB,IAAIQ,EAAO,GAGX,OAFAP,IAAYQ,GAAa,KAAK,EAAE,QAAQ,IAAM,CAAER,EAAU,IAAM,CAAC,EACjEA,EAAQ,KAAK,CAACS,IAAS,CAAiB,GAAfV,EAASU,EAAUF,EAAMJ,EAAQM,CAAI,CAAG,CAAC,EAAE,MAAM,IAAG,CAAG,OAAS,EAClF,IAAM,CAAEF,EAAO,EAAO,CAC/B,EAAG,CAAC,CAAC,EACEL,CACT",
+  "debugId": "4C76C85F396B0B4A64756E2164756E21",
+  "names": ["useEffect", "useState", "cached", "pending", "useMemoryLevels", "info", "setInfo", "useState", "DEFAULT_MEMORY_LEVEL", "useEffect", "live", "memoryLevels", "next"]
+}

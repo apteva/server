@@ -371,7 +371,17 @@ func (s *Store) filteredInteractionHistory(ctx context.Context, pid, trace, befo
 	// Operator chat includes compact activity on reload. Only expanded traces
 	// need the event lifecycle. Never attribute a call by name or proximity.
 	if trace != "" || operator > 0 {
-		if e = s.attachInteractionSteps(ctx, pid, out.Interactions, agent, trace != "", operator); e != nil {
+		// Include phase timing in a signed-in viewer's expanded work trace.
+		phasesFor := operator
+		if trace != "" && phasesFor == 0 {
+			for _, x := range out.Interactions {
+				if x.WorkID != "" {
+					phasesFor = helperViewer(viewer)
+					break
+				}
+			}
+		}
+		if e = s.attachInteractionSteps(ctx, pid, out.Interactions, agent, trace != "", phasesFor); e != nil {
 			return out, e
 		}
 	}

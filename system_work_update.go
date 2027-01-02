@@ -14,6 +14,44 @@ import (
 	spec "github.com/apteva/app-sdk/agentsystem"
 )
 
+// Only the project UI can revise a draft. Delivered messages, approvals and
+// trigger definitions must never silently acquire different instructions.
+func (s *Server) editWork(ctx context.Context, pid string, uid int64, in spec.WorkUpdate, expected string) (spec.WorkItem, error) {
+	var none spec.WorkItem
+	if uid <= 0 {
+		return none, deniedRoute()
+	}
+	title, instructions := strings.TrimSpace(in.Title), strings.TrimSpace(in.Message)
+	if in.ID == "" || expected == "" || title == "" || len(title) > maxTitle || len(instructions) > 32768 {
+		return none, invalidRoute("editing work requires its id, current version, a valid title and up to 32768 bytes of instructions")
+	}
+	if in.Agent != "" || in.Key != "" || in.SourceID != "" || in.Parent != "" || in.Due != "" || in.Until != "" || in.Reason != "" || in.Done != 0 || in.Total != 0 || len(in.Uploads) != 0 {
+		return none, invalidRoute("edit only changes the title and instructions")
+	}
+	if instructions == "" {
+		instructions = title
+	}
+	ev := workEvent{action: workEdited, who: spec.Owner, user: uid, at: time.Now().UTC()}
+	w, err := s.store.changeWork(pid, in.ID, ev, func(v *workRow) error {
+		if v.run != "" || v.InstallID != 0 || v.Requester != spec.User || v.Status != spec.WorkOpen || v.OwnerID != 0 || v.Owner != "" || v.message != "" || v.Trigger != "" {
+			return routeError{409, "only unassigned drafts can be edited"}
+		}
+		if v.UpdatedAt != expected {
+			return routeError{409, "This work has changed. Reopen the editor to see the latest version."}
+		}
+		if v.Title == title && v.Instructions == instructions {
+			return invalidRoute("the title and instructions are unchanged")
+		}
+		v.Title, v.Instructions = title, instructions
+		return nil
+	})
+	if err != nil {
+		return none, err
+	}
+	s.notifyWork(w)
+	return s.workItem(ctx, pid, interactionActor{user: uid}, w.ID)
+}
+
 // updateWork changes one work item, or creates one. Whoever does the work
 // changes its own part. A person, an app or another agent changes what they
 // asked for.
@@ -369,7 +407,8 @@ func (s *Server) handOver(ctx context.Context, pid string, actor interactionActo
 	row.then = func(tx *sql.Tx) error {
 		var err error
 		assigned, err = changeWork(tx, pid, w.ID, ev, func(v *workRow) error {
-			if v.OwnerID != w.OwnerID || v.message != w.message {
+			// Do not queue a stale brief if an edit won the race with assignment.
+			if v.OwnerID != w.OwnerID || v.message != w.message || v.Title != w.Title || v.Instructions != w.Instructions {
 				return conflictRoute()
 			}
 			if in.Action == "assign" && w.OwnerID != 0 {
