@@ -391,6 +391,15 @@ func (s *Server) ensureAgentDefaultProvider(inst *Agent, pool []ProviderInfo) (s
 	return effectiveDefault, nil
 }
 
+func corePortInUse(err error, port int) bool {
+	var exit *coreStartExitError
+	if port <= 0 || !errors.As(err, &exit) || exit.exitCode != 1 {
+		return false
+	}
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	return strings.Contains(exit.stderr, "core API listen failed on "+addr+": listen tcp "+addr+": bind: address already in use")
+}
+
 func (s *Server) startManagedAgent(inst *Agent, providerEnv map[string]string, pool []ProviderInfo, channelConfigs ...ChannelConfig) (_ coreRuntimeInfo, err error) {
 	agentID := inst.ID
 	defer func() { s.agents.noteStartResult(agentID, err) }()
@@ -423,15 +432,30 @@ func (s *Server) startManagedAgent(inst *Agent, providerEnv map[string]string, p
 	if _, err := s.ensureAgentDefaultProvider(inst, pool); err != nil {
 		return coreRuntimeInfo{}, err
 	}
-	if err := s.agents.Start(inst, providerEnv, s.port, pool, s.instanceSecret, channelConfigs...); err != nil {
-		return coreRuntimeInfo{}, err
-	}
-	info, err := s.syncAgentRuntime(inst, agentRuntimeStartupTimeout, false)
-	if err != nil {
+	// Another process can claim a loopback port between allocation and Core's
+	// listen. Retry only after this child has exited with that exact bind error,
+	// before it could accept work. Never replay a timeout or a failed sync.
+	var info coreRuntimeInfo
+	for attempt := 1; ; attempt++ {
+		if err := s.agents.Start(inst, providerEnv, s.port, pool, s.instanceSecret, channelConfigs...); err != nil {
+			return coreRuntimeInfo{}, err
+		}
+		info, err = s.syncAgentRuntime(inst, agentRuntimeStartupTimeout, false)
+		if err == nil {
+			break
+		}
+		retry := attempt < 3 && corePortInUse(err, inst.Port)
 		s.abandonUnsyncedAgentRuntime(inst)
-		return coreRuntimeInfo{}, err
+		if !retry {
+			return coreRuntimeInfo{}, err
+		}
+		log.Printf("[SPAWN] core port in use for agent=%d, allocating another (attempt %d)", agentID, attempt+1)
 	}
 	s.agentActivity(nil, inst, "started", "", 0)
+	select {
+	case s.agentStarted <- struct{}{}:
+	default:
+	}
 	return info, nil
 }
 

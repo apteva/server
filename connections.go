@@ -649,6 +649,7 @@ func (s *Store) CreateConnectionExt(in ConnectionInput) (*Connection, error) {
 		  AND other.is_primary = 1 AND other.id != ?
 	)`, id, in.UserID, in.ProjectID, in.AppSlug, id)
 
+	s.recordSystemChange(in.ProjectID, in.UserID, "Connected integration")
 	return &Connection{
 		ID: id, UserID: in.UserID, AppSlug: in.AppSlug, AppName: in.AppName, Name: in.Name,
 		AuthType: in.AuthType, Status: in.Status, Source: in.Source, ProviderID: in.ProviderID,
@@ -727,7 +728,15 @@ func (s *Store) GetConnection(userID, connID int64) (*Connection, string, error)
 
 // UpdateConnectionStatus flips a connection's status (pending → active → failed).
 func (s *Store) UpdateConnectionStatus(connID int64, status string) error {
-	_, err := s.dbExec("UPDATE connections SET status = ? WHERE id = ?", status, connID)
+	var project string
+	var user int64
+	err := s.dbQueryRow("UPDATE connections SET status = ? WHERE id = ? AND status<>? RETURNING COALESCE(project_id,''), user_id", status, connID, status).Scan(&project, &user)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err == nil {
+		s.recordSystemChange(project, user, "Changed integration status")
+	}
 	return err
 }
 
@@ -803,7 +812,14 @@ func (s *Store) UpdateMCPServerEnv(serverID int64, encryptedEnv string) error {
 }
 
 func (s *Store) DeleteConnection(userID, connID int64) error {
-	_, err := s.dbExec("DELETE FROM connections WHERE id = ? AND user_id = ?", connID, userID)
+	var project string
+	err := s.dbQueryRow("DELETE FROM connections WHERE id = ? AND user_id = ? RETURNING COALESCE(project_id,'')", connID, userID).Scan(&project)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err == nil {
+		s.recordSystemChange(project, userID, "Disconnected integration")
+	}
 	return err
 }
 
@@ -2333,10 +2349,12 @@ func executeIntegrationToolOnce(app *AppTemplate, tool *AppToolDef, credentials 
 	} else if tool.MCPTool != "" {
 		args := buildAuthBodyParams(app.Auth.BodyParams, credentials)
 		properties, _ := tool.InputSchema["properties"].(map[string]any)
-		for name := range properties {
-			value, present := input[name]
+		// A definition can leave the inputs of a tool to its server.
+		open := tool.InputSchema["additionalProperties"] == true
+		for name, value := range input {
+			_, listed := properties[name]
 			_, reserved := app.Auth.BodyParams[name]
-			if present && !reserved {
+			if (listed || open && !strings.HasPrefix(name, "_")) && !reserved {
 				args[name] = value
 			}
 		}
@@ -3578,6 +3596,7 @@ func (s *Server) handleRenameConnection(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	conn.Name = name
+	s.store.recordSystemChange(conn.ProjectID, userID, "Renamed integration")
 	writeJSON(w, conn)
 }
 
@@ -3955,25 +3974,9 @@ func (s *Server) handleCreateScopedMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validate every tool name against the app template. Accept bare
-	// names, canonical-MCP-prefixed names (for this specific connection),
-	// and the legacy app-slug-prefixed form. The agent might emit any of
-	// these depending on how it discovered the tool.
-	canonPrefix := s.store.CanonicalMCPNameForConnection(conn.ID)
-	valid := make(map[string]bool, len(app.Tools)*3)
-	for _, t := range app.Tools {
-		valid[t.Name] = true
-		valid[canonPrefix+"_"+t.Name] = true
-		valid[conn.AppSlug+"_"+t.Name] = true
-	}
-	var bad []string
-	for _, name := range body.AllowedTools {
-		if !valid[name] {
-			bad = append(bad, name)
-		}
-	}
-	if len(bad) > 0 {
-		http.Error(w, "unknown tool name(s): "+strings.Join(bad, ", "), http.StatusBadRequest)
+	body.AllowedTools, err = toolNamesForIntegration(app, s.store.CanonicalMCPNameForConnection(conn.ID)).selection(body.AllowedTools)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 

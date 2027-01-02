@@ -2,11 +2,11 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"sort"
@@ -264,17 +264,8 @@ func (s *Server) applyOrdinaryAgentMCPServersLocked(agent *Agent, port int, curr
 	running = port > 0
 	if changed {
 		if running {
-			body, _ := json.Marshal(map[string]any{"mcp_servers": mcpMapsAsAny(next)})
-			url := fmt.Sprintf("http://127.0.0.1:%d/config", port)
-			resp, requestErr := s.coreDoWithBootWait(agent.ID, http.MethodPut, url, body,
-				s.agents.GetCoreAPIKey(agent.ID), http.Header{"Content-Type": []string{"application/json"}})
-			if requestErr != nil {
-				return changed, false, true, requestErr
-			}
-			defer resp.Body.Close()
-			if resp.StatusCode/100 != 2 {
-				raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-				return changed, false, true, fmt.Errorf("core config HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+			if err := s.putRunningAgentMCPs(context.Background(), agent.ID, port, next, 0); err != nil {
+				return changed, false, true, err
 			}
 		} else if err := s.writeStoppedConfigAtomic(agent.ID, func(cfg map[string]any) error {
 			cfg["mcp_servers"] = mcpMapsAsAny(next)

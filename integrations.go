@@ -622,6 +622,7 @@ type OAuthTokenCall struct {
 }
 
 type AppToolDef struct {
+	PublicRead  bool              `json:"public_read,omitempty"`
 	Name        string            `json:"name"`
 	Description string            `json:"description"`
 	Method      string            `json:"method"`

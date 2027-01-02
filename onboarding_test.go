@@ -130,17 +130,16 @@ func TestOnboardingPreparationStatusHidesLogs(t *testing.T) {
 	s := newTestServer(t)
 	m := sdk.Manifest{Name: defaultConversationsApp, Version: "1.0.0"}
 	id := seedRunningInstall(t, s, m.Name, "", m, nil)
-	for _, tc := range []struct{ status, log, want string }{
-		{"pending", "Downloading prebuilt app…", "Downloading Conversations…"},
-		{"pending", "Cloning private-repo-with-credentials…", "Fetching Conversations…"},
-		{"error", "secret internal failure", "Workspace preparation needs a retry"},
-		{"running", "", "Your workspace is ready"},
-	} {
-		if _, err := s.store.db.Exec("UPDATE app_installs SET status=?, status_message=? WHERE id=?", tc.status, tc.log, id); err != nil {
+	ensureTestAdmin(t, s)
+	if _, err := s.store.CreateProject(1, "Chat", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []string{"pending", "error", "running"} {
+		if _, err := s.store.db.Exec("UPDATE app_installs SET status=?,status_message='internal log' WHERE id=?", status, id); err != nil {
 			t.Fatal(err)
 		}
-		if got := s.interfacePreparationStatus(); got["message"] != tc.want {
-			t.Fatalf("%+v", got)
+		if got := systemJSON(onboardingStatus(t, s, 1)["workspace_preparation"]); got != `{"status":"ready"}` {
+			t.Fatal(got)
 		}
 	}
 }

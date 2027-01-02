@@ -1,0 +1,142 @@
+--- a/apteva.go
++++ b/apteva.go
+@@ -7,0 +8 @@
++	"io"
+@@ -8,0 +10,2 @@
++	"os"
++	"path/filepath"
+@@ -10,0 +14 @@
++	"unicode/utf8"
+@@ -23,0 +28,8 @@
++	for _, key := range []string{"parallel", "conversation_names", "effort", "event_checks", "budget_cost"} {
++		r.Features[key] = spec.Support{Level: "exact"}
++	}
++	r.Features["skills"] = spec.Support{Level: "approximate", Note: "Local SKILL.md instructions only, under APTEVA_SKILLS_DIR. No scripts or remote downloads."}
++	r.Features["conversations"] = spec.Support{Level: "approximate", Note: "Separate histories and native memory. External services must enforce customer access."}
++	r.Features["creation"] = spec.Support{Level: "approximate", Note: "Credentialed member accounts need separate authorization."}
++	r.Features["recovery"] = spec.Support{Level: "approximate", Note: "Interrupted MCP calls need operator reconciliation."}
++	r.Features["offline_delivery"] = spec.Support{Level: "approximate", Note: "Delivery and interrupted turns resume on startup with a compatible Core."}
+@@ -54 +66,9 @@
+-		capabilities[k] = obj{}
++		events := obj{}
++		for event, def := range sys.Capabilities[k].Events {
++			entry := obj{}
++			if def.Payload != nil {
++				entry["payload"] = def.Payload
++			}
++			events[l.EventName(k, event)] = entry
++		}
++		capabilities[k] = obj{"events": events}
+@@ -75,0 +96,7 @@
++		for _, key := range a.Skills {
++			text, err := skillInstructions(sys.Skills[key].Source)
++			if err != nil {
++				return nil, fmt.Errorf("skills.%s: %w", key, err)
++			}
++			a.Instructions += "\n\n[Skill " + key + "]\n" + text
++		}
+@@ -89,0 +117,3 @@
++		if a.Effort != "" {
++			x["reasoning"] = obj{"effort": a.Effort}
++		}
+@@ -161,0 +192,3 @@
++		if sys.Limits.Parallel > 0 {
++			policies["parallel"] = sys.Limits.Parallel
++		}
+@@ -230 +263 @@
+-	if len(c.Tools) == 0 {
++	if len(c.Tools) == 0 && len(c.Events) == 0 {
+@@ -268,0 +302,27 @@
++}
++
++// Only explicitly localized, bounded, UTF-8 instructions can be imported.
++func skillInstructions(source string) (string, error) {
++	dir := os.Getenv("APTEVA_SKILLS_DIR")
++	if dir == "" || !filepath.IsLocal(source) || strings.Contains(source, ":") {
++		return "", fmt.Errorf("use a local skill folder under APTEVA_SKILLS_DIR")
++	}
++	root, err := os.OpenRoot(dir)
++	if err != nil {
++		return "", err
++	}
++	defer root.Close()
++	file, err := root.Open(filepath.Join(source, "SKILL.md"))
++	if err != nil {
++		return "", err
++	}
++	defer file.Close()
++	info, err := file.Stat()
++	if err != nil || !info.Mode().IsRegular() {
++		return "", fmt.Errorf("expected a regular SKILL.md")
++	}
++	data, err := io.ReadAll(io.LimitReader(file, 32769))
++	if err != nil || len(data) > 32768 || !utf8.Valid(data) || strings.TrimSpace(string(data)) == "" {
++		return "", fmt.Errorf("expected up to 32 KiB of UTF-8 instructions")
++	}
++	return string(data), nil
+--- a/driver.go
++++ b/driver.go
+@@ -135,0 +136,26 @@
++	// Older Local documents omit usd_per_million. Read the wire format so
++	// both revisions use the same adapter without inventing a zero price.
++	prices := map[string]json.RawMessage{}
++	for _, model := range s.Local.Models {
++		data, err := json.Marshal(model)
++		if err != nil {
++			return err
++		}
++		var m struct {
++			Price json.RawMessage `json:"usd_per_million"`
++		}
++		if err := json.Unmarshal(data, &m); err != nil {
++			return err
++		}
++		if previous, ok := prices[model.Model]; ok && !bytes.Equal(previous, m.Price) {
++			return fmt.Errorf("conflicting prices for model %q", model.Model)
++		}
++		prices[model.Model] = m.Price
++	}
++	for k, price := range prices {
++		if len(price) == 0 {
++			delete(prices, k)
++		}
++	}
++	data, _ := json.Marshal(prices)
++	d.cmd.Env = append(d.cmd.Env, "APTEVA_MODEL_PRICES="+string(data))
+@@ -587,0 +614 @@
++	Choices []string
+@@ -627,0 +655,10 @@
++	// Translate an owner's explicit budget decision to Apteva's choice.
++	// A missing price offers only Keep paused and can never be extended.
++	if slices.Equal(list[i].Choices, []string{"Continue", "Keep paused"}) && strings.Contains(list[i].Message, "reached its budget") {
++		switch strings.ToLower(strings.TrimSpace(m.Message)) {
++		case "yes":
++			m.Message = "Continue"
++		case "no":
++			m.Message = "Keep paused"
++		}
++	}
+@@ -660,2 +697,21 @@
+-	for _, k := range slices.Sorted(maps.Keys(d.setup.System.Agents)) {
+-		out = append(out, conformance.Agent{Name: k, Group: d.setup.System.GroupOf(k), Stopped: !on[d.agents[k]]})
++	if err != nil {
++		return nil, err
++	}
++	var live struct {
++		Agents map[string]int64 `json:"agent_ids"`
++		Groups map[string]struct {
++			Agents []string `json:"agents"`
++		} `json:"groups"`
++	}
++	if err = d.call(ctx, http.MethodGet, d.system+"/runtime", nil, &live); err != nil {
++		return nil, err
++	}
++	for _, k := range slices.Sorted(maps.Keys(live.Agents)) {
++		group := d.setup.System.GroupOf(k)
++		for name, g := range live.Groups {
++			if slices.Contains(g.Agents, k) {
++				group = name
++				break
++			}
++		}
++		out = append(out, conformance.Agent{Name: k, Group: group, Stopped: !on[live.Agents[k]]})

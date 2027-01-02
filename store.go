@@ -1070,6 +1070,8 @@ func (s *Store) migrate() error {
 	s.dbExec("ALTER TABLE subscriptions ADD COLUMN failure_count INTEGER NOT NULL DEFAULT 0")
 	s.dbExec("ALTER TABLE subscriptions ADD COLUMN kind TEXT NOT NULL DEFAULT 'user'")
 	s.dbExec("ALTER TABLE subscriptions ADD COLUMN match_json TEXT NOT NULL DEFAULT ''")
+	// What a trigger of the system says about the message for each event.
+	s.dbExec("ALTER TABLE subscriptions ADD COLUMN trigger_json TEXT NOT NULL DEFAULT ''")
 	s.dbExec("ALTER TABLE subscriptions ADD COLUMN wait_group_id TEXT NOT NULL DEFAULT ''")
 	s.dbExec("ALTER TABLE subscriptions ADD COLUMN expires_at DATETIME")
 	s.dbExec("ALTER TABLE subscriptions ADD COLUMN delete_on_match INTEGER NOT NULL DEFAULT 0")
@@ -1401,25 +1403,6 @@ func (s *Store) migrate() error {
 	s.dbExec(`ALTER TABLE mobile_push_subscriptions
 		ADD COLUMN platform TEXT NOT NULL DEFAULT 'ios'
 		CHECK(platform IN ('ios', 'android'))`)
-
-	// Migrate legacy local mcp_servers rows: the name was written as
-	// conn.AppName (display name with spaces like "OmniKit Storage") but
-	// it should be the slug (e.g. "omnikit-storage"). Sub-threads look
-	// up MCP servers by exact-match name at spawn time, and the LLM
-	// infers slug-form from tool prefixes — so display-name rows cause
-	// silent "worker got 0 tools" bugs.
-	//
-	// This UPDATE rewrites every local row to use the linked connection's
-	// app_slug as the name and keeps the pretty form in description.
-	// Safe to re-run: idempotent because name = app_slug is the new
-	// invariant, subsequent runs are a no-op.
-	s.dbExec(`
-		UPDATE mcp_servers
-		SET
-			name = COALESCE((SELECT app_slug FROM connections WHERE id = mcp_servers.connection_id), name),
-			description = COALESCE((SELECT app_name FROM connections WHERE id = mcp_servers.connection_id), description)
-		WHERE source = 'local' AND connection_id > 0
-	`)
 
 	// Apps system — see apps_loader.go. Keeps the index of every
 	// installed app, plus a per-install row for project/global scope

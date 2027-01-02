@@ -116,7 +116,7 @@ func (s *Server) appEvaluation(w http.ResponseWriter, r *http.Request, pid strin
 					deny()
 					return
 				}
-				root := spec.Interaction{ID: "input", ExecutionID: capture.ExecutionID, RecipientID: a.ID, Action: "receive", From: "@operator", To: alias, CreatedAt: at}
+				root := spec.Interaction{ID: "input", ExecutionID: capture.ExecutionID, RecipientID: a.ID, Action: "receive", From: spec.User, To: alias, CreatedAt: at}
 				root.Steps, e = s.store.interactionSteps(r.Context(), pid, root)
 				if e != nil {
 					deny()

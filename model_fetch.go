@@ -733,6 +733,30 @@ var modelPricingTable = map[string]modelPricing{
 	"hy3-preview":       {0, 0, 0},
 }
 
+// Flat rates per million tokens include cached input. Require both rates so
+// a missing field cannot silently make part of a budgeted model free.
+func configureModelPrices(table map[string]modelPricing, raw string) error {
+	if raw == "" {
+		return nil
+	}
+	var rates map[string]struct {
+		Input  *float64 `json:"input"`
+		Output *float64 `json:"output"`
+	}
+	if json.Unmarshal([]byte(raw), &rates) != nil || rates == nil {
+		return fmt.Errorf("APTEVA_MODEL_PRICES must be a JSON object keyed by model ID")
+	}
+	for id, rate := range rates {
+		if strings.TrimSpace(id) == "" || rate.Input == nil || rate.Output == nil || *rate.Input < 0 || *rate.Output < 0 {
+			return fmt.Errorf("APTEVA_MODEL_PRICES requires a model ID and nonnegative input and output rates")
+		}
+	}
+	for id, rate := range rates {
+		table[id] = modelPricing{input: *rate.Input, cached: *rate.Input, output: *rate.Output}
+	}
+	return nil
+}
+
 // LookupModelPricing returns the per-1M pricing for a model, derived
 // entirely from the event-supplied model string. Callers receive the
 // three rates + ok=true when the model is known; ok=false means we

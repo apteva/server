@@ -178,7 +178,7 @@ func (m *frozenMemory) digest() string {
 }
 func (r *simulationRun) appSkills(alias string) ([]Skill, error) {
 	bound := map[int64]bool{}
-	for _, b := range systemAgentBindings(r.st.Doc, r.st.Doc.Agents[alias]) {
+	for _, b := range systemAgentBindings(r.st.Doc, alias, r.st.Doc.Agents[alias]) {
 		if b.Type != "app" {
 			continue
 		}

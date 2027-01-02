@@ -19,16 +19,22 @@ func (s *Server) applySystem(ctx context.Context, pid string, uid int64, prior *
 	if len(p.Changes) == 0 {
 		return prior, nil
 	}
-	// Use the ordinary configuration locks in numeric order. A running Core
-	// owns its file. A system import must never race a running Core or start one.
+	// Use the ordinary configuration locks in numeric order. Only Core
+	// writes its own file while running.
 	var ids []int64
 	for _, u := range p.Updates {
 		if u.ID != 0 {
 			ids = append(ids, u.ID)
 		}
 	}
+	limitChanged := parallelLimit(prior.Doc) != parallelLimit(p.Target)
+	if limitChanged {
+		for _, row := range prior.Rows {
+			ids = append(ids, row.ID)
+		}
+	}
 	slices.Sort(ids)
-	for _, id := range ids {
+	for _, id := range slices.Compact(ids) {
 		defer s.lockAgentConfig(id)()
 	}
 	tx, err := s.store.dbBeginTx(ctx, nil)
@@ -43,11 +49,27 @@ func (s *Server) applySystem(ctx context.Context, pid string, uid int64, prior *
 	if current.Revision != prior.Revision || current.Tests != prior.Tests {
 		return nil, errSystemConflict
 	}
+	if limitChanged {
+		for _, a := range current.Rows {
+			if a.Status != "stopped" || s.agents != nil && s.agents.IsRunning(a.ID) {
+				return nil, errSystemConflict
+			}
+		}
+	}
+	live := map[int64]bool{}
 	// Verify all inputs including local settings that never appear in a document.
 	for _, u := range p.Updates {
 		if u.ID != 0 {
 			a := current.Rows[u.Key]
-			if a == nil || a.ID != u.ID || a.Status != "stopped" || a.Config != prior.Rows[u.Key].Config || a.UserID != prior.Rows[u.Key].UserID || s.agents != nil && s.agents.IsRunning(a.ID) {
+			if a == nil || a.ID != u.ID || a.Config != prior.Rows[u.Key].Config || a.UserID != prior.Rows[u.Key].UserID {
+				return nil, errSystemConflict
+			}
+			live[a.ID] = s.agents != nil && s.agents.IsRunning(a.ID)
+			if live[a.ID] {
+				if !u.LiveAccess || a.Status != "running" || s.agents.GetPort(a.ID) == 0 {
+					return nil, errSystemConflict
+				}
+			} else if a.Status != "stopped" {
 				return nil, errSystemConflict
 			}
 		}
@@ -72,6 +94,9 @@ func (s *Server) applySystem(ctx context.Context, pid string, uid int64, prior *
 		if row == nil {
 			before[u.Key] = map[int64]bool{}
 			origin := AgentOrigin{Via: agentOriginUser}
+			if p.hiredBy > 0 {
+				origin = AgentOrigin{Via: agentOriginAgent, AgentID: p.hiredBy}
+			}
 			if q := p.proposal; q != nil {
 				if q.Child == u.Key && q.ParentID > 0 {
 					origin = AgentOrigin{Via: agentOriginAgent, AgentID: q.ParentID}
@@ -84,13 +109,29 @@ func (s *Server) applySystem(ctx context.Context, pid string, uid int64, prior *
 			if err = json.Unmarshal([]byte(u.Config), &cfg); err != nil {
 				return nil, err
 			}
+			if p.rest {
+				cfg[firstWait] = map[string]any{"sleep": "24h"}
+				u.Config = systemJSON(cfg)
+				row.Config = u.Config
+			}
 			setup := &agentSetup{server: s, origin: origin, installs: u.Installs, grants: systemGrants(u), memory: savedMemory(cfg)}
 			rollback, e := insertAgent(tx, row, setup, true)
 			if e != nil {
 				return nil, e
 			}
+			if p.hiredBy > 0 {
+				if _, err = tx.Exec("INSERT INTO system_dependents(project_id,creator,child) VALUES(?,?,?)", pid, p.hiredBy, row.ID); err != nil {
+					if rollback != nil {
+						rollback()
+					}
+					return nil, err
+				}
+			}
 			if rollback != nil {
 				undo = append(undo, rollback)
+			}
+			if err = u.writeApprovers(tx, row.ID); err != nil {
+				return nil, err
 			}
 			if err = u.writeConnectionPolicies(tx, row.ID); err != nil {
 				return nil, err
@@ -110,6 +151,9 @@ func (s *Server) applySystem(ctx context.Context, pid string, uid int64, prior *
 			}
 		}
 		if u.ReplaceBindings && u.ID != 0 {
+			if err = recordAccessChange(tx, row.ID, live[row.ID]); err != nil {
+				return nil, err
+			}
 			before[u.Key], err = readAgentInstallIDs(tx.Query, row.ID)
 			if err != nil {
 				return nil, err
@@ -129,7 +173,7 @@ func (s *Server) applySystem(ctx context.Context, pid string, uid int64, prior *
 			}
 			reconcile = append(reconcile, row)
 		}
-		if s.agents != nil && u.ID != 0 {
+		if s.agents != nil && u.ID != 0 && !live[u.ID] {
 			rollback, e := s.syncSystemDisk(row, a, u)
 			if e != nil {
 				return nil, e
@@ -173,13 +217,19 @@ func (s *Server) applySystem(ctx context.Context, pid string, uid int64, prior *
 	}
 	if s.agents != nil {
 		for _, row := range reconcile {
+			if live[row.ID] {
+				if e := s.syncAccessCatalog(row); e != nil {
+					current.Warnings = append(current.Warnings, fmt.Sprintf("Access saved for %s. The tool list is still refreshing and will retry automatically.", row.Name))
+					s.retryAccessCatalog(row.ID, time.Second)
+				}
+			}
 			if _, e := s.reconcileAgentAppSkills(row); e != nil {
 				current.Warnings = append(current.Warnings, fmt.Sprintf("Agent %s needs skill reconciliation", row.Name))
 			}
 		}
 	}
 	for _, u := range p.Updates {
-		actor, trace, op := int64(0), "", "system.apply"
+		actor, trace, op := p.hiredBy, "", "system.apply"
 		if q := p.proposal; q != nil {
 			actor, trace, op = q.ActorID, q.ID, "system.deploy"
 			if q.Child == u.Key && q.ParentID > 0 {

@@ -197,6 +197,17 @@ func runtimePackageManifestMatches(root string, want sdk.Manifest) error {
 	}
 	return nil
 }
+func runtimePackageRequirements(filename string, spec runtimePackageSpec) (string, []string, error) {
+	osName, arch, err := runtimePackagePlatform(spec.Platform)
+	if err != nil {
+		return "", nil, err
+	}
+	if osName == "darwin" {
+		return "", spec.SystemLibraries, checkRuntimeMachO(filename, arch)
+	}
+	return runtimePackageELFRequirements(filename, spec.Platform, &spec)
+}
+
 func runtimePackageCheckELF(filename, platform string) error {
 	_, _, err := runtimePackageELFRequirements(filename, platform, nil)
 	return err
@@ -506,7 +517,7 @@ func (m *appRuntimeManager) buildRuntimePackage(d *runtimeDeployment, op *runtim
 			return result, fmt.Errorf("target Go build failed (CGO and target library requirements must be satisfied)")
 		}
 	}
-	abi, libraries, err := runtimePackageELFRequirements(binary, platform, &spec)
+	abi, libraries, err := runtimePackageRequirements(binary, spec)
 	if err != nil {
 		return result, err
 	}
@@ -538,7 +549,7 @@ func (m *appRuntimeManager) buildRuntimePackage(d *runtimeDeployment, op *runtim
 			return result, err
 		}
 	}
-	if abi != "" {
+	if abi != "" || len(libraries) > 0 {
 		// Carry actual runtime prerequisites in a sealed file as well as the
 		// deployment reference. Backends must validate/provide them or startup
 		// readiness will fail; Server does not silently install host libraries.

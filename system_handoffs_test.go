@@ -2,10 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -41,7 +43,9 @@ func (h *handoffTest) settle(a *Agent) {
 	h.exec("UPDATE system_interactions SET lifecycle=?,status=CASE status WHEN 'delivered' THEN 'settled' ELSE status END WHERE recipient_id=?", sdk.AgentEventSettled, a.ID)
 }
 func (h *handoffTest) age(d time.Duration) {
-	h.exec("UPDATE system_interactions SET updated_at=?", handoffTime(time.Now().Add(-d)))
+	for _, table := range []string{"system_interactions", "system_work_items"} {
+		h.exec("UPDATE "+table+" SET updated_at=?", handoffTime(time.Now().Add(-d)))
+	}
 }
 func (h *handoffTest) check() {
 	h.Helper()
@@ -65,11 +69,35 @@ func (h *handoffTest) rows(action string) (out []interactionRow) {
 	}
 	return out
 }
+
+// want checks a question, or the work that a message handed over. Open work is
+// "pending", and "unanswered" once somebody had to hear about a problem.
 func (h *handoffTest) want(reminders, notices int, x spec.Interaction, status string) interactionRow {
 	h.Helper()
 	got, e := h.s.store.interaction(h.pid, x.ID)
 	if e != nil {
 		h.Fatal(e)
+	}
+	if got.handsOver() {
+		w, e := h.s.store.work(h.pid, x.WorkID)
+		if e != nil {
+			h.Fatal(e)
+		}
+		life, sent := got.Lifecycle, got.Status
+		got = w.asMessage()
+		got.Lifecycle = life
+		switch {
+		case w.Status == spec.WorkDone:
+			got.Status = "completed"
+		case spec.WorkFinal(w.Status):
+			got.Status = w.Status
+		case w.Problem != "":
+			got.Status = "unanswered"
+		case sent == "delivering" || sent == "unknown":
+			got.Status = sent
+		default:
+			got.Status = "pending"
+		}
 	}
 	if r, n := len(h.rows("remind")), len(h.rows("notice")); r != reminders || n != notices || got.Status != status {
 		h.Fatalf("reminders=%d notices=%d status=%s %q", r, n, got.Status, got.Problem)
@@ -83,21 +111,106 @@ func (h *handoffTest) delegate(key string) (ask, work spec.Interaction) {
 	return
 }
 
+// event is something that the agent files did some time ago.
+func (h *handoffTest) event(id, thread, kind string, ago time.Duration) {
+	h.Helper()
+	if e := h.s.store.InsertTelemetry([]TelemetryEvent{{ID: id, AgentID: h.files.ID, ThreadID: thread, Type: kind, Time: time.Now().Add(-ago).UTC(), Data: []byte(`{}`)}}); e != nil {
+		h.Fatal(e)
+	}
+}
+
+// lifecycle is what Core reports about the turn of a message.
+func (h *handoffTest) lifecycle(x spec.Interaction, kind, reason string) {
+	h.Helper()
+	event := agentEventCoreID(0, x.ID)
+	if _, _, e := h.s.store.prepareAgentEventExecution(x.RecipientID, h.pid, "apteva-server", 0, x.ID, event, "main", "hash"); e != nil {
+		h.Fatal(e)
+	}
+	if e := h.s.reconcileInteraction(h.Context(), x.RecipientID, coreEventLifecycleTransition{ID: kind, Type: kind, Reason: reason, EventID: event, ExecutionID: x.ExecutionID, ThreadID: "main", Sequence: 9, Timestamp: time.Now()}); e != nil {
+		h.Fatal(e)
+	}
+}
+func (h *handoffTest) breaks(x spec.Interaction) { h.lifecycle(x, sdk.AgentEventError, "") }
+
+func TestSystemReplyWhileDraining(t *testing.T) {
+	h := newHandoffTest(t)
+	_, work := h.delegate("in-flight")
+	drain := newRequestDrain(http.HandlerFunc(h.s.handleSystemMCP))
+	drain.begin()
+	post := func(tool, token, addr string) int {
+		body := systemJSON(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{
+			"name": tool, "arguments": map[string]any{"key": "report", "_apteva_caller_thread": "main", "parent_id": work.ID, "message": "Ready", "outcome": "completed"},
+		}})
+		req := httptest.NewRequest("POST", systemMCPPath+"?mcp_token="+token, strings.NewReader(body))
+		req.RemoteAddr = addr
+		req.Header.Set("X-Apteva-Caller-Agent", itoa64(h.files.ID))
+		w := httptest.NewRecorder()
+		drain.ServeHTTP(w, req)
+		return w.Code
+	}
+	const local = "127.0.0.1:1234"
+	token := h.s.systemToken(h.files)
+	if post("system_send", token, local) != 503 || post("system_reply", "invalid", local) != 403 || post("system_reply", token, "192.0.2.1:1234") != 503 {
+		t.Fatal("draining must reject new work and unauthorized replies")
+	}
+	for range 2 {
+		if code := post("system_reply", token, local); code != 200 {
+			t.Fatalf("final reply returned %d", code)
+		}
+	}
+	if rows := h.rows("reply"); len(rows) != 1 || rows[0].Message != "Ready" {
+		t.Fatal("expected exactly one final reply")
+	}
+	h.want(0, 0, work, "completed")
+}
+
+func TestInterruptedWorkAfterServerRestart(t *testing.T) {
+	h := newHandoffTest(t)
+	_, work := h.delegate("queued")
+	h.exec("UPDATE system_interactions SET lifecycle=?,execution_id='old-turn' WHERE id=?", sdk.AgentEventActive, work.ID)
+	h.exec("UPDATE system_work_items SET created_at=?", handoffTime(time.Now().Add(-120*time.Second)))
+	h.event("active", "main", sdk.AgentEventActive, 110*time.Second)
+	h.exec(`UPDATE telemetry SET data='{"execution_id":"old-turn"}' WHERE id='active'`)
+	// The restart replays the original activation into the delivery record.
+	h.age(70 * time.Second)
+
+	// The usual five-minute guard still applies to an active live turn.
+	h.check()
+	h.want(0, 0, work, "pending")
+	h.scope.since = time.Now().Add(-30 * time.Second)
+	h.check()
+	h.want(0, 0, work, "pending")
+	h.scope.since = time.Now().Add(-75 * time.Second)
+	h.event("tool", "main", "tool.call", 70*time.Second)
+	h.check()
+	h.want(0, 0, work, "pending")
+	h.event("result", "main", "tool.result", time.Second)
+	h.check()
+	h.want(0, 0, work, "pending")
+	h.exec("DELETE FROM telemetry WHERE id IN ('tool','result')")
+	h.check()
+	h.check()
+	h.want(1, 0, work, "pending")
+	if len(h.rows("delegate")) != 1 || !strings.Contains(h.rows("remind")[0].Message, work.ID) {
+		t.Fatal("expected a reminder for the existing item, no second delivery")
+	}
+}
+
 func TestHandoffReminderNoticeAndLateReply(t *testing.T) {
 	h := newHandoffTest(t)
 	ask, work := h.delegate("work")
 	// A turn in progress, a fresh end of turn and other work are left alone.
-	h.age(time.Hour)
+	h.age(10 * time.Minute)
+	h.event("thinking", "main", "llm.start", 9*time.Minute)
 	h.check()
 	h.want(0, 0, work, "pending")
+	h.exec("DELETE FROM telemetry")
 	h.settle(h.files)
 	h.age(time.Minute)
 	h.check()
 	h.want(0, 0, work, "pending")
 	h.age(5 * time.Minute)
-	if e := h.s.store.InsertTelemetry([]TelemetryEvent{{ID: "busy", AgentID: h.files.ID, ThreadID: "worker", Type: "tool.call", Time: time.Now().UTC(), Data: []byte(`{}`)}}); e != nil {
-		t.Fatal(e)
-	}
+	h.event("busy", "worker", "tool.result", 0)
 	h.check()
 	h.want(0, 0, work, "pending")
 	// Activity earlier the same day does not count.
@@ -120,19 +233,26 @@ func TestHandoffReminderNoticeAndLateReply(t *testing.T) {
 	h.check()
 	got := h.want(1, 1, work, "unanswered")
 	notice := h.rows("notice")[0]
-	if notice.To != "manager" || got.Problem == "" || !strings.Contains(notice.Message, work.ID) || !strings.Contains(notice.Message, "operator still waits") || !strings.Contains(notice.Message, ask.ID) {
+	if notice.To != "manager" || got.Problem == "" || !strings.Contains(notice.Message, work.ID) || !strings.Contains(notice.Message, "user still waits") || !strings.Contains(notice.Message, ask.ID) {
 		t.Fatal(got.Problem, notice.Message)
 	}
-	// The requester does not owe an answer to the notice, and a late reply counts.
+	// The requester does not owe an answer to the notice, only to the user. A
+	// late reply counts.
 	h.settle(h.manager)
 	h.age(5 * time.Minute)
 	h.check()
-	h.want(1, 1, work, "unanswered")
+	h.want(2, 1, work, "unanswered")
+	for _, x := range h.rows("remind") {
+		if x.ID != remind.ID && (x.To != "manager" || !strings.Contains(x.Message, ask.ID)) {
+			t.Fatal(x)
+		}
+	}
+	oneInteraction(t, h.s, h.pid, interactionActor{agent: h.manager}, spec.Input{Action: "reply", Parent: ask.ID, Key: "soon", Message: "It takes longer"})
 	oneInteraction(t, h.s, h.pid, interactionActor{agent: h.files}, spec.Input{Action: "reply", Parent: work.ID, Key: "late", Message: "42"})
-	h.want(1, 1, work, "completed")
+	h.want(2, 1, work, "completed")
 	h.age(5 * time.Minute)
 	h.check()
-	h.want(1, 1, work, "completed")
+	h.want(2, 1, work, "completed")
 	if _, e := h.s.interact(t.Context(), h.pid, interactionActor{agent: h.files}, spec.Input{Action: "reply", Parent: work.ID, Key: "again", Message: "43"}); e == nil {
 		t.Fatal("answered twice")
 	}
@@ -141,10 +261,8 @@ func TestHandoffReminderNoticeAndLateReply(t *testing.T) {
 func TestHandoffWaitsForTeammates(t *testing.T) {
 	h := newHandoffTest(t)
 	_, work := h.delegate("outer")
-	// The recipient itself waits for a teammate in the same trace.
-	h.exec(`INSERT INTO system_interactions(project_id,id,trace_id,parent_id,action,sender_id,recipient_id,sender_thread,recipient_thread,source_key,digest,envelope,status,updated_at)
- SELECT project_id,'inner',trace_id,id,'request',recipient_id,sender_id,'main','main','inner','',json_set(envelope,'$.id','inner','$.action','request','$.from',"to",'$.sender_id',recipient_id,'$.recipient_id',sender_id),'pending',updated_at
- FROM (SELECT *,json_extract(envelope,'$.to') AS "to" FROM system_interactions WHERE id=?)`, work.ID)
+	// The recipient itself waits for a person in the same trace.
+	oneInteraction(t, h.s, h.pid, interactionActor{agent: h.files}, spec.Input{Action: "request", To: spec.Owner, Parent: work.ID, Key: "inner", Message: "Which month?"})
 	h.settle(h.files)
 	h.age(time.Hour)
 	h.check()
@@ -155,15 +273,19 @@ func TestHandoffFailures(t *testing.T) {
 	t.Run("error", func(t *testing.T) {
 		h := newHandoffTest(t)
 		_, work := h.delegate("work")
-		h.exec("UPDATE system_interactions SET status='failed',lifecycle=?,problem='Core execution failed' WHERE id=?", sdk.AgentEventError, work.ID)
+		h.breaks(work)
+		h.want(0, 0, work, "unanswered")
 		h.check()
 		h.check()
-		h.want(0, 1, work, "failed")
+		h.want(0, 1, work, "unanswered")
+		if n := h.rows("notice")[0]; n.To != "manager" || !strings.Contains(n.Message, "stopped with an error") {
+			t.Fatal(n)
+		}
 	})
 	t.Run("a late reply after an error counts once", func(t *testing.T) {
 		h := newHandoffTest(t)
 		_, work := h.delegate("work")
-		h.exec("UPDATE system_interactions SET status='failed',lifecycle=?,problem='Core execution failed' WHERE id=?", sdk.AgentEventError, work.ID)
+		h.breaks(work)
 		oneInteraction(t, h.s, h.pid, interactionActor{agent: h.files}, spec.Input{Action: "reply", Parent: work.ID, Key: "late", Message: "42"})
 		h.check()
 		h.want(0, 0, work, "completed")
@@ -171,14 +293,7 @@ func TestHandoffFailures(t *testing.T) {
 	t.Run("a silent turn is not an error", func(t *testing.T) {
 		h := newHandoffTest(t)
 		_, work := h.delegate("work")
-		event := agentEventCoreID(0, work.ID)
-		if _, _, e := h.s.store.prepareAgentEventExecution(h.files.ID, h.pid, "apteva-server", 0, work.ID, event, "main", "hash"); e != nil {
-			t.Fatal(e)
-		}
-		tr := coreEventLifecycleTransition{ID: "silent", Type: sdk.AgentEventError, Reason: coreSilentTurn, EventID: event, ExecutionID: work.ExecutionID, ThreadID: "main", Sequence: 9, Timestamp: time.Now()}
-		if e := h.s.reconcileInteraction(t.Context(), h.files.ID, tr); e != nil {
-			t.Fatal(e)
-		}
+		h.lifecycle(work, sdk.AgentEventError, coreSilentTurn)
 		if got := h.want(0, 0, work, "pending"); got.Lifecycle != sdk.AgentEventSettled || got.Problem != "" {
 			t.Fatal(got)
 		}
@@ -188,8 +303,9 @@ func TestHandoffFailures(t *testing.T) {
 	})
 	t.Run("failed answer needs no notice", func(t *testing.T) {
 		h := newHandoffTest(t)
-		_, work := h.delegate("work")
+		ask, work := h.delegate("work")
 		oneInteraction(t, h.s, h.pid, interactionActor{agent: h.files}, spec.Input{Action: "reply", Parent: work.ID, Key: "no", Message: "Missing", Outcome: "failed"})
+		oneInteraction(t, h.s, h.pid, interactionActor{agent: h.manager}, spec.Input{Action: "reply", Parent: ask.ID, Key: "sorry", Message: "It is missing"})
 		h.age(5 * time.Minute)
 		h.check()
 		h.want(0, 0, work, "failed")
@@ -230,6 +346,10 @@ func TestHandoffFailures(t *testing.T) {
 			t.Fatal(h.rows("notice")[0])
 		}
 		h.wire.fail = false
+		h.age(2 * time.Minute)
+		if e := h.s.followDeliveries(t.Context(), h.scope, time.Now()); e != nil {
+			t.Fatal(e)
+		}
 		h.check()
 		h.want(0, 1, work, "unanswered")
 		if h.rows("notice")[0].Status != "delivered" {
@@ -316,4 +436,58 @@ func TestHandoffFollowUpUsesLiveCore(t *testing.T) {
 	if e := s.followUpHandoffs(t.Context(), handoffScope{idle: handoffIdle}); e != nil || len(got) != 2 || !strings.Contains(got[1], `"action":"remind"`) || !strings.Contains(got[1], systemReplyTool) {
 		t.Fatal(e, got)
 	}
+}
+
+func TestAnAgentReturnsToInterruptedWork(t *testing.T) {
+	h := newHandoffTest(t)
+	ask := func(key string) spec.Interaction {
+		return oneInteraction(t, h.s, h.pid, interactionActor{user: 1}, spec.Input{Action: "receive", Agent: "manager", Key: key, Message: key, Urgent: key == "fire"})
+	}
+	answer := func(x spec.Interaction) spec.Interaction {
+		return oneInteraction(t, h.s, h.pid, interactionActor{agent: h.manager}, spec.Input{Action: "reply", Parent: x.ID, Key: "answer-" + x.ID, Message: "Done"})
+	}
+	at := time.Now()
+	after := func(reply spec.Interaction) {
+		if err := h.s.resumeInterrupted(t.Context(), h.pid, reply.ID, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clean, fire := ask("clean"), ask("fire")
+	work := oneInteraction(t, h.s, h.pid, interactionActor{agent: h.manager}, spec.Input{Action: "delegate", To: "files", Parent: fire.ID, Key: "water", Message: "Bring water"})
+	reply := answer(fire)
+	after(reply) // It still waits for a teammate, who wakes it.
+	h.want(0, 0, clean, "pending")
+	oneInteraction(t, h.s, h.pid, interactionActor{agent: h.files}, spec.Input{Action: "reply", Parent: work.ID, Key: "brought", Message: "Here"})
+	h.exec("INSERT INTO telemetry(id,agent_id,thread_id,type,time,data) VALUES('t1',?,'main','llm.start',?,'{}')", h.manager.ID, handoffTime(at.Add(time.Second)))
+	after(reply) // It went on by itself.
+	h.want(0, 0, clean, "pending")
+	h.exec("DELETE FROM telemetry")
+	after(reply)
+	after(reply)
+	h.want(0, 1, clean, "pending")
+	if x := h.rows("notice")[0]; x.RecipientID != h.manager.ID || !strings.Contains(x.Message, clean.ID) {
+		t.Fatal(x)
+	}
+	// What came after the message that it answered still waits in its inbox.
+	first := ask("first")
+	answer(clean)
+	second := ask("second")
+	after(answer(first))
+	h.want(0, 1, second, "pending")
+}
+
+// A message to an agent that has a port but does not listen yet has not
+// arrived. It must not wait like one whose receipt got lost.
+func TestAMessageToAStartingAgentGoesOutAtOnce(t *testing.T) {
+	h := newHandoffTest(t)
+	h.wire.err = fmt.Errorf("core event: %w", syscall.ECONNREFUSED)
+	x := oneInteraction(t, h.s, h.pid, interactionActor{user: 1}, spec.Input{Action: "receive", Agent: "manager", Key: "early", Message: "Early"})
+	if x.Status != "delivering" || x.Problem != waitsForAgent {
+		t.Fatal(x.Status, x.Problem)
+	}
+	h.wire.err = nil
+	if err := h.s.followDeliveries(t.Context(), h.scope, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	h.want(0, 0, x, "pending")
 }

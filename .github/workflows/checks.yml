@@ -43,6 +43,16 @@ jobs:
       - name: Vulnerability scan
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
       - run: go build -o /tmp/apteva-server .
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Test the packaged dashboard with no installed apps
+        env:
+          SERVER_BIN: /tmp/apteva-server
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-save playwright-core@1.66.1
+          cp testdata/native_dashboard.mjs "$RUNNER_TEMP/browser/"
+          CHROME_BIN="$(command -v google-chrome)" node "$RUNNER_TEMP/browser/native_dashboard.mjs"
 
   # The root package's tests run sequentially (~12 min in one job), so they
   # are split round-robin by test name across shards; shard 0 also runs every

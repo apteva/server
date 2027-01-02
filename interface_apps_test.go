@@ -99,7 +99,7 @@ func TestInterfacePreferencesNeverInstallApps(t *testing.T) {
 	}
 }
 
-func TestInterfaceAppsReuseRunningInstallWithoutRegistry(t *testing.T) {
+func TestInterfaceAppsLeaveRunningInstallAlone(t *testing.T) {
 	s := newTestServer(t)
 	ensureTestAdmin(t, s)
 	id := seedAppWithTools(t, s, defaultConversationsApp, "", []string{"send"})
@@ -109,46 +109,23 @@ func TestInterfaceAppsReuseRunningInstallWithoutRegistry(t *testing.T) {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
 	var n int
-	if err := s.store.db.QueryRow(`SELECT COUNT(*) FROM mcp_servers WHERE upstream_id=?`, appMCPUpstreamID(id)).Scan(&n); err != nil || n != 1 {
+	if err := s.store.db.QueryRow(`SELECT COUNT(*) FROM mcp_servers WHERE upstream_id=?`, appMCPUpstreamID(id)).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("bridge count=%d err=%v", n, err)
 	}
 }
 
-func TestInterfaceAppsFailurePreservesChoiceAndCanRetry(t *testing.T) {
+func TestInterfaceAppsUnavailableRegistryDoesNotBlockChat(t *testing.T) {
 	s := newTestServer(t)
-	dir := setupInterfaceRegistry(t, s)
+	ensureTestAdmin(t, s)
+	t.Setenv("APTEVA_APP_REGISTRY_URL", "http://127.0.0.1:1/unavailable")
 	if err := s.store.SetUserInterfaceLevel(1, "developer"); err != nil {
 		t.Fatal(err)
 	}
-	// The manifest is valid but activation fails after the install row exists.
-	if err := os.RemoveAll(dir); err != nil {
-		t.Fatal(err)
-	}
-	w := prepareAIOnboarding(t, s, 1)
-	if w.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
-	}
-	if s.store.GetUserInterfaceLevel(1) != "developer" {
-		t.Fatal("failed preparation changed interface")
-	}
-	var originalID int64
-	if err := s.store.db.QueryRow(`SELECT id FROM app_installs`).Scan(&originalID); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("ready"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	w = prepareAIOnboarding(t, s, 1)
-	if w.Code != http.StatusOK {
-		t.Fatalf("retry status=%d body=%s", w.Code, w.Body.String())
-	}
-	var n int
-	var id int64
-	if err := s.store.db.QueryRow(`SELECT COUNT(*), MIN(id) FROM app_installs`).Scan(&n, &id); err != nil || n != 1 || id != originalID {
-		t.Fatalf("retry replaced install: count=%d id=%d original=%d err=%v", n, id, originalID, err)
+	for range 2 {
+		w := prepareAIOnboarding(t, s, 1)
+		if w.Code != 200 || s.store.GetUserInterfaceLevel(1) != "developer" {
+			t.Fatal(w.Code)
+		}
 	}
 }
 
@@ -161,7 +138,7 @@ func TestInterfaceAppsDoNotReusePrivateProjectInstall(t *testing.T) {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
 	var n int
-	if err := s.store.db.QueryRow(`SELECT COUNT(*) FROM app_installs`).Scan(&n); err != nil || n != 2 {
+	if err := s.store.db.QueryRow(`SELECT COUNT(*) FROM app_installs`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("count=%d err=%v", n, err)
 	}
 	var scope string
@@ -170,13 +147,17 @@ func TestInterfaceAppsDoNotReusePrivateProjectInstall(t *testing.T) {
 	}
 }
 
-func TestInterfaceAppsConcurrentSelectionsShareOneInstall(t *testing.T) {
+func TestInterfaceAppsConcurrentSelectionsSkipInstall(t *testing.T) {
 	s := newTestServer(t)
 	setupInterfaceRegistry(t, s)
 	var wg sync.WaitGroup
 	results := make(chan error, 4)
 	for range 4 {
-		wg.Go(func() { results <- s.ensureInterfaceConversations(1) })
+		wg.Go(func() {
+			if resp := prepareAIOnboarding(t, s, 1); resp.Code != 200 {
+				results <- fmt.Errorf("status %d", resp.Code)
+			}
+		})
 	}
 	wg.Wait()
 	close(results)
@@ -186,7 +167,7 @@ func TestInterfaceAppsConcurrentSelectionsShareOneInstall(t *testing.T) {
 		}
 	}
 	var n int
-	if err := s.store.db.QueryRow(`SELECT COUNT(*) FROM app_installs`).Scan(&n); err != nil || n != 1 {
+	if err := s.store.db.QueryRow(`SELECT COUNT(*) FROM app_installs`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("count=%d err=%v", n, err)
 	}
 }
@@ -281,7 +262,7 @@ func TestInterfaceAppsRespectOperatorAllowlist(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := prepareAIOnboarding(t, s, user.ID)
-	if w.Code != http.StatusServiceUnavailable {
+	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
 	if s.store.GetUserInterfaceLevel(user.ID) != "developer" {

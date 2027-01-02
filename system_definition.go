@@ -19,18 +19,39 @@ func (s *Store) migrateProjectSystems() error {
  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
  agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
  alias TEXT NOT NULL, PRIMARY KEY(project_id,agent_id), UNIQUE(project_id,alias));
+ CREATE TABLE IF NOT EXISTS system_dependents(
+ project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+ creator INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+ child INTEGER PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
+ CHECK (creator<>child));
+ CREATE INDEX IF NOT EXISTS system_creator ON system_dependents(project_id,creator);
  CREATE TABLE IF NOT EXISTS system_mcp_index(
  agent_id INTEGER PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE, servers TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS system_revisions(
  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
  revision INTEGER NOT NULL, definition TEXT NOT NULL, author INTEGER NOT NULL,
  reason TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
- PRIMARY KEY(project_id,revision));` + interactionSchema + deliverySchema + systemFileSchema + testsSchema + proposalSchema + evaluationSchema)
+ PRIMARY KEY(project_id,revision));` + capabilityRefSchema + interactionSchema + deliverySchema + systemFileSchema + testsSchema + proposalSchema + evaluationSchema)
+	if err == nil {
+		_, err = s.dbExec(approvalSchema)
+	}
 	if err == nil {
 		err = s.migrateWork()
 	}
 	if err == nil {
-		_, err = s.dbExec(policySchema + budgetSchema + timeTriggerSchema)
+		_, err = s.dbExec(policySchema + accessSyncSchema + budgetSchema + timeTriggerSchema)
+	}
+	if err == nil {
+		err = s.migrateSchedules()
+	}
+	if err == nil {
+		// Includes cascade deletion when the destination agent is removed.
+		_, err = s.dbExec(`CREATE TRIGGER IF NOT EXISTS cancel_planned_work AFTER DELETE ON agent_schedules
+ WHEN EXISTS(SELECT 1 FROM system_work_items WHERE id=OLD.id AND project_id=OLD.project_id AND status='scheduled')
+ BEGIN
+ INSERT INTO system_work_events(work_id,at,action,who) VALUES(OLD.id,strftime('%Y-%m-%dT%H:%M:%SZ','now'),'cancelled','@schedule');
+ UPDATE system_work_items SET status='cancelled',updated_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE id=OLD.id;
+ END;`)
 	}
 	if err == nil {
 		return s.migrateEvaluationSchedules()
@@ -50,15 +71,18 @@ UPDATE system_proposals SET version=version+1,
 }
 
 type systemState struct {
-	Doc      spec.System
-	Revision int
-	Rows     map[string]*Agent
-	Warnings []string
-	Linked   map[string]bool
+	// Only populated for this request, after validating an owner shortcut.
+	newGrants map[spec.RememberedCall]bool
+	Doc       spec.System
+	Revision  int
+	Rows      map[string]*Agent
+	Warnings  []string
+	Linked    map[string]bool
 	// Tests is the version of the scenarios and evaluations merged into Doc.
 	Tests                 int
 	savedTeam, savedTests string
 	triggers              map[string]triggerRow
+	inventory             map[string]spec.Binding
 }
 
 var systemKeyChars = regexp.MustCompile("[^a-z0-9_-]+")
@@ -87,9 +111,10 @@ func systemJSON(v any) string {
 }
 func systemDigest(v any) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(systemJSON(v)))) }
 
-func systemBinding(b spec.Binding, d *spec.System) string {
+// systemBinding names the capability behind an attachment of one agent.
+func systemBinding(b spec.Binding, d *spec.System, agent string) string {
 	for _, k := range slices.Sorted(maps.Keys(d.Bindings.Capabilities)) {
-		if d.Bindings.Capabilities[k] == b {
+		if own, _ := d.Binding(agent, k); own == b {
 			return k
 		}
 	}
@@ -193,7 +218,7 @@ func (st *systemState) readAgent(tx *sql.Tx, id string, row *Agent) error {
 		if pid == "" {
 			scope = "global"
 		}
-		k := systemBinding(spec.Binding{Type: "app", Name: name, Scope: scope}, d)
+		k := systemBinding(spec.Binding{Type: "app", Name: name, Scope: scope}, d, id)
 		bound[k] = true
 		if perm, e := systemPermissions(tx, row.ID, install); e != nil {
 			return e
@@ -240,7 +265,7 @@ func (st *systemState) readAgent(tx *sql.Tx, id string, row *Agent) error {
 		if pid == "" {
 			scope = "global"
 		}
-		k := systemBinding(spec.Binding{Type: "connection", Name: name, Service: service, Scope: scope}, d)
+		k := systemBinding(spec.Binding{Type: "connection", Name: name, Service: service, Scope: scope}, d, id)
 		bound[k] = true
 		if p, e := readToolPolicy(tx.QueryRow(selectToolPolicy, row.ID, policyConnection, connection)); e != nil {
 			return e
@@ -332,7 +357,7 @@ func checkpointSystem(tx *sql.Tx, pid string, uid int64, reason string) (*system
 		}
 	}
 	for _, a := range missing {
-		k := systemAlias(a.Name, func(k string) bool { return st.Rows[k] != nil })
+		k := systemAlias(a.Name, func(k string) bool { return st.Rows[k] != nil || takenByGroup(d, k) })
 		if _, err = tx.Exec("INSERT INTO system_refs(project_id,agent_id,alias) VALUES(?,?,?)", pid, a.ID, k); err != nil {
 			return nil, err
 		}
@@ -343,6 +368,9 @@ func checkpointSystem(tx *sql.Tx, pid string, uid int64, reason string) (*system
 			delete(d.Agents, k)
 		}
 	}
+	if err := st.readInventory(tx, pid); err != nil {
+		return nil, err
+	}
 	for _, k := range slices.Sorted(maps.Keys(st.Rows)) {
 		if err := st.readAgent(tx, k, st.Rows[k]); err != nil {
 			return nil, err
@@ -351,10 +379,11 @@ func checkpointSystem(tx *sql.Tx, pid string, uid int64, reason string) (*system
 	if err := st.readTriggers(tx, pid); err != nil {
 		return nil, err
 	}
-	if len(d.Bindings.Models)+len(d.Bindings.Capabilities) == 0 {
+	if len(d.Bindings.Models)+len(d.Bindings.Capabilities)+len(d.Bindings.People) == 0 {
 		d.Bindings = nil
 	}
 	pruneSystemRefs(d)
+	d.Settle()
 	if st.teamChanged() {
 		if err = st.save(tx, pid, uid, reason); err != nil {
 			return nil, err
@@ -363,8 +392,18 @@ func checkpointSystem(tx *sql.Tx, pid string, uid int64, reason string) (*system
 	return st, nil
 }
 
+// takenByGroup keeps names such as drone-7 for the agents of a group.
+func takenByGroup(d *spec.System, k string) bool {
+	if g, ok := d.Groups[k]; ok {
+		return g.Member != nil
+	}
+	i := strings.LastIndex(k, "-")
+	return i > 0 && d.Groups[k[:i]].Member != nil && spec.MemberName(k[:i], k) != k
+}
+
 func pruneSystemRefs(d *spec.System) {
 	absent := func(k string) bool { _, ok := d.Agents[k]; return !ok }
+	gone := func(k string) bool { _, ok := d.Groups[k]; return !ok && absent(k) && !d.IsPerson(k) }
 	if d.EvaluationAccess != nil {
 		d.EvaluationAccess.Architects = slices.DeleteFunc(d.EvaluationAccess.Architects, absent)
 	}
@@ -377,12 +416,22 @@ func pruneSystemRefs(d *spec.System) {
 		g.Agents = slices.DeleteFunc(g.Agents, absent)
 		d.Groups[k] = g
 	}
-	for _, set := range []map[string]spec.Agent{d.Agents, d.Templates} {
-		for _, a := range set {
+	members := map[string]spec.Agent{}
+	for k, g := range d.Groups {
+		if g.Member != nil {
+			members[k] = *g.Member
+		}
+	}
+	for _, set := range []map[string]spec.Agent{d.Agents, d.Templates, members} {
+		for k, a := range set {
 			if c := a.Communication; c != nil {
-				c.Send = slices.DeleteFunc(c.Send, absent)
-				c.Request = slices.DeleteFunc(c.Request, absent)
-				c.Delegate = slices.DeleteFunc(c.Delegate, absent)
+				c.Send = slices.DeleteFunc(c.Send, gone)
+				c.Request = slices.DeleteFunc(c.Request, gone)
+				c.Delegate = slices.DeleteFunc(c.Delegate, gone)
+			}
+			if a.SpendsFor != "" && absent(a.SpendsFor) {
+				a.SpendsFor = ""
+				set[k] = a
 			}
 		}
 	}

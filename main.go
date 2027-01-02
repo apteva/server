@@ -246,7 +246,9 @@ type Server struct {
 	evaluationJobs      sync.Map
 	simulations         sync.Map
 	budgetMu            sync.Mutex
-	toolVersions        sync.Map // cached fingerprints of live tool definitions
+	groupMu             sync.Mutex    // Held while one agent of a group is chosen.
+	agentStarted        chan struct{} // Wakes the delivery of what waited for an agent.
+	toolVersions        sync.Map      // cached fingerprints of live tool definitions
 	interactionDelivery interactionTransport
 
 	// liveTelemetryHook is an optional callback invoked for every
@@ -257,6 +259,7 @@ type Server struct {
 	// so the whole feature can be turned off with a single env var
 	// without redeploying. Set once at startApps boot.
 	liveTelemetryHook func([]TelemetryEvent)
+	chatStreams       chatStreams
 	latestLLMDone     latestLLMDoneCache
 
 	appTokenMu sync.Mutex
@@ -361,6 +364,12 @@ func main() {
 			os.Exit(1)
 		}
 		return
+	}
+
+	// Only the server operator can set rates, before telemetry starts.
+	if err := configureModelPrices(modelPricingTable, os.Getenv("APTEVA_MODEL_PRICES")); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 
 	hosted, err := enterHostedLifecycle()
@@ -650,6 +659,7 @@ func main() {
 
 	s := &Server{
 		store:             store,
+		agentStarted:      make(chan struct{}, 1),
 		dbPath:            dbPath,
 		agents:            NewAgentManager(dataDir, coreCmd),
 		mcpManager:        NewMCPManager(),
@@ -701,6 +711,7 @@ func main() {
 			}
 		})
 	s.agents.LoadProcessResources = s.store.agentResourcePolicy
+	s.agents.ProjectParallel = s.store.projectParallel
 	s.agents.AuthorizeMCPConfig = s.authorizeRuntimeMCPs
 	s.mcpManager.guardRemote = s.remoteMCPHostIsUserSupplied
 	if _, err := s.store.db.Exec("UPDATE managed_provisioning_requests SET status='error',last_error='server restarted during apply',updated_at=CURRENT_TIMESTAMP WHERE status='applying'"); err != nil {
@@ -2063,6 +2074,7 @@ func main() {
 		} else {
 			s.agents.StopAll(5 * time.Second)
 		}
+		drain.finishTools()
 		if s.environments != nil && !hostedPreserve(hosted) {
 			s.environments.StopAll()
 		}

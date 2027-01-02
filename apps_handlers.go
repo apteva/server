@@ -1501,6 +1501,7 @@ func (s *Server) handleInstallApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	installID, _ := res.LastInsertId()
+	defer s.store.recordSystemChange(body.ProjectID, userID, "Installed app")
 	log.Printf("[APPS] install user=%d app=%s install=%d project=%q version=%s",
 		userID, manifest.Name, installID, body.ProjectID, manifest.Version)
 	if body.Private {
@@ -1808,6 +1809,7 @@ func (s *Server) handleUninstallApp(w http.ResponseWriter, r *http.Request) {
 	// Runtime side effects only happen after every authorization/dependency
 	// check and the database transaction has committed.
 	s.detachUninstalledAppTools(detachPlan)
+	s.store.recordSystemChange(receipt.ProjectID, getUserID(r), "Uninstalled app")
 	s.installedApps.Remove(installID)
 	s.refreshInstallationDefaults()
 	s.RemountStaticApps()

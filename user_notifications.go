@@ -569,8 +569,8 @@ func (s *Server) handleUserNotifications(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		var install int64
-		var project, group string
-		if s.store.dbQueryRowContext(r.Context(), `SELECT install_id,project_id,group_key FROM user_notifications WHERE id=? AND user_id=?`, id, uid).Scan(&install, &project, &group) != nil || !notificationAccess(s.store.boundedDatabase(r.Context()), uid, install, project) {
+		var project, group, kind string
+		if s.store.dbQueryRowContext(r.Context(), `SELECT install_id,project_id,group_key,type FROM user_notifications WHERE id=? AND user_id=?`, id, uid).Scan(&install, &project, &group, &kind) != nil || !notificationAccess(s.store.boundedDatabase(r.Context()), uid, install, project) {
 			http.NotFound(w, r)
 			return
 		}
@@ -604,7 +604,7 @@ func (s *Server) handleUserNotifications(w http.ResponseWriter, r *http.Request)
 			read = *input.Read
 		}
 		// Snapshot-bounded acknowledgement cannot hide a newer arrival in this group.
-		_, err = s.store.dbExecContext(r.Context(), `UPDATE user_notifications SET is_read=?,dismissed=CASE WHEN ? THEN 1 ELSE dismissed END WHERE user_id=? AND install_id=? AND project_id=? AND group_key=? AND id<=?`, read, input.Dismiss, uid, install, project, group, id)
+		_, err = s.store.dbExecContext(r.Context(), `UPDATE user_notifications SET is_read=?,dismissed=CASE WHEN ? THEN 1 ELSE dismissed END WHERE user_id=? AND install_id=? AND project_id=? AND group_key=? AND type=? AND id<=?`, read, input.Dismiss, uid, install, project, group, kind, id)
 		if err != nil {
 			fail(err)
 			return

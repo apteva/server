@@ -90,14 +90,11 @@ func (s *Server) connectionToolDefinitions(uid int64, record *MCPServerRecord) (
 	if app == nil {
 		return nil, fmt.Errorf("integration %s is not in the catalog", conn.AppSlug)
 	}
-	allowed := map[string]bool{}
-	for _, name := range record.AllowedTools {
-		allowed[strings.TrimPrefix(strings.TrimPrefix(name, record.Name+"_"), app.Slug+"_")] = true
-	}
+	allowed := s.store.integrationToolFilter(app, conn.ID, record.Name, record.AllowedTools)
 	tools := []installMCPToolInfo{}
 	for i := range app.Tools {
 		t := &app.Tools[i]
-		if len(allowed) > 0 && !allowed[t.Name] {
+		if allowed != nil && !allowed[t.Name] {
 			continue
 		}
 		tools = append(tools, installMCPToolInfo{Name: t.Name, Description: fmt.Sprintf("[%s] %s", app.Name, t.Description), InputSchema: integrationMCPInputSchema(t)})
@@ -118,7 +115,7 @@ func (r *simulationRun) prepareTools() {
 		if r.subs[alias] != nil {
 			continue
 		}
-		for capability, b := range systemAgentBindings(r.st.Doc, r.st.Doc.Agents[alias]) {
+		for capability, b := range systemAgentBindings(r.st.Doc, alias, r.st.Doc.Agents[alias]) {
 			if used[capability] || r.mode == "sandbox" && b.Type == "app" {
 				continue
 			}
@@ -509,6 +506,7 @@ func (s *Server) outdatedTools(uid int64, x spec.SimulationRun) []string {
 	var out []string
 	for _, capability := range slices.Sorted(maps.Keys(x.ToolVersions)) {
 		b, ok := systemAgentBindingMap(st.Doc)[capability]
+		b = anyMember(st.Doc, capability, b)
 		if !ok {
 			continue
 		}
@@ -535,6 +533,20 @@ func (s *Server) toolVersion(uid int64, pid, capability string, b spec.Binding) 
 	}
 	s.toolVersions.Store(key, cachedToolVersion{digest, time.Now()})
 	return digest
+}
+
+// anyMember is the connection of the first agent that has the capability, if
+// each agent of a group has its own. Their tools are the same.
+func anyMember(d spec.System, capability string, b spec.Binding) spec.Binding {
+	if b.EachMember() {
+		for _, k := range slices.Sorted(maps.Keys(d.Agents)) {
+			if slices.Contains(d.Agents[k].Capabilities, capability) {
+				b, _ = d.Binding(k, capability)
+				return b
+			}
+		}
+	}
+	return b
 }
 
 // sandboxMocks limits a sandbox scenario to mocks of connections. Its apps

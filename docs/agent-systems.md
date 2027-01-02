@@ -4,6 +4,16 @@ Each project has one current `agentsystem/v1alpha1` definition. The existing pro
 
 ## Try it
 
+[Test work items](work-tutorial.md) starts with an immediate draft. Follow assignments through Inbox questions, independent tool decisions, scheduled starts and recurring work with saved access.
+
+No app installation is required. With editor access, open **Work → New work**, give the item a title and select **Create work**. You can leave it unassigned, attach a brief, set a deadline and complete it yourself. This path requires no model, agent or chat. Assign it later to hand it to an agent. A stopped agent receives the handoff when it starts.
+
+With a model provider connected, open **Chat** and ask Helper to create an agent. Review the draft, edit its name or instructions, then choose **Create and start agent**. Helper reports the outcome in Chat. No messaging app is required.
+
+To track a message from the dashboard agent widget, choose **Track as work**. The item keeps the original instructions, files and agent without resending the prompt. Use **Open work** in the widget to inspect the result and history, or **Open chat** in Work to return to the exchange. A tracked item stays open until someone finishes or cancels it.
+
+Open **Inbox** for questions, decisions, team updates, completed work and problems. A person with viewer access can answer questions addressed to them without access to the project work list. Editors can inspect requests. Only the addressed person or project owner can answer. Refresh after a disconnection if a change has not appeared yet.
+
 Create an agent under **Agents**, give it a name, instructions and a model, then start it. On **Dashboard → Live team → History → Live input and executions**, select the agent and send a message. **Testing → Scenarios** lets you exercise an agent or team in isolation. For model runs, leave scripted steps empty and choose **Core + mock tools** in **Testing → Runs**.
 
 For teamwork, open an agent’s **Communication** tab to grant explicit routes. Keep **Specialist proposals → Use project policy** unless you want to limit this parent. Reusable templates under **Settings → Agent system → Agent templates** are optional. Proposal restrictions can be updated while the agent runs. **Testing → Changes → Versions → Propose a specialist** accepts an approved template or original instructions, a name and a reason. Server enforces the same limits and approvals used for Helper proposals.
@@ -89,22 +99,102 @@ bindings:
 policies: {communication: deny}
 ```
 
-Install Storage in the project for this example. Start both agents. Ask Helper in a conversation bound to that project to send “List project files” to `inbox` and check the returned trace. Manager can delegate to `files`. Only `files` gets Storage. A reply is tied to exactly one input, request or delegation. Carry `parent_id` on related work so the delegated work and final answer appear in the same trace.
+Install Storage in the project for this example. Start both agents. Ask Helper in a conversation bound to that project to send “List project files” to `inbox` and check the returned trace. Manager can delegate to `files`. Only `files` gets Storage. If Files asks which folder to check, Manager replies to the question ID. Files still owes the list. Files replies to the work ID to submit the result, then Manager answers the original input. Use `parent_id` to keep these exchanges in the same trace.
+
+### Work, messages and decisions
+
+Open **Work → New work**, enter a title and optional instructions, then choose an agent or leave the item unassigned. Expand an item to inspect progress and history. Use its **⋯** menu to assign it, change its deadline or mark it done with a result. Cancellation needs a reason. Select **History** to reopen a finished item with an explanation and optionally a different agent. An app that created work expects one answer from the chosen agent. To change that assignment, cancel the item and start again in the app.
+
+A delegation or a titled input creates work. An agent can also record a commitment made in chat with `system_work_update` and action `accept`. This creates no extra message. An item's ID survives assignment and reopening. A related message carries `work_id`, and its delivery status stays separate from the work status. A settled turn can leave work open. A question can leave it waiting. Answering the question lets work continue. Submitting a result closes the work and preserves the earlier messages.
+
+Server checks unanswered user questions, scheduled work with a title, delegated work and commitments made in chat. After an idle turn it reminds the agent, allowing time for delivery, active turns and outstanding dependencies. If the agent stays silent, Server reports the problem and still accepts a late answer. A deadline warning leaves work open. Agents can record an explicit wait and an optional wake time.
+
+**Open** shows unfinished items and their latest progress. **Upcoming** lists timed runs and follow-ups in your local time zone, plus paused and event triggers. A deadline alone never schedules a run. **History** contains completed, failed and cancelled work. Filter by agent or add **Work** and **Upcoming** separately in Dashboard. The widgets link back to the same records.
+
+Each new direct assignment has its own execution thread. Reply from the item or **Inbox**. The bell, Inbox and Work all address the same request. The answer returns to the worker without creating a General chat. A reassignment or reopening keeps the work ID and starts a fresh assignment. An old single-use decision cannot authorize that assignment. Work tracked from an existing chat retains its source context.
+
+Open the waiting item to review its own questions and approval requests. Approving allows a single matching call with the same arguments and scope. A second call subject to mandatory approval requires a fresh decision. In Learn, an owner can separately review and save a permission for a declared read. Silence never grants permission. See **Recent approvals** in the agent’s permissions for decisions and when an approval was used.
+
+[Test permissions and approvals](permissions-tutorial.md) covers the four approval choices, blocking, saved scopes, expiry, revocation and agent review. Agent access stores review rules in the existing capability permission set. A matching denial wins, followed by mandatory checks, then the approval preset. Importing an old definition cannot create or restore saved permissions. Revoke them before moving a definition to another project.
+
+#### Choose when work begins
+
+In **New work**, select an agent and choose a start. Only **Now** supports file attachments. A deadline sets the finish target.
+
+| Start | What happens |
+| --- | --- |
+| Now | The agent receives the assignment immediately. Leave it unassigned to keep a brief in Open. Assigning that brief starts it. |
+| Later | The project reserves one work ID when it saves the trigger. In Upcoming, expand it and select **Open work** to bookmark the item. |
+| Recurring | Each occurrence creates a new item. The scheduler skips occurrences while the preceding item is open, including while it waits for an answer or approval. |
+| On an event | Each matching event from the selected capability creates work. Delivery depends on the configured app or connection. |
+
+For a one-time test, schedule **Venue** five minutes ahead. Set a deadline tomorrow. Restart the test agent and verify the same item under **Upcoming**. Use **⋯** to reschedule, pause or choose **Run now**. Starting early consumes the one-time occurrence. Answer the agent’s question from Inbox and check the same ID in History.
+
+For a recurring test, set **Paris** to **Every minute**. Wait for one approval and leave it open through the next minute. Check **Last skipped** and pause the trigger. Approve once. Resume after completion, wait for a new item, then **Cancel trigger** and reject the second request. Removing a trigger cancels a pending one-time start or ends future repetitions. Already dispatched work continues.
+
+Work uses the same project triggers as the agent system editor. For example, with a future start and an existing agent key, the following entries belong under `triggers` in the project definition.
+
+```yaml
+venue:
+  agent: planner
+  title: Venue
+  message: Ask the owner for the venue and draft the invitation.
+  schedule: {once: "2030-01-03T09:00:00+01:00"}
+  due: "2030-01-03T12:00:00Z"
+review:
+  agent: planner
+  title: Review
+  message: Review outstanding invitations.
+  schedule: {every: week, on: [monday], at: "09:00", timezone: Europe/Paris}
+```
+
+Include the time zone offset or Z in `once`. Use whole seconds. A trigger deadline requires a titled one-time start and must follow it. Keep the same trigger key when editing. A consumed entry stays in the definition so reapplying it cannot repeat the run. Use a new key for a new occurrence.
+
+#### Try three assignments without Chat
+
+Use a test project with a running Planner and only the read-only Weather lookup configured as in [Test permissions and approvals](permissions-tutorial.md). Require owner approval on every call, with human review and no saved allowance. Each assignment uses provider allowance.
+
+In **Work → New work**, assign the following items to Planner before responding to any requests.
+
+| Title | Instructions |
+| --- | --- |
+| Paris | Look up the current weather in Paris, France with the weather tool. Return the temperature in Celsius. |
+| Madrid | Look up the current weather in Madrid, Spain with the weather tool. Return the temperature in Celsius. |
+| Venue | Write an invitation for Friday. Ask the owner for the missing venue via an Inbox free-text question first. Wait for the answer. Do not send anything externally. |
+
+Wait for three requests and restart Planner. Open Venue from Inbox and answer “Cedar Hall”. Reject Madrid and approve Paris. In **History**, confirm the invitation uses Cedar Hall and only Paris returned fresh weather. General chat should stay unchanged.
+
+The optional live check in [work_flow.mjs](../testdata/work_flow.mjs) uses a temporary database and an operator-provided Codex test fixture. It restarts the server and agent, reloads both widgets, answers at phone width and checks the execution count. Set `SCHEDULES=1` for the one-time and recurring browser exercise with overlapping runs, approvals and restarts.
+
+#### Client behavior
+
+Use a fresh `key` per create or accept operation and reuse it for transport retries. A changed payload with the same key returns a conflict. To track an existing input, pass its `source_id` instead of an agent or new attachments. The input reports `tracked_work_id` and `work_status` separately from delivery. New operator messages and new standalone items accept `uploads` with `filename`, `mimeType` and base64 `data` for up to 10 files totaling 25 MiB.
+
+Under `/api/projects/{id}/system`, use `GET /work?attention=1` for results and problems. Use `status=scheduled` for planned one-time items, `status=active` for open work or `status=history` for past work. Use `owner` for the numeric agent ID and `timed=1` for timed waits. Pass the previous page's `next` as `before` on work and approvals or as `after` on requests. The Go client offers `WorkPage`, `RequestsPage` and `ReceiveWithFiles`. Refetch after reconnecting and on `system.interaction`, `system.work` and `system.approval`. Event payloads are change notifications. Fetch the authorized record for details.
 
 ### Tools and access
 
 | MCP operation | Behavior |
 | --- | --- |
 | `system_relationships` | Show the caller's outgoing routes and groups. Helper sees agent keys, routes and interfaces. |
-| `system_send` | One-way message to `to`. |
+| `system_send` | Send a one-way message to an agent, a group or `@owner`. Use the group name in `to` for fan-out. |
 | `system_request` | Ask `to` for an asynchronous response. |
 | `system_delegate` | Assign work to `to` and await an explicit outcome. |
-| `system_publish` | Fan out to a `group` with 1–64 other members. All recipients need send permission before the first delivery. Each delivery has its own receipt. |
+| `system_work` | List open work requested by or assigned to the caller. Set `all` to include finished items. |
+| `system_work_update` | Accept work, report progress, wait or resume. Requesters can assign, set deadlines, cancel and reopen work. |
 | `system_reply` | Answer `parent_id` once with `outcome` set to `completed` or `failed`. The original sender and thread are resolved by Server. |
 | `system_receive` | Helper sends external input to an explicit `agent` or `interface`. |
 | `system_history` | Inspect messages involving the authenticated agent. An editor's project-bound Helper can inspect the whole project. Use `trace_id` to expand and `before` to paginate. |
 
 Core prefixes the agent tools with `apteva-system_` and Helper tools with `apteva-server_`. The agent endpoint uses a dedicated loopback capability bound to the project and agent. It grants no platform management privileges. Helper cannot supply a sender or change its bound project. Native agents use explicit directed permissions by default. `policies.communication: allow` allows all pairs of distinct project agents. The legacy management MCP tool `agents_send_event` is blocked for project agents and project-bound Helper calls. Existing app channels, external protocols and operator APIs keep their separate authorization checks.
+
+### Interactive messages in Chat and Inbox
+
+Use `system_request` with `to: "@owner"`, the original `parent_id` and `data.card` to collect a decision. A proposal can include editable fields and named buttons. Apps can ask the same question with `AskCard`. Chat, Inbox and the bell share one request ID. Submitting a button sends a normal `reply` with the selected `choice` and validated `data.values`. Dismiss and reopen send `notice` messages to the same recipient. A dismissed proposal can be reopened in Inbox history.
+
+The recipient acts through its existing tools and reports the result separately. For example, Helper waits for the edited answer, then calls `apteva-server_agents_create` with the confirmed name and request ID as `idempotency_key`. The gateway loads the confirmed instructions from the reply. The server verifies the project, conversation, caller and answer, consumes the review once, and applies the normal creation policy. Managed changes still require their configured verification and review. For a reviewed work item Helper calls `apteva-system_system_work_update` with `action: "create"` and the request ID as `key`.
+
+Button labels and choices carry no tool permissions. When a tool needs approval, only a decision on its server-issued approval request allows the agent to retry that exact call once.
 
 ### Operator and app APIs
 
@@ -115,6 +205,41 @@ The project system API adds the following suffixes.
 | GET | `/runtime` | Enabled flag, revision, agent names by key, routes, groups and interfaces |
 | POST | `/interactions` | One operator input. Example body `{"action":"receive","interface":"inbox","key":"files-001","message":"List files"}` |
 | GET | `/interactions?trace_id=…&before=…` | Up to 50 records newest first. Omit the trace for recent activity. Use `next` as the next cursor. |
+| GET | `/conversations?agent_id=…&q=…` | Personal conversations with this agent, including empty chats and the original unnamed conversation. Optional search covers titles and messages. |
+| POST | `/conversations?agent_id=…` | Use `{"action":"create","title":"Weekly memo"}`. Keep the returned `conversation` for `rename`, `archive`, `restore` or `read`. For `read`, supply the last visible message ID as `message`. |
+| GET | `/interactions?agent_id=…&mine=1&conversation=…` | Personal history in one native conversation. Use `default` for the original unnamed history. Omitting the filter returns all visible conversations. |
+| GET | `/news?inbox=1` | Reports, alerts, unread proactive messages, work problems and personal read positions. Combine with pending items from `/requests` by interaction ID. |
+| POST | `/news` | Record a personal read receipt with `{"id":"…"}`. Add `"request":true` when opening a review or `"dismiss":true` to dismiss a notice. A request receipt cannot dismiss or decide the request. |
+| GET | `/requests?answered=1` | Add `&closed=1` to include questions dismissed without an answer. Recent answered questions and their replies, subject to the same address rules as open requests. Pass `next` as `after`. |
+| GET | `/work?open=1&agent=files` | Filter work by status and agent. Both filters are optional. Pass `next` as `before` for older items. |
+| GET | `/work?id=…` | One item in `items`, with up to 200 recent events in chronological order. |
+| POST | `/work` | Create with `{"action":"create","title":"Review","agent":"files"}`. Use the returned `id` for `assign`, `due`, `finish`, `cancel` or `reopen`. Supply `reason` for the result, cancellation or reopening. |
+| GET | `/requests` | Questions and calls awaiting your answer. |
+| POST | `/requests` | Send `id` and `message` for an answer. For a tool call, include `decision` set to `approve` or `reject`. |
+| GET | `/approvals` | Recent tool requests visible to you, newest first. Pass `next` as `before` for older decisions. |
+
+### Native Chat and Inbox
+
+Use the returned conversation ID on each new `receive`. The ID stays stable when the user renames or archives the chat. Each participating agent gets its own Core thread for that conversation. The title, archive flag and read position belong to the signed-in user. Marking a chat read leaves pending questions and approvals open.
+
+Inbox and its dashboard widget show open requests, proposals, approvals, problems, alerts and reports. The bell uses the same rows and also shows proactive messages and app notifications. An app notification for an existing request shares its row and count. Normal replies stay in Chat. Use Work for routine progress and completed results.
+
+Open **Inbox → History** for past answers, decisions and dismissed items. Reopening a dismissed proposal brings it back for review. Reading a notice is personal. Resolving a request updates everyone who can see it.
+
+Chat, the bell, Inbox and the dashboard widgets answer the same request ID through `POST /requests`. An ordinary message starts a new exchange. A tool decision needs an explicit approval or rejection. Repeating an identical answer returns the original receipt. A conflicting answer fails. Work keeps its own lifecycle, including when it was tracked from a message.
+
+For local browser checks, copy `testdata/native_chat.mjs` and `testdata/chat_interruptions.mjs` to a directory with `playwright-core` installed. Set `SERVER_BIN`, `CORE_CMD` and `CHROME_BIN` to absolute paths. Each run uses a temporary account, real Core and a scripted local model.
+
+```sh
+node native_chat.mjs
+TRAY=1 node native_chat.mjs
+INTERRUPTIONS=reject node native_chat.mjs
+INTERRUPTIONS=approve node native_chat.mjs
+```
+
+The two `INTERRUPTIONS` runs cover the final tutorial step. They send three questions in quick succession, switch conversations, leave an Inbox question pending through an unrelated message and an agent restart, then answer from the bell with Inbox and Dashboard open. They review one approval in two tabs, check the controls at 375 pixels wide and verify that a conflicting decision fails. A local weather endpoint counts calls. Rejection must produce zero calls and approval exactly one.
+
+For the separate, billable Codex test, set `APTEVA_CORE_BIN` to the Core binary and run `APTEVA_RUN_REAL_LLM_TESTS=1 go test -count=1 -run '^TestNativeChatRealCodex$' -v .` with a local Codex login. The default is `gpt-6.2-sol`. Override it with `APTEVA_CHAT_MODEL`.
 
 Sidecars use `AppCtx.SystemAPI().ReceiveTarget` and `Result` over the authenticated `/api/apps/callback/system` route. A running installation needs `platform.instances.write` and an enabled attachment to the destination agent. Set `agent` for a direct message or `interface` for a named route. The existing `Receive` method addresses an interface. An app can retrieve only exchanges it initiated and their direct replies.
 
@@ -131,7 +256,7 @@ The existing `platform-info` callback advertises `system.version` 1, `direct_age
 
 Pass `notify: true` at submission to request a durable reply notification. This requires `platform.events.subscribe`. The parent outcome and the existing AppBus target outbox record commit together, including when Core telemetry arrives before the receipt. The reserved subscription key `/system.interaction` is outside the app-defined namespace. The normal dispatcher delivers the sanitized `system.interaction` projection to the originating installation's `/events` handler. Retries reuse the same delivery ID. Delivery is at least once. Consumers persist a deduplication key before acknowledging. Fetch message content using `Result` with the parent ID.
 
-Upgrade Server first. Older callers continue to use their existing contracts without unsolicited notifications. Deploy the SDK before opting individual apps in. Keep saved transport ownership for every in-flight message or task. For untracked work, only the app knows whether delivery has begun. Preserve that state and finish it on the original path. Never enqueue the same input through both a thread operation and a system interaction. Use a unique key across all agents within a project and installation. The existing Core inbox still deduplicates native retries by interaction ID.
+Back up the database before upgrading. Keep the matching Server and dashboard together. At startup Server moves legacy work flags and decisions into `system_work_items`, `system_work_events` and `system_approvals` in a transaction. It preserves work IDs, recorded progress and consumed approvals. Chat commitments keep their work IDs and lose the synthetic input row. Reopening the database skips the conversion. The old server expects the previous schema. To roll back, restore the pre-upgrade backup along with the old binaries. Deploy the SDK before opting individual apps in. Keep saved transport ownership for every in-flight message or task. For untracked work, only the app knows whether delivery has begun. Preserve that state and finish it on the original path. Never enqueue the same input through both a thread operation and a system interaction. Use a unique key across all agents within a project and installation. The existing Core inbox still deduplicates native retries by interaction ID.
 
 Run `GOWORK=off go test -run '^TestSystemApp' .` with `APTEVA_SYSTEM_TEST_CORE` set to the absolute path of a compatible Core checkout for the existing-thread round trip. It uses a recording provider and a temporary overlay.
 
@@ -139,12 +264,70 @@ Run `GOWORK=off go test -run '^TestSystemApp' .` with `APTEVA_SYSTEM_TEST_CORE` 
 
 Use a unique `key` per logical operation and 1–32,768 bytes of message text. Retries reuse the key, body, sender and original thread. Different inputs under the same key conflict. A missing receipt is `unknown`. An interrupted delivery can be reclaimed after 90 seconds with the same key. Start a stopped recipient and retry with the same key. Once Core accepted an execution, a retry reads its existing receipt. A settled execution can still be `pending` until the recipient explicitly answers. Inspect the trace before starting new work.
 
-`system_interactions` stores message content, parent links, revision, receipt and status. Treat its contents as private project data. Server sends tracked events through Core's existing `/event` inbox and acknowledges `/event-lifecycle` transitions after persistence. Install ID zero is reserved for native delivery. AppBus publishes metadata via `apteva-server` / `system.interaction`. Live Team consumes normal native activity events. Neither public projection includes message text. Expanded traces correlate tool names and results only through Core execution IDs and omit tool arguments and outputs.
+`system_interactions` stores message content, parent links, revision, receipt and status. Treat its contents as private project data. Server sends tracked events through Core's existing `/event` inbox and acknowledges `/event-lifecycle` transitions after persistence. Install ID zero is reserved for native delivery. On the `apteva-server` AppBus lane, subscribe to `system.interaction` for messages and `system.work` for work changes. Refresh the corresponding API view for private details. Live Team consumes normal native activity events. Neither public projection includes message text. Expanded traces correlate tool names and results only through Core execution IDs and omit tool arguments and outputs.
 
 
 
 Run `GOWORK=off go test -short -run '^TestInteraction' .`. Set `APTEVA_SYSTEM_TEST_CORE` to the absolute path of a compatible Core checkout for the additional round trip. It uses a temporary Go overlay, a recording provider, real Core tracked events and the HTTP MCP client. It leaves the Core checkout unchanged.
 
+
+### Runtime compatibility and recovery
+
+Use a matched Server and Core. Read `GET /api/projects/{id}/system/runtime` with the operator's own credentials before attaching a client. The response includes the project ID, revision, server and Core versions, supported features, current agent IDs and groups. Check `protocol` and every required feature. Older binaries that only print a version cannot advertise Core features. The SDK's `Client.Attach` checks these values. Store only the project ID, revision and required features for reconnect. Keep each person's bearer token or authenticated transport separate. Use that person's session for their decisions.
+
+Bind models to configured providers and capabilities to authorized project connections in the document. Use `Client.Diff` for preview and `Client.ApplyReviewed` with the same document, plan and revision after review. If the connection drops during a write, reload the project and check its revision and history before deciding whether to retry. Applying a system never starts agents. Proposals still require verification against the current project and test revisions. Permission changes require an owner.
+
+A project may set `policies.parallel` to a positive integer. Stop the project's agents before changing it. The limit covers concurrent agent turns across local Core processes. Queued tools retain the turn while executing. A pending approval holds no turn. A process exit releases its slots. Multiple independent Server hosts do not share these local locks.
+
+A dollar budget pauses work and asks the owner when usage includes a call with no price. Token-only budgets stay independent. Pricing and spend are checked on the budget monitor's cycle. A budget cannot cancel charges already in flight.
+
+On shutdown, Server lets Core finish or disconnect from in-flight tools. At startup Core resumes interrupted turns and reports unknown outcomes. An identical uncertain MCP operation in that session stays blocked. Reconcile the original call ID against the service before authorizing any follow-up. For irreversible operations the downstream service should also enforce idempotency.
+
+### Customer events
+
+A trigger may use a payload field and a separate namespace. For example, two shops can use the same customer number with different `conversation_name` values.
+
+```yaml
+capabilities:
+  shop:
+    events:
+      message.received:
+        payload:
+          type: object
+          required: [customer, text]
+          properties:
+            customer: {type: integer}
+            text: {type: string}
+triggers:
+  incoming:
+    agent: support
+    capability: shop
+    events: [message.received]
+    conversation: customer
+    conversation_name: boots-customer
+```
+
+Declare each event under its bound name. Payload schemas use the same subset as work results. Invalid data produces an owner notice without the payload and creates no work. A customer thread has separate recall and cannot use native cross-thread messages, history search or helpers. Give external services scoped credentials and enforce customer access there as well.
+
+Adding a member to a group with a project connection named using `{{member}}` can create the connection automatically for services that explicitly require no credentials. Preauthorize separate accounts for other members. Removing a creator also removes the dependents recorded during system hiring. This ownership record is separate from proposal authorship. Older agents without explicit ownership records remain independent.
+
+For a model with a locally negotiated price, the server operator can set `APTEVA_MODEL_PRICES` before startup. For example, `{"local-model":{"input":12,"output":24}}` sets USD per million tokens, counting cached input at the input rate. Use the model ID reported in telemetry. These overrides apply to every project on that server. Both nonnegative rates are required. Leave genuinely unknown models out of the map. A zero is an explicit declaration that those tokens are free. Use the same rates on restart.
+
+### Running the portable conformance suite
+
+Use a clean export of `apteva/agent-system-spec` at `ee869a04979785ace372b2d7349bf98d309155e1`. Set `SPEC` to the export directory and `BIN` to a directory containing the matched Server and Core binaries. Run from the Server repository.
+
+```sh
+bash tools/agsys/build.sh "$SPEC" "$BIN/agsys-apteva"
+"$BIN/agsys-apteva" test --on apteva --command "$BIN/apteva-server"
+"$BIN/agsys-apteva" test --control --on apteva --command "$BIN/apteva-server"
+```
+
+This build uses a Go overlay for the two Apteva adapter sources. The case files, assertions, control protocol and runner stay unchanged. The stock adapter discards event schemas and blocks named conversations, turn limits and cost budgets before deployment. Report results for the two adapters separately. A summary of “none failed” can include unsupported cases and behavioral differences.
+
+For spec versions with `usd_per_million` on local models, the adapter passes those rates to the isolated test server. Conflicting rates for one model ID stop startup. The owner can extend a metered budget once per decision. A budget with missing pricing stays paused.
+
+The adapter maps reasoning effort and imports local skill instructions from `SKILL.md` under an explicitly configured `APTEVA_SKILLS_DIR`. It does not execute skill scripts or fetch remote folders. The upstream CLI's live Apteva gate remains closed. The local HTTP control tests use scripted models and mock tools.
 
 ## Simulations
 

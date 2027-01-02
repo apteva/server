@@ -28,7 +28,7 @@ func validateDeviceSchemaValue(s map[string]any, v any, path string, depth int) 
 			return fmt.Errorf("%s: unsupported schema constraint %s", path, key)
 		}
 	}
-	bad := func() error { return fmt.Errorf("%s does not match its device tool schema", path) }
+	bad := func() error { return fmt.Errorf("%s does not match its schema", path) }
 	if values, ok := s["enum"].([]any); ok {
 		found := false
 		for _, x := range values {

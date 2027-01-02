@@ -986,6 +986,23 @@ func (s *Server) handleSubscriptionWebhook(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, map[string]string{"status": "filtered", "subscription": sub.ID})
 		return
 	}
+	if !s.eventNamed(sub, r.URL.Query().Get("event")) {
+		writeJSON(w, map[string]string{"status": "filtered", "subscription": sub.ID})
+		return
+	}
+	if sent, err := s.sendEvent(r.Context(), sub, eventID(r), "webhook:"+sub.Slug, body, r.URL.Query().Get("event")); sent {
+		if err == errEventRejected {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		if err != nil {
+			log.Printf("[WEBHOOK] sub %s: %v", sub.ID, err)
+			http.Error(w, "event storage unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		writeJSON(w, map[string]string{"status": "delivered", "subscription": sub.ID})
+		return
+	}
 	delivered := false
 	if sub.DeleteOnMatch {
 		claimed, err := s.store.ClaimSubscriptionDelivery(sub.ID)

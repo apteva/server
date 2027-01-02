@@ -685,6 +685,41 @@ func TestResumeRunningInstancesManualModeSkipsSpawn(t *testing.T) {
 	}
 }
 
+func TestResumeStopsTheCoreOfACrashedServer(t *testing.T) {
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/health" || r.Header.Get("Authorization") != "Bearer core_test" {
+			w.WriteHeader(401)
+		}
+	}))
+	defer core.Close()
+	port := core.Listener.Addr().(*net.TCPAddr).Port
+	s := newTestServer(t)
+	s.agents.coreCmd = "/definitely/missing/apteva-core"
+	user, _ := s.store.CreateUser("resume@test.com", "hash")
+	for _, own := range []bool{true, false} {
+		old := exec.Command("sleep", "60")
+		if err := old.Start(); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() { _ = old.Wait(); close(done) }()
+		inst, _ := s.store.CreateAgent(user.ID, "agent", "dir", "autonomous", "{}", "")
+		inst.Status, inst.Port, inst.Pid, inst.CoreAPIKey = "running", port, old.Process.Pid, "core_test"
+		if !own {
+			inst.CoreAPIKey = "core_other" // The pid belongs to another program now.
+		}
+		if err := s.store.UpdateAgent(inst); err != nil {
+			t.Fatal(err)
+		}
+		s.ResumeRunningInstances()
+		if processAlive(old.Process.Pid) == own {
+			t.Fatal(own)
+		}
+		_ = old.Process.Kill()
+		<-done
+	}
+}
+
 func TestInstanceManager_PortTracking(t *testing.T) {
 	im := NewAgentManager(t.TempDir(), "sleep")
 

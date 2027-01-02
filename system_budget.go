@@ -42,6 +42,9 @@ type budgetState struct {
 	Extra  int    `json:"extra,omitempty"`
 	Warned bool   `json:"warned,omitempty"`
 	Asked  bool   `json:"asked,omitempty"`
+	// Full makes new messages wait. It is stored before the owner is asked,
+	// because the agents may still finish a turn before they pause.
+	Full bool `json:"full,omitempty"`
 	// Held lists the agents that this budget paused. Agents a person paused are
 	// not in it, so they never start again by themselves.
 	Held []int64 `json:"held,omitempty"`
@@ -62,7 +65,13 @@ func projectBudgets(st *systemState) []budgetScope {
 		id := st.Rows[k].ID
 		all = append(all, id)
 		if b := st.Doc.Resolve(k).Budget; b != nil {
-			out = append(out, budgetScope{id, k, *b, []int64{id}})
+			members := []int64{id}
+			for _, other := range slices.Sorted(maps.Keys(st.Rows)) {
+				if slices.Contains(payersOf(st.Doc, other), k) {
+					members = append(members, st.Rows[other].ID)
+				}
+			}
+			out = append(out, budgetScope{id, k, *b, members})
 		}
 	}
 	if st.Doc.Policies != nil && st.Doc.Policies.Budget != nil && len(all) > 0 {
@@ -92,6 +101,13 @@ func (s *Store) budgetStates(pid string) (map[int64]budgetState, error) {
 	}
 	return out, rows.Err()
 }
+
+// budgetFull says whether new work for an agent has to wait for its own budget
+// or the one of the project.
+func (s *Store) budgetFull(pid string, agents ...int64) (full bool, err error) {
+	err = s.dbQueryRow("SELECT EXISTS(SELECT 1 FROM system_budgets WHERE project_id=? AND agent_id IN (SELECT 0 UNION SELECT value FROM json_each(?)) AND json_extract(state,'$.full')=1)", pid, systemJSON(agents)).Scan(&full)
+	return full, err
+}
 func (s *Store) saveBudget(pid string, agent int64, v budgetState) error {
 	_, err := s.dbExec("INSERT INTO system_budgets(project_id,agent_id,state) VALUES(?,?,?) ON CONFLICT(project_id,agent_id) DO UPDATE SET state=excluded.state", pid, agent, systemJSON(v))
 	return err
@@ -105,8 +121,9 @@ func (s *Store) budgetUse(ctx context.Context, b budgetScope, now time.Time) (sp
 		if err != nil {
 			return total, nil, err
 		}
-		u := spec.Usage{CostUSD: stats.TotalCost, Tokens: int(stats.TotalTokensIn + stats.TotalTokensOut)}
+		u := spec.Usage{Unpriced: stats.UnpricedCalls > 0, CostUSD: stats.TotalCost, Tokens: int(stats.TotalTokensIn + stats.TotalTokensOut)}
 		each[id] = u
+		total.Unpriced = total.Unpriced || u.Unpriced
 		total.CostUSD += u.CostUSD
 		total.Tokens += u.Tokens
 	}
@@ -200,7 +217,13 @@ func (s *Server) followBudget(ctx context.Context, scope handoffScope, pid strin
 		}
 		v.Asked = false
 	}
-	warnedNow := percent >= budgetWarning && !v.Warned
+	if v.Full != (percent >= 100) {
+		v.Full = !v.Full
+		if err := s.store.saveBudget(pid, b.agent, v); err != nil {
+			return err
+		}
+	}
+	warnedNow := percent >= budgetWarning && !v.Warned && !(used.Unpriced && b.CostUSD > 0)
 	if warnedNow {
 		text := b.warning(used, percent, v.Extra)
 		for _, id := range b.members {
@@ -215,9 +238,12 @@ func (s *Server) followBudget(ctx context.Context, scope handoffScope, pid strin
 	if percent >= 100 {
 		if !v.Asked {
 			// The agent that used most asks for the project.
-			asker := slices.MaxFunc(b.members, func(x, y int64) int {
-				return b.Percent(each[x], 0) - b.Percent(each[y], 0)
-			})
+			asker := b.agent
+			if asker == 0 {
+				asker = slices.MaxFunc(b.members, func(x, y int64) int {
+					return b.Percent(each[x], 0) - b.Percent(each[y], 0)
+				})
+			}
 			if err := s.askBudget(ctx, pid, interactionActor{}, st, b, asker, used, v); err != nil {
 				return err
 			}
@@ -227,7 +253,7 @@ func (s *Server) followBudget(ctx context.Context, scope handoffScope, pid strin
 			if slices.Contains(v.Held, id) || s.store.agentPaused(id) || !scope.canWork(s, st.Rows[st.alias(id)]) {
 				continue
 			}
-			if percent < budgetHardStop {
+			if percent < budgetHardStop && !(used.Unpriced && b.CostUSD > 0) {
 				active, err := s.agentActiveSince(id, time.Now().Add(-budgetIdle))
 				if err != nil {
 					return err
@@ -317,6 +343,10 @@ func (s *Server) askBudget(ctx context.Context, pid string, actor interactionAct
 	if actor.sim != nil {
 		actor.key = "sim-budget-" + actor.sim.id + "/" + strings.TrimPrefix(actor.key, "budget-")
 	}
+	if used.Unpriced && b.CostUSD > 0 {
+		_, err := s.interact(ctx, pid, actor, spec.Input{Action: "request", To: spec.Owner, Key: "budget", Choices: []string{keepPaused}, Message: subject + " has an unknown model price. The dollar budget cannot be verified. Work is paused. Configure a priced model and review the budget."})
+		return err
+	}
 	spent := spec.Budget{CostUSD: used.CostUSD, Tokens: used.Tokens}
 	if b.CostUSD <= 0 {
 		spent.CostUSD = 0
@@ -365,20 +395,14 @@ func (s *Server) releaseBudget(ctx context.Context, pid string, agent int64, v *
 	if !v.Asked {
 		return nil
 	}
-	x, err := scanInteraction(s.store.dbQueryRow("SELECT "+interactionColumns+" FROM system_interactions WHERE project_id=? AND source_key=? AND "+answerable, pid, budgetRequestKey(agent, v.Start, v.Extra)+"-0"))
+	x, err := scanInteraction(s.store.dbQueryRow("SELECT "+interactionColumns+" FROM system_interactions WHERE project_id=? AND source_key=? AND "+openQuestion, pid, budgetRequestKey(agent, v.Start, v.Extra)+"-0"))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if _, err = s.store.dbExec("UPDATE system_interactions SET status=?,problem='',state=json_set(state,'$.reason',?),updated_at=? WHERE id=? AND "+answerable, spec.StatusCancelled, reason, systemNow(), x.ID); err != nil {
-		return err
-	}
-	x.Status, x.Problem = spec.StatusCancelled, ""
-	s.notifyInteraction(pid, x.Interaction, false)
-	s.settleCard(x, "", "", 0)
-	return nil
+	return s.withdraw(ctx, nil, pid, x, reason)
 }
 
 const budgetReleased = "The budget allows work again, so the last budget warning no longer applies. Go on with your open work."
@@ -472,4 +496,13 @@ func (s *Server) handleBudgets(w http.ResponseWriter, r *http.Request, pid strin
 		out.Budgets = append(out.Budgets, spec.BudgetStatus{Agent: b.alias, Budget: b.Budget, Used: used, Percent: b.Percent(used, v.Extra), Extra: v.Extra, Paused: len(v.Held) > 0, Resets: b.End(now).Format(time.RFC3339)})
 	}
 	writeJSON(w, out)
+}
+
+func (s *Store) projectParallel(pid string) (int, error) {
+	var n int
+	err := s.dbQueryRow(`SELECT coalesce(json_extract(definition,'$.policies.parallel'),0) FROM system_revisions WHERE project_id=? ORDER BY revision DESC LIMIT 1`, pid).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return n, err
 }

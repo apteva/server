@@ -82,7 +82,7 @@ func (s *Server) defaultAppInstallIDsForProject(projectID string) ([]int64, erro
 		SELECT i.id, a.name, COALESCE(i.project_id,'')
 		FROM app_installs i
 		JOIN apps a ON a.id=i.app_id
-		WHERE i.default_for_new_agents=1
+		WHERE i.default_for_new_agents=1 AND a.name<>'conversations'
 		  AND i.status='running'
 		  AND i.private=0
 		  AND (COALESCE(i.project_id,'')='' OR i.project_id=?)

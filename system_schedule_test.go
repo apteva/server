@@ -107,7 +107,7 @@ func TestTimeTriggerDelivery(t *testing.T) {
 	h.at(now)
 	h.at(now)
 	got := h.rows("receive")
-	if len(got) != 1 || got[0].From != spec.Scheduler || got[0].Trigger != "weekly" || got[0].RecipientID != h.files.ID || got[0].Status != "pending" {
+	if len(got) != 1 || got[0].From != spec.Scheduler || got[0].Trigger != "weekly" || got[0].RecipientID != h.files.ID || got[0].Status != "delivered" {
 		t.Fatalf("%+v", got)
 	}
 	second := h.row()
@@ -154,10 +154,6 @@ func TestTimeTriggerNowAndStatus(t *testing.T) {
 	if e != nil || len(v.Schedules) != 1 || v.Schedules[0].Agent != "files" || v.Schedules[0].NextAt != unixTime(h.row().next) || v.Schedules[0].LastAt != "" {
 		t.Fatal(v, e)
 	}
-	// No agent process runs in this test, so the route refuses instead of losing the message.
-	if _, e = h.c.RunTrigger(t.Context(), h.pid, spec.RunTrigger{Trigger: "weekly"}); e == nil || !strings.Contains(e.Error(), "start files first") {
-		t.Fatal(e)
-	}
 	if _, e = h.c.RunTrigger(t.Context(), h.pid, spec.RunTrigger{Trigger: "other"}); e == nil || !strings.Contains(e.Error(), "unknown time trigger") {
 		t.Fatal(e)
 	}
@@ -165,8 +161,11 @@ func TestTimeTriggerNowAndStatus(t *testing.T) {
 	for range 2 {
 		h.at(time.Unix(h.row().next, 0))
 	}
-	if got := h.rows("receive"); len(got) != 2 || got[0].state.Work {
+	if got := h.rows("receive"); len(got) != 2 || got[0].handsOver() {
 		t.Fatalf("%+v", got)
+	}
+	if _, e = h.c.RunTrigger(t.Context(), h.pid, spec.RunTrigger{Trigger: "weekly"}); e != nil || len(h.rows("receive")) != 3 {
+		t.Fatal(e)
 	}
 	// An agent cannot pretend to be the schedule.
 	if _, e = h.s.interact(t.Context(), h.pid, interactionActor{agent: h.files}, spec.Input{Action: "send", To: spec.Scheduler, Key: "x", Message: "Hi"}); e == nil {
@@ -224,11 +223,135 @@ func TestOwnerGetsMessages(t *testing.T) {
 	oneInteraction(t, h.s, h.pid, interactionActor{user: 1}, spec.Input{Action: "receive", Agent: "manager", Key: "one", Message: "Mine"})
 	oneInteraction(t, h.s, h.pid, interactionActor{user: 2}, spec.Input{Action: "receive", Agent: "manager", Key: "two", Message: "Theirs"})
 	for agent, want := range map[int64]int{h.manager.ID: 2, h.files.ID: 0} {
-		if v, e := h.s.store.filteredInteractionHistory(t.Context(), h.pid, "", "", agent, 1); e != nil || len(v.Interactions) != want {
+		if v, e := h.s.store.filteredInteractionHistory(t.Context(), h.pid, "", "", agent, 1, ""); e != nil || len(v.Interactions) != want {
 			t.Fatal(agent, v, e)
 		}
 	}
-	if v, e := h.s.store.ownerNews(t.Context(), h.pid); e != nil || len(v.Interactions) != 1 || v.Interactions[0].ID != x.ID {
+	if v, e := h.s.store.ownerNews(t.Context(), h.pid, nil); e != nil || len(v.Interactions) != 1 || v.Interactions[0].ID != x.ID {
 		t.Fatal(v, e)
+	}
+}
+
+func TestScheduledAlertSeverity(t *testing.T) {
+	h := newScheduleTest(t)
+	h.apply(officeSchedule)
+	h.at(time.Unix(h.row().next, 0))
+	root := h.rows("receive")[0]
+	card := map[string]any{"type": "alert", "title": "Projector", "severity": "critical"}
+	reply := spec.Input{Action: "reply", Parent: root.ID, Key: "alert", Message: "Drill", Data: map[string]any{"card": card}}
+	agent := interactionActor{agent: h.files}
+	if _, err := h.s.interact(t.Context(), h.pid, agent, reply); err == nil || !strings.Contains(err.Error(), "severity") {
+		t.Fatalf("invalid alert error = %v", err)
+	}
+	card["severity"] = "warn"
+	sent := oneInteraction(t, h.s, h.pid, agent, reply)
+	scope, args := newsScope(h.pid, nil, 1, true)
+	v, err := h.s.store.inboxNews(t.Context(), h.pid, 1, true, scope, args)
+	if err != nil || len(v.Interactions) != 1 || v.Interactions[0].ID != sent.ID {
+		t.Fatalf("scheduled alert should appear once: %v, %v", v.Interactions, err)
+	}
+}
+
+func oneTimeOffice(start time.Time) string {
+	return "triggers:\n  venue:\n    agent: files\n    title: Venue\n    message: Draft an invitation.\n    due: \"" + unixTime(start.Add(time.Hour).Unix()) + "\"\n    schedule: {once: \"" + unixTime(start.Unix()) + "\"}\n"
+}
+
+func TestOneTimeTriggerReservation(t *testing.T) {
+	h := newScheduleTest(t)
+	start := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
+	def := oneTimeOffice(start)
+	h.apply(def)
+	original := h.row()
+	if w := h.work(original.id); w.Status != spec.WorkScheduled || w.Due != unixTime(start.Add(time.Hour).Unix()) {
+		t.Fatal(w)
+	}
+	h.at(start.Add(-time.Second))
+	if len(h.rows("receive")) != 0 {
+		t.Fatal("early")
+	}
+	h.stopped[h.files.ID] = true
+	h.at(start)
+	if len(h.rows("receive")) != 0 {
+		t.Fatal("sent to stopped agent")
+	}
+	h.stopped[h.files.ID] = false
+	h.at(start.Add(time.Second))
+	h.at(start.Add(time.Hour))
+	h.apply(def)
+	x := h.row()
+	got := h.rows("receive")
+	if x.next != 0 || len(got) != 1 || got[0].ID != original.id || got[0].WorkID != original.id {
+		t.Fatal(x, got)
+	}
+	if w := h.work(x.id); w.Status != spec.WorkOpen || len(w.Events) < 2 || w.TraceID != got[0].TraceID {
+		t.Fatal(w)
+	}
+	oneInteraction(t, h.s, h.pid, interactionActor{agent: h.files}, spec.Input{Action: "reply", Parent: x.id, Key: "done", Message: "Invitation"})
+	if w := h.work(x.id); w.Status != spec.WorkDone || w.Result != "Invitation" {
+		t.Fatal(w)
+	}
+	if _, err := h.c.RunTrigger(h.Context(), h.pid, spec.RunTrigger{Trigger: "venue"}); err == nil {
+		t.Fatal("ran twice")
+	}
+	v, err := h.c.Schedules(h.Context(), h.pid)
+	if err != nil || v.Schedules[0].NextAt != "" || v.Schedules[0].WorkID != x.id {
+		t.Fatal(v, err)
+	}
+}
+
+func TestOneTimeEditAndCancel(t *testing.T) {
+	h := newScheduleTest(t)
+	start := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
+	h.apply(oneTimeOffice(start))
+	first := h.row()
+	h.apply(strings.ReplaceAll(oneTimeOffice(start.Add(time.Hour)), "agent: files", "agent: manager"))
+	if w := h.work(first.id); w.Owner != "manager" || w.Due != unixTime(start.Add(2*time.Hour).Unix()) {
+		t.Fatal(w)
+	}
+	if err := h.s.followSchedule(h.Context(), h.scope, first, start); err == nil || len(h.rows("receive")) != 0 {
+		t.Fatal("stale dispatch", err)
+	}
+	h.at(start)
+	if len(h.rows("receive")) != 0 {
+		t.Fatal("early")
+	}
+	h.apply("triggers: {}\n")
+	h.at(start.Add(3 * time.Hour))
+	if w := h.work(first.id); w.Status != spec.WorkCancelled || len(h.rows("receive")) != 0 {
+		t.Fatal(w)
+	}
+}
+func TestOneTimeRunNowConsumesStart(t *testing.T) {
+	h := newScheduleTest(t)
+	start := time.Now().UTC().Add(time.Hour)
+	h.apply(oneTimeOffice(start))
+	v, err := h.c.RunTrigger(h.Context(), h.pid, spec.RunTrigger{Trigger: "venue"})
+	if err != nil || v.WorkID != h.row().id {
+		t.Fatal(v, err)
+	}
+	h.at(start.Add(time.Hour))
+	if len(h.rows("receive")) != 1 || h.row().next != 0 {
+		t.Fatal(h.rows("receive"))
+	}
+}
+
+func TestTimeTriggerPauseRejectsStaleDispatch(t *testing.T) {
+	for _, def := range []string{officeSchedule, oneTimeOffice(time.Now().Add(time.Hour))} {
+		h := newScheduleTest(t)
+		h.apply(def)
+		stale := h.row()
+		paused := strings.Replace(def, "    agent:", "    paused: true\n    agent:", 1)
+		h.apply(paused)
+		if _, err := h.c.RunTrigger(h.Context(), h.pid, spec.RunTrigger{Trigger: stale.name}); err == nil {
+			t.Fatal("manual dispatch while paused")
+		}
+		if err := h.s.followSchedule(h.Context(), h.scope, stale, time.Unix(stale.next, 0)); err == nil || len(h.rows("receive")) != 0 {
+			t.Fatal("stale dispatch", err)
+		}
+		h.apply(def)
+		h.at(time.Unix(h.row().next, 0))
+		if len(h.rows("receive")) != 1 {
+			t.Fatal("expected one run after resuming")
+		}
 	}
 }

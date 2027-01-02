@@ -340,6 +340,10 @@ func (s *Server) deliverSubscriptionPayload(sub *Subscription, prefix string, pa
 	if !sub.Enabled {
 		return fmt.Errorf("subscription disabled")
 	}
+	content, _ := json.Marshal(payload)
+	if sent, err := s.sendEvent(context.Background(), sub, "", prefix, content); sent {
+		return err
+	}
 	if sub.AgentID == 0 {
 		return fmt.Errorf("no target agent configured")
 	}

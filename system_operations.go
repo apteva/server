@@ -99,12 +99,18 @@ func (s *Server) systemAudienceFor(a *Agent, pid string, sim *simulationRun) sys
 	return participantTools
 }
 
+// The caller thread comes from Core. A conversation may work on its own
+// interactions, never manage the project or inspect another team's trials.
+func (op systemOperation) conversationAllowed() bool {
+	return op.family == interactionOps && op.tool.Name != "system_review" && op.tool.Name != addAgentTool && op.tool.Name != removeAgentTool
+}
+
 // Caller-supplied names are resolved before dispatch, including on direct calls
 // from clients that cache tools/list. Mocks are scoped to a single sandbox.
 func (s *Server) dispatchSystemTool(w http.ResponseWriter, r *http.Request, body []byte, rpc systemRPC, pid string, a *Agent, sim *simulationRun, thread string) bool {
 	role := s.systemAudienceFor(a, pid, sim)
 	op, ok := systemCatalogs[role].byName[rpc.Params.Name]
-	if !ok || op.family == definitionOps {
+	if !ok || op.family == definitionOps || (isTalkThread(thread) && !op.conversationAllowed()) {
 		return false
 	}
 	rpc.Params.Name = op.tool.Name
@@ -134,6 +140,8 @@ func (s *Server) dispatchSystemTool(w http.ResponseWriter, r *http.Request, body
 type systemRoute struct {
 	family systemFamily
 	owner  bool
+	// people may do this with any role. It shows them only their own part.
+	people bool
 }
 
 // Only operators can approve a deployment or consent to recurring spend.
@@ -146,46 +154,46 @@ func systemHTTPRoute(method, op string) (systemRoute, bool) {
 	suffix := strings.TrimPrefix(op, "system")
 	switch method + " " + suffix {
 	case "GET ", "GET /versions", "POST /validate", "POST /diff":
-		return systemRoute{definitionOps, false}, true
+		return systemRoute{family: definitionOps}, true
 	case "GET /package":
-		return systemRoute{definitionOps, false}, true
+		return systemRoute{family: definitionOps}, true
 	case "POST /apply", "POST /package/preview", "POST /package/apply":
-		return systemRoute{definitionOps, true}, true
-	case "GET /runtime", "GET /interactions", "POST /interactions":
-		return systemRoute{interactionOps, false}, true
-	case "GET /work", "POST /work", "GET /requests", "GET /budgets", "GET /news", "GET /schedules", "POST /schedules":
-		return systemRoute{interactionOps, false}, true
-	case "POST /requests":
-		return systemRoute{interactionOps, true}, true
+		return systemRoute{family: definitionOps, owner: true}, true
+	case "GET /conversations", "POST /conversations", "GET /runtime", "GET /interactions", "POST /interactions":
+		return systemRoute{family: interactionOps}, true
+	case "GET /work", "POST /work", "GET /budgets", "GET /schedules", "POST /schedules":
+		return systemRoute{family: interactionOps}, true
+	case "GET /requests", "POST /requests", "GET /approvals", "GET /news", "POST /news":
+		return systemRoute{family: interactionOps, people: true}, true
 	case "GET /scenarios", "POST /scenarios", "GET /simulations", "POST /simulations":
-		return systemRoute{simulationOps, false}, true
+		return systemRoute{family: simulationOps}, true
 	case "GET /proposals", "POST /proposals":
-		return systemRoute{proposalOps, false}, true
+		return systemRoute{family: proposalOps}, true
 	case "GET /health", "POST /capture", "POST /evaluations":
-		return systemRoute{evaluationOps, false}, true
+		return systemRoute{family: evaluationOps}, true
 	case "POST /evaluation-consent":
-		return systemRoute{evaluationOps, true}, true
+		return systemRoute{family: evaluationOps, owner: true}, true
 	}
 	if len(parts) == 3 && method == "GET" {
 		f := map[string]systemFamily{"files": interactionOps, "versions": definitionOps, "simulations": simulationOps, "evaluations": evaluationOps, "proposals": proposalOps}[parts[1]]
-		return systemRoute{f, false}, f != 0
+		return systemRoute{family: f}, f != 0
 	}
 	if len(parts) == 4 && method == "POST" {
 		switch parts[1] + "/" + parts[3] {
 		case "evaluations/cancel":
-			return systemRoute{evaluationOps, false}, true
+			return systemRoute{family: evaluationOps}, true
 		case "simulations/evidence":
-			return systemRoute{simulationOps, true}, true
+			return systemRoute{family: simulationOps, owner: true}, true
 		case "simulations/cancel", "simulations/judge":
-			return systemRoute{simulationOps, false}, true
+			return systemRoute{family: simulationOps}, true
 		case "proposals/test", "proposals/cancel":
-			return systemRoute{proposalOps, false}, true
+			return systemRoute{family: proposalOps}, true
 		case "proposals/reject", "proposals/apply":
-			return systemRoute{proposalOps, true}, true
+			return systemRoute{family: proposalOps, owner: true}, true
 		}
 	}
 	if len(parts) == 4 && method == "GET" && parts[1] == "simulations" && parts[3] == "compare" {
-		return systemRoute{simulationOps, false}, true
+		return systemRoute{family: simulationOps}, true
 	}
 	return systemRoute{}, false
 }

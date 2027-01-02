@@ -129,6 +129,25 @@ func (s *Server) handlePlatformMCP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "read MCP request", http.StatusBadRequest)
 		return
 	}
+	var reviewID string
+	if agent.Kind == "platform_helper" && isTalkThread(threadID) {
+		var call systemRPC
+		if json.Unmarshal(body, &call) == nil && call.Method == "tools/call" {
+			if s.nativeHelperScope(agent, projectID, threadID) != nil {
+				writePlatformGatewayToolError(w, body, deniedRoute())
+				return
+			}
+			if call.Params.Name == "agents_create" {
+				var scoped []byte
+				scoped, reviewID, err = s.reviewedAgentCall(projectID, threadID, agent, call)
+				if err != nil {
+					writePlatformGatewayToolError(w, body, err)
+					return
+				}
+				body = scoped
+			}
+		}
+	}
 	if agent.Kind == "platform_helper" && s.handleHelperAppTool(w, r, agent, threadID, projectID, body) {
 		return
 	}
@@ -163,6 +182,12 @@ func (s *Server) handlePlatformMCP(w http.ResponseWriter, r *http.Request) {
 	if err := s.checkPlatformToolGrant(agent, body); err != nil {
 		writePlatformGatewayToolError(w, body, err)
 		return
+	}
+	if reviewID != "" {
+		if err = s.claimReview(projectID, reviewID); err != nil {
+			writePlatformGatewayToolError(w, body, err)
+			return
+		}
 	}
 	if s.interceptRuntimeMCP(w, r, agent, projectID, body) {
 		return
@@ -379,6 +404,9 @@ func (s *Server) executePlatformGatewaySubprocess(ctx context.Context, userID in
 	selfPath, err := os.Executable()
 	if err != nil {
 		return nil, err
+	}
+	if s.agents != nil && s.agents.serverCmd != "" {
+		selfPath = s.agents.serverCmd
 	}
 	cmd := exec.CommandContext(ctx, selfPath, "--mcp-gateway", "--user-id="+strconv.FormatInt(userID, 10))
 	cmd.Env = append(os.Environ(),

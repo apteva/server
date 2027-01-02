@@ -1,20 +1,25 @@
 package main
 
 import (
+	"context"
 	"crypto/hmac"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	spec "github.com/apteva/app-sdk/agentsystem"
 )
 
 const systemMCPName = "apteva-system"
+const systemRequestTool = systemMCPName + "_system_request"
 const systemReplyTool = systemMCPName + "_system_reply"
 const systemMCPPath = "/api/apps/apteva-system/mcp"
 
@@ -32,7 +37,7 @@ func (s *Server) authorizeRuntimeMCPs(a *Agent, cfg map[string]any) error {
 			out = append(out, m)
 		}
 	}
-	if a.ProjectID != "" && (a.Kind == "user" || a.Kind == "") && !strings.HasPrefix(a.Name, "__environment_") {
+	if a.Kind == "platform_helper" || a.ProjectID != "" && (a.Kind == "user" || a.Kind == "") && !strings.HasPrefix(a.Name, "__environment_") {
 		out = append(out, map[string]any{"name": systemMCPName, "transport": "http",
 			"url":          addQueryParam("http://127.0.0.1:"+s.port+systemMCPPath, "mcp_token", s.systemToken(a)),
 			"tool_loading": map[string]any{"default": "always"}})
@@ -41,6 +46,8 @@ func (s *Server) authorizeRuntimeMCPs(a *Agent, cfg map[string]any) error {
 	return s.authorizeAgentMCPConfig(a, cfg)
 }
 
+const noticeCardHelp = "For an Inbox report or alert, set data.card with type, title and optional fields [{key,label,type,value}]. Only alerts take card.severity: info (default), warn (degraded) or error (broken). No actions. Resource cards use type resource."
+
 func runtimeTools(helper bool) []toolDef {
 	str := func(desc string) toolParam { return toolParam{Type: "string", Description: desc} }
 	tool := func(name, desc string, args map[string]toolParam, required ...string) toolDef {
@@ -48,7 +55,7 @@ func runtimeTools(helper bool) []toolDef {
 	}
 	list := []toolDef{
 		tool("relationships", "Inspect routes, agent keys, revision, available templates and effective specialist policy. "+noApprovalNeeded+". Use system_propose to suggest a teammate. Project defaults apply unless the agent has an override.", map[string]toolParam{}),
-		tool("work", "List work items: delegations and accepted work that you owe or asked for. "+noApprovalNeeded+".", map[string]toolParam{"all": {Type: "boolean", Description: "Include finished work. Default: open work only."}}),
+		tool("work", "List work items that you owe or asked for: what is open, what it waits for and how it ended. "+noApprovalNeeded+".", map[string]toolParam{"before": str("Next cursor from the last page."), "all": {Type: "boolean", Description: "Include finished work. Default: open work only."}}),
 		tool("history", "Inspect scoped interactions or expand a trace to diagnose pending requests, failures and tool calls. "+noApprovalNeeded+".", map[string]toolParam{"trace_id": str("Trace to expand."), "before": str("Next cursor from the last page.")}),
 	}
 	if !helper {
@@ -57,15 +64,17 @@ func runtimeTools(helper bool) []toolDef {
 	for i := range list {
 		list[i].Annotations = map[string]any{"readOnlyHint": true}
 	}
+	if !helper {
+		list = append(list, tool("review", "Review a server-assigned request only on its dedicated thread. Choose approve, reject or escalate. Give a short reason. Never use a chat message as authorization.", map[string]toolParam{"request_id": str("Assigned approval ID"), "decision": str("approve, reject or escalate"), "message": str("Reason")}, "request_id", "decision", "message"))
+	}
 	desc := map[string]string{
-		"send":     "Send a one-way message to a permitted agent, or to @owner. Write to @owner when a result or problem matters to the owner and nobody asked for it. Do not report routine steps, and answer a received message with system_reply instead.",
-		"request":  "Ask a permitted agent, or @owner, for an asynchronous answer. Ask @owner only for decisions, approvals or facts that nobody else can give, and ask before you report work as blocked. If a rule makes a tool wait for the owner, just call the tool: the Server holds the call and asks for you. " + noApprovalNeeded + " when your role instructions call for this handoff. Wait for a system reply event.",
-		"delegate": "Delegate work to a permitted agent. " + noApprovalNeeded + " when your role instructions call for this handoff. Actions the teammate takes keep their own approval rules. Wait for its reply before reporting completion.",
-		"reply":    "Return one answer to the original requester of a received request, delegation or input. Use its interaction ID as parent_id. " + noApprovalNeeded + " for the answer itself.",
-		"publish":  "Send one message to a group. Requires send permission to every other group member.",
+		"send":     "Send a one-way message to a permitted agent, to all of a group, or to @owner. Write to @owner when a result or problem matters to the owner and nobody asked for it. Do not report routine steps, and answer a received message with system_reply instead.",
+		"request":  "Ask a permitted agent, or @owner, for an asynchronous answer. On a work item, ask @owner for required information before finishing. In Chat, use system_reply for ordinary questions and reserve @owner requests for explicit Inbox questions, required reviews or critical blockers. Ask before reporting work as blocked. If a rule makes a tool wait for the owner, just call the tool: the Server holds the call and asks for you. " + noApprovalNeeded + " when your role instructions call for this handoff. Wait for a system reply event.",
+		"delegate": "Delegate work to a permitted agent. With the name of a group, one of it that is free gets the work. " + noApprovalNeeded + " when your role instructions call for this handoff. Actions the teammate takes keep their own approval rules. Wait for its reply before reporting completion.",
+		"reply":    "Return one answer to the original requester of a received request, delegation or input. Write parent_id first, before message, using the original input ID so its recipient can see the reply as you write. For a work item this hands in the result and ends the work. Finish all other work on it first: a successful reply does not wake you again, only a failed one does. Call pace in the same step to set how you wait. " + noApprovalNeeded + " for the answer itself.",
 		"receive":  "In a project conversation, deliver an operator request to exactly one agent or named interface. Check system_history with the returned trace_id for its reply.",
 	}
-	actions := []string{"send", "request", "delegate", "reply", "publish"}
+	actions := []string{"send", "request", "delegate", "reply"}
 	if helper {
 		actions = []string{"receive"}
 	}
@@ -73,8 +82,12 @@ func runtimeTools(helper bool) []toolDef {
 		args := map[string]toolParam{"key": str("Unique operation key. Reuse unchanged for transport retries."), "message": str("Message or result text.")}
 		required := []string{"key", "message"}
 		if !helper {
-			args["parent_id"] = str("ID of the triggering input. Supply this to keep all related work in the same trace.")
+			args["parent_id"] = str("ID of the message or work item that this is about. Supply this to keep all related work in the same trace.")
 			args["files"] = toolParam{Type: "array", Items: &toolParam{Type: "string"}, Description: "blobref:// handles of files to attach. Naming a handle in the text gives no access to it."}
+		}
+		if action == "send" || action == "request" || action == "delegate" {
+			args["urgent"] = toolParam{Type: "boolean", Description: "Only for what cannot wait: it goes ahead of all other work. What you send because of an urgent message is urgent by itself."}
+			args["expires"] = str("Drop the message if it does not arrive within this time, such as 30m or 2h. You are told if it does.")
 		}
 		switch action {
 		case "receive":
@@ -83,6 +96,7 @@ func runtimeTools(helper bool) []toolDef {
 			args["title"], args["due"] = str("Set a short name to track the request as work."), str("Deadline of titled work, RFC 3339.")
 		case "reply":
 			args["outcome"] = str("completed or failed")
+			args["data"] = toolParam{Type: "object", Description: "Data of the result. Needed when the request came with a JSON schema. For a person, include the card in this reply instead of sending a second message. " + noticeCardHelp}
 			required = append(required, "parent_id")
 		case "delegate":
 			args["to"], args["title"], args["due"] = str("Recipient agent key."), str("Short name of the work."), str("Deadline, RFC 3339. Only if one is needed.")
@@ -94,34 +108,50 @@ func runtimeTools(helper bool) []toolDef {
 			args["to"] = str("Recipient agent key or @owner.")
 			args["choices"] = toolParam{Type: "array", Items: &toolParam{Type: "string"}, Description: "Suggested answers for @owner."}
 			required = append(required, "to")
-		case "publish":
-			args["group"] = str("Group key.")
-			required = append(required, "group")
 		default:
 			args["to"] = str("Recipient agent key.")
 			required = append(required, "to")
 		}
-		list = append(list, tool(action, desc[action], args, required...))
+		if action == "send" || action == "request" {
+			kind := noticeCardHelp
+			if action == "request" {
+				kind = "Card type form, proposal or confirmation. Include actions [{id,label}]. Use decline to skip required fields. Returns data.action and data.values. Never grants tool permissions."
+			}
+			args["data"] = toolParam{Type: "object", Description: "Optional for a person only: {card:{type,title,fields:[{key,label,type,value,required}]}}. Field type text, email or textarea. " + kind}
+		}
+		def := tool(action, desc[action], args, required...)
+		if action == "reply" {
+			// The receipt of a delivered answer asks for nothing.
+			def.Meta = map[string]any{"io.apteva/wakeOnResult": "on_error", "io.apteva/toolReceipt": true}
+		}
+		list = append(list, def)
 	}
 	update := map[string]toolParam{"id": str("Work item ID."), "action": str("cancel, or due to move the deadline"), "reason": str("Why it is cancelled."), "due": str("Deadline, RFC 3339.")}
 	text := "Cancel work or move its deadline."
 	if !helper {
-		update["action"] = str("wait, resume or progress for your own work, cancel or due for work you asked for, or accept.")
-		update["reason"] = str("What you wait for, what is done so far, why you cancel, or details of accepted work.")
+		update["action"] = str("wait, resume or progress for your own work. cancel, due, assign or reopen for work you asked for. Or accept.")
+		update["reason"] = str("What you wait for, what is done so far, why you cancel or reopen, a note for the next agent, or details of accepted work.")
+		update["agent"] = str("Who does the work from now on. Needed to assign, optional to reopen.")
 		update["until"] = str("When to wake you, RFC 3339. Only with wait.")
+		update["key"] = str("Unique key for each accept. Reuse unchanged only for retries.")
+		update["source_id"] = str("Original user input ID if accepting a commitment from native Chat. Do not send it again.")
 		update["title"] = str("Name of work you accept.")
 		update["done"] = toolParam{Type: "integer", Description: "Steps done. Only with progress."}
 		update["total"] = toolParam{Type: "integer", Description: "All steps. Only with progress."}
-		text = "Record that work waits, goes on, is cancelled or has a new deadline. Report progress on longer work at real milestones, not for every step. Use accept with a title for longer work agreed in a conversation, then finish it with system_reply. Finish work with system_reply, not here. " + noApprovalNeeded + "."
+		text = "Record that work waits, goes on, is cancelled or has a new deadline. Assign gives work that you asked for to another agent, and reopen sends it back when its result is not enough. Report progress on longer work at real milestones, not for every step. Use accept with a title for longer work agreed in a conversation, then finish it with system_reply. Finish work with system_reply, not here. " + noApprovalNeeded + "."
 	}
-	return append(list, tool("work_update", text, update, "action"))
+	list = append(list, tool("work_update", text, update, "action"))
+	if !helper {
+		list = append(list, hireTools()...)
+	}
+	return list
 }
 
 // takesFiles names the tools whose arguments can hold the bytes of files that
 // only Core has.
 func takesFiles(tool string) bool {
 	switch tool {
-	case "system_send", "system_request", "system_delegate", "system_publish", "system_reply", systemReadTool:
+	case "system_send", "system_request", "system_delegate", "system_reply", systemReadTool:
 		return true
 	}
 	return false
@@ -132,8 +162,18 @@ type systemRPC struct {
 	Method string `json:"method"`
 	Params struct {
 		Name      string          `json:"name"`
+		Thread    string          `json:"thread"`
+		Receipt   string          `json:"receipt"`
 		Arguments json.RawMessage `json:"arguments"`
 	} `json:"params"`
+}
+
+func validToolReceipt(id string) bool {
+	if len(id) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(id)
+	return err == nil
 }
 
 func (s *Server) handleSystemMCP(w http.ResponseWriter, r *http.Request) {
@@ -148,7 +188,7 @@ func (s *Server) handleSystemMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	a, e := s.store.GetAgentByIDContext(r.Context(), id)
 	sim := s.simulationCaller(a)
-	if e != nil || a == nil || (a.Kind != "user" && sim == nil) || a.ProjectID == "" || s.instanceSecret == "" || !hmac.Equal([]byte(s.systemToken(a)), []byte(r.URL.Query().Get("mcp_token"))) {
+	if e != nil || a == nil || (a.Kind != "platform_helper" && ((a.Kind != "user" && sim == nil) || a.ProjectID == "")) || s.instanceSecret == "" || !hmac.Equal([]byte(s.systemToken(a)), []byte(r.URL.Query().Get("mcp_token"))) {
 		http.Error(w, "invalid system capability", 403)
 		return
 	}
@@ -165,6 +205,12 @@ func (s *Server) handleSystemMCP(w http.ResponseWriter, r *http.Request) {
 	var rpc systemRPC
 	if json.Unmarshal(body, &rpc) != nil {
 		http.Error(w, "invalid RPC", 400)
+		return
+	}
+	if r.Context().Value(finalSystemReplyOnly{}) == true &&
+		(sim != nil || rpc.Method != "tools/call" || rpc.Params.Name != "system_reply" || r.URL.Query().Get(simulatedCapabilityParam) != "") {
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "server shutting down", http.StatusServiceUnavailable)
 		return
 	}
 	if len(body) > maxSystemCall && !takesFiles(rpc.Params.Name) {
@@ -190,22 +236,71 @@ func (s *Server) handleSystemMCP(w http.ResponseWriter, r *http.Request) {
 	case "ping":
 		result = map[string]any{}
 	case "tools/list":
+		if a.Kind == "platform_helper" {
+			tools := slices.DeleteFunc(runtimeTools(false), func(t toolDef) bool { return !helperChatTool(t.Name) })
+			for i, t := range tools {
+				if t.Name == "system_work_update" {
+					tools[i].Description = "Create a reviewed work item. Only after a structured create_work reply."
+					tools[i].InputSchema = toolSchema{Type: "object", Properties: map[string]toolParam{"action": {Type: "string", Description: "create"}, "key": {Type: "string", Description: "Reviewed request ID"}}, Required: []string{"action", "key"}}
+				}
+			}
+			result = map[string]any{"tools": tools}
+			break
+		}
 		if sim != nil && sim.isReviewer(a.ID) {
 			result = map[string]any{"tools": []toolDef{sim.reviewTool()}}
 			break
 		}
 		role := s.systemAudienceFor(a, a.ProjectID, sim)
-		list := slices.Clone(systemCatalogs[role].list)
+		doc, me := s.ownRole(a, sim)
+		list := showHire(showTeam(showResult(slices.Clone(systemCatalogs[role].list), doc, me), doc, me), doc, me, sim != nil)
 		if sim != nil {
 			list = append(list, sim.tools()...)
 		}
 		result = map[string]any{"tools": list}
+	case "io.apteva/toolReceipt":
+		// Never execute the requested tool or expose message contents.
+		// Match only the authenticated sender's committed delivery.
+		confirmed := false
+		thread := rpc.Params.Thread
+		if sim == nil && rpc.Params.Name == "system_reply" && thread != "" && validToolReceipt(rpc.Params.Receipt) {
+			pid := a.ProjectID
+			if a.Kind == "platform_helper" {
+				pid, e = s.store.AgentThreadProjectForUser(a.UserID, a.ID, thread)
+				if e != nil || pid == "" || !isTalkThread(thread) || s.nativeHelperScope(a, pid, thread) != nil {
+					pid = ""
+				}
+			}
+			if pid != "" {
+				err := s.store.dbQueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM system_interactions
+                    WHERE project_id=? AND sender_id=? AND sender_thread=? AND action='reply'
+                    AND recipient_id=0 AND status='delivered' AND json_extract(state,'$.tool_receipt')=?)`, pid, a.ID, thread, rpc.Params.Receipt).Scan(&confirmed)
+				if err != nil {
+					confirmed = false
+				}
+			}
+		}
+		result = map[string]bool{"confirmed": confirmed}
 	case "tools/call":
 		thread := r.Header.Get("X-Apteva-Caller-Thread")
 		if thread == "" {
 			thread = "main"
 		}
 		pid := a.ProjectID
+		if a.Kind == "platform_helper" {
+			pid, e = s.store.AgentThreadProjectForUser(a.UserID, a.ID, thread)
+			if e != nil || pid == "" || !helperChatTool(rpc.Params.Name) || !isTalkThread(thread) || s.nativeHelperScope(a, pid, thread) != nil {
+				writePlatformGatewayToolError(w, body, deniedRoute())
+				return
+			}
+			h, err := s.chatHelper(pid, a.UserID, a.ID)
+			if err != nil {
+				writePlatformGatewayToolError(w, body, err)
+				return
+			}
+			s.callRuntimeTool(w, r, body, rpc, pid, interactionActor{agent: h, thread: thread})
+			return
+		}
 		if sim != nil {
 			if sim.isReviewer(a.ID) {
 				sim.callReviewer(w, body, rpc, thread)
@@ -231,8 +326,158 @@ func (s *Server) handleSystemMCP(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"jsonrpc": "2.0", "id": rpc.ID, "result": result})
 }
 
+// ownRole finds an agent in the definition that applies to it.
+func (s *Server) ownRole(a *Agent, sim *simulationRun) (spec.System, string) {
+	if sim != nil {
+		// Its row does not exist yet while the agent starts.
+		if key, ok := sim.callers.Load(a.ID); ok {
+			return sim.st.Doc, key.(string)
+		}
+	} else if st, err := s.store.routingState(a.ProjectID); err == nil {
+		return st.Doc, st.alias(a.ID)
+	}
+	return spec.System{}, ""
+}
+
+const shownTeammates = 20
+
+// showTeam names the permitted recipients in the tools that need one, so an
+// agent does not have to look them up. Core reads the tools once, when an agent
+// starts, and routes can change later. The names are therefore a hint and not
+// an enum: the Server still checks every call.
+func showTeam(list []toolDef, doc spec.System, me string) []toolDef {
+	team := map[string][]string{}
+	// A group and a person have one address. The agents behind a group are not
+	// listed one by one.
+	each := map[string]bool{}
+	for _, k := range slices.Sorted(maps.Keys(doc.Groups)) {
+		g := doc.Groups[k]
+		if g.Member == nil {
+			continue
+		}
+		text := fmt.Sprintf("%s (a group of %d alike: %s)", k, len(g.Agents), shortList(g.Agents))
+		for _, action := range []string{"send", "request", "delegate"} {
+			if doc.CanInitiate(me, action, k) {
+				team[action] = append(team[action], text)
+				for _, member := range g.Agents {
+					each[member+" "+action] = true
+				}
+			}
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(doc.People)) {
+		text := "@" + k
+		if p := doc.People[k]; p.Description != "" {
+			text += " (" + p.Description + ")"
+		} else if p.Name != "" {
+			text += " (" + p.Name + ")"
+		}
+		for _, action := range []string{"send", "request"} {
+			if doc.CanInitiate(me, action, "@"+k) {
+				team[action] = append(team[action], text)
+			}
+		}
+	}
+	for _, edge := range doc.Relationships() {
+		if edge.From != me {
+			continue
+		}
+		mate := doc.Resolve(edge.To)
+		var about []string
+		if mate.Name != "" && mate.Name != edge.To {
+			about = append(about, strconv.Quote(mate.Name))
+		}
+		if len(mate.Capabilities) > 0 {
+			about = append(about, "uses "+strings.Join(mate.Capabilities, ", "))
+		}
+		text := edge.To
+		if len(about) > 0 {
+			text += " (" + strings.Join(about, "; ") + ")"
+		}
+		for _, action := range edge.Actions {
+			if !each[edge.To+" "+action] {
+				team[action] = append(team[action], text)
+			}
+		}
+	}
+	for i, t := range list {
+		names := team[strings.TrimPrefix(t.Name, "system_")]
+		to, ok := t.InputSchema.Properties["to"]
+		if !ok || len(names) == 0 {
+			continue
+		}
+		more := ""
+		if n := len(names) - shownTeammates; n > 0 {
+			names, more = names[:shownTeammates], fmt.Sprintf("; and %d more", n)
+		}
+		to.Description += " Permitted when you started: " + strings.Join(names, "; ") + more + ". Call system_relationships only if the agent you need is not listed."
+		args := maps.Clone(t.InputSchema.Properties)
+		args["to"] = to
+		list[i].InputSchema.Properties = args
+	}
+	return list
+}
+
+func shortList(names []string) string {
+	if len(names) > 6 {
+		return strings.Join(names[:5], ", ") + ", … " + names[len(names)-1]
+	}
+	return strings.Join(names, ", ")
+}
+
+// namedGroups lists only which agents belong to a group.
+func namedGroups(groups map[string]spec.Group) map[string][]string {
+	out := map[string][]string{}
+	for k, g := range groups {
+		out[k] = g.Agents
+	}
+	return out
+}
+
+// showResult puts the fields that an agent promised into its reply tool. A model
+// leaves out an object that the tool does not describe.
+func showResult(list []toolDef, doc spec.System, me string) []toolDef {
+	result := doc.Resolve(me).Result
+	i := slices.IndexFunc(list, func(t toolDef) bool { return t.Name == "system_reply" })
+	if result == nil || i < 0 {
+		return list
+	}
+	args := maps.Clone(list[i].InputSchema.Properties)
+	data := args["data"]
+	data.Description = "Data of the result. Always set it when you complete work."
+	data.Properties, _ = result["properties"].(map[string]any)
+	data.Required, _ = result["required"].([]any)
+	args["data"] = data
+	list[i].InputSchema.Properties = args
+	return list
+}
+
+// receipt is what somebody needs to know about what they just sent. They know
+// the text, and a message to a group would repeat it for every agent.
+func receipt(sent []spec.Interaction) []map[string]any {
+	out := []map[string]any{}
+	for _, x := range sent {
+		v := map[string]any{"id": x.ID, "trace_id": x.TraceID, "action": x.Action, "to": x.To, "status": x.Status}
+		for k, more := range map[string]string{"group": x.Group, "title": x.Title, "conversation": x.Conversation, "problem": x.Problem, "expires_at": x.ExpiresAt} {
+			if more != "" {
+				v[k] = more
+			}
+		}
+		if len(x.Files) > 0 {
+			v["files"] = x.Files
+		}
+		if x.Duplicate {
+			v["duplicate"] = true
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
 func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []byte, rpc systemRPC, pid string, actor interactionActor) {
 	var args struct {
+		RequestID string `json:"request_id"`
+		Decision  string `json:"decision"`
 		spec.Input
 		Files   any    `json:"files"`
 		File    any    `json:"file"`
@@ -243,6 +488,7 @@ func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []
 		Project string `json:"project_id"`
 		All     bool   `json:"all"`
 	}
+	var hire hireInput
 	var update struct {
 		spec.WorkUpdate
 		Note    string `json:"_reason"`
@@ -262,12 +508,46 @@ func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []
 		if rpc.Params.Name == "system_work_update" {
 			in = &update
 		}
+		if rpc.Params.Name == addAgentTool || rpc.Params.Name == removeAgentTool {
+			in = &hire
+		}
 		if dec.Decode(in) != nil {
 			e = invalidRoute("invalid tool arguments")
 		}
 	}
+	workID := ""
+	if e == nil && actor.agent != nil && isWorkThread(actor.thread) {
+		var w workRow
+		w, e = s.store.assignedWork(pid, id, actor.thread)
+		if e == nil {
+			workID = w.ID
+			switch rpc.Params.Name {
+			case "system_history":
+				args.Trace = w.TraceID
+			case "system_work_update":
+				if update.ID == "" {
+					update.ID = w.ID
+				}
+				if !w.allowsUpdate(update.WorkUpdate) {
+					e = deniedRoute()
+				}
+			}
+		}
+	}
+	// A thread of a conversation sees nothing of the others.
+	conversation := ""
+	if e == nil && actor.agent != nil && isTalkThread(actor.thread) {
+		var x interactionRow
+		x, e = s.store.threadWork(pid, actor.runID(), id, actor.thread)
+		conversation = x.Conversation
+		if actor.agent.Kind == "platform_helper" && actor.thread != helperThread(pid, conversation) {
+			e = deniedRoute()
+		}
+	}
 	if e == nil {
 		switch rpc.Params.Name {
+		case "system_review":
+			result, e = s.reviewCall(r.Context(), pid, actor, args.RequestID, args.Decision, args.Message)
 		case "system_relationships":
 			st, err := actor.routing(s, pid)
 			if err != nil {
@@ -284,7 +564,7 @@ func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []
 					}
 				}
 				self := st.Doc.Agents[me]
-				info := map[string]any{"revision": st.Revision, "self": me, "relationships": own, "groups": v.Groups}
+				info := map[string]any{"revision": st.Revision, "self": me, "permissions": self.Permissions, "relationships": own, "groups": namedGroups(v.Groups), "people": st.Doc.People}
 				if actor.sim == nil {
 					policy := st.Doc.EvolutionPolicy()
 					rule := st.specialistRule(me)
@@ -311,23 +591,53 @@ func (s *Server) callRuntimeTool(w http.ResponseWriter, r *http.Request, body []
 			}
 		case "system_history":
 			if actor.sim != nil {
-				result, e = actor.sim.history(id, args.Trace)
+				result, e = actor.sim.history(id, args.Trace, conversation)
 			} else {
-				result, e = s.store.interactionHistory(r.Context(), pid, args.Trace, args.Before, id)
+				result, e = s.store.filteredInteractionHistory(r.Context(), pid, args.Trace, args.Before, id, 0, conversation)
 			}
 		case "system_work":
-			result, e = s.store.listWork(r.Context(), pid, workFilter{run: actor.runID(), agent: id, open: !args.All, now: actor.now()})
+			result, e = s.store.listWork(r.Context(), pid, workFilter{run: actor.runID(), agent: id, id: workID, before: args.Before, open: !args.All, conversation: conversation, now: actor.now()})
 		case "system_work_update":
+			if actor.agent != nil && actor.agent.Kind == "platform_helper" {
+				id := update.Key
+				if update.Action != "create" || systemJSON(update.WorkUpdate) != systemJSON(spec.WorkUpdate{Key: id, Action: "create"}) {
+					e = deniedRoute()
+					break
+				}
+				var v map[string]string
+				v, e = s.reviewedValues(pid, actor.thread, actor.agent, id, "create_work")
+				if e != nil {
+					break
+				}
+				if e = s.claimReview(pid, id); e != nil {
+					break
+				}
+				update.WorkUpdate = spec.WorkUpdate{Action: "create", Key: "review-" + id, Title: v["title"], Message: v["instructions"]}
+				actor = interactionActor{user: actor.agent.UserID, reviewedHelper: actor.agent.ID, thread: actor.thread}
+			}
 			result, e = s.updateWork(r.Context(), pid, actor, update.WorkUpdate)
-		case "system_receive", "system_send", "system_request", "system_delegate", "system_publish", "system_reply":
+		case "system_receive", "system_send", "system_request", "system_delegate", "system_reply":
 			args.Action = strings.TrimPrefix(rpc.Params.Name, "system_")
+			if id := r.Header.Get("X-Apteva-Receipt-ID"); args.Action == "reply" && validToolReceipt(id) {
+				actor.state.ToolReceipt = id
+			}
 			if args.Files != nil {
 				if actor.files, e = s.openFiles(r.Context(), pid, actor, args.Files); e != nil {
 					break
 				}
 				args.Input.Files = fileRefs(actor.files)
 			}
-			result, e = s.interact(r.Context(), pid, actor, args.Input)
+			var sent []spec.Interaction
+			if sent, e = s.interact(r.Context(), pid, actor, args.Input); e == nil {
+				result = receipt(sent)
+				if args.Action == "reply" && actor.agent != nil && len(sent) == 1 {
+					go s.followReply(context.WithoutCancel(r.Context()), pid, sent[0].ID, time.Now())
+				}
+			}
+		case addAgentTool:
+			result, e = s.hire(r.Context(), pid, actor, hire)
+		case removeAgentTool:
+			result, e = s.dismiss(r.Context(), pid, actor, hire)
 		case systemReadTool:
 			content, e = s.readFile(r.Context(), pid, actor, args.File, args.Offset)
 		default:

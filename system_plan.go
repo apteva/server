@@ -20,10 +20,18 @@ type systemUpdate struct {
 	Config          string
 	Installs        []int64
 	ReplaceBindings bool
+	LiveAccess      bool
 }
 type systemPlan struct {
 	spec.Plan
+	user int64
+	// hiredBy is the agent that adds the new agents of this plan.
+	hiredBy  int64
 	proposal *spec.Proposal
+	// rest lets new agents wait for their first message instead of a first
+	// call to plan their work. Only an applied definition asks for it: its
+	// schedules are triggers. Other agents may keep a routine in their instructions.
+	rest     bool
 	Target   spec.System
 	Updates  []systemUpdate
 	Triggers []triggerChange
@@ -98,11 +106,11 @@ func (s *Server) resolveSystemBinding(uid int64, pid string, b spec.Binding) (in
 	return id, nil
 }
 
-func systemAgentBindings(d spec.System, a spec.Agent) map[string]spec.Binding {
+func systemAgentBindings(d spec.System, key string, a spec.Agent) map[string]spec.Binding {
 	out := map[string]spec.Binding{}
 	if d.Bindings != nil {
 		for _, k := range a.Capabilities {
-			out[k] = d.Bindings.Capabilities[k]
+			out[k], _ = d.Binding(key, k)
 		}
 	}
 	return out
@@ -118,13 +126,18 @@ func (s *Server) planSystem(ctx context.Context, pid string, uid int64, st *syst
 	return s.planCandidate(ctx, pid, uid, st, target, false)
 }
 func (s *Server) planCandidate(ctx context.Context, pid string, uid int64, st *systemState, target spec.System, draft bool) *systemPlan {
-	p := &systemPlan{Plan: spec.Plan{Base: st.Revision, Changes: []spec.Change{}, Warnings: slices.Clone(st.Warnings)}}
+	p := &systemPlan{user: uid, Plan: spec.Plan{Base: st.Revision, Changes: []spec.Change{}, Warnings: slices.Clone(st.Warnings)}}
 	old := st.Doc
 	for _, k := range slices.Sorted(maps.Keys(st.Rows)) {
 		if _, ok := target.Agents[k]; !ok {
+			if g := st.Doc.GroupOf(k); g != "" {
+				p.problem("%s would have fewer agents. Remove %q in Agents first, because its history goes with it, then lower the count", g, k)
+				continue
+			}
 			p.problem("missing existing agent %q. Keep its key or remove it separately in Agents", k)
 		}
 	}
+	st.reconcileInventory(&target)
 	bindings := systemAgentBindingMap(target)
 	seenBindings := map[spec.Binding]string{}
 	for _, k := range slices.Sorted(maps.Keys(bindings)) {
@@ -163,6 +176,19 @@ func (s *Server) planCandidate(ctx context.Context, pid string, uid int64, st *s
 			p.problem("%s: reserved control section in instructions", k)
 		}
 		before := old.Agents[k]
+		// A definition can revoke exceptions, but cannot mint, widen or
+		// resurrect them. Only a verified owner decision can add one.
+		for capability, policy := range a.Permissions {
+			if policy.Review == nil {
+				continue
+			}
+			previous := before.Permissions[capability].Review
+			for _, grant := range policy.Review.Remembered {
+				if !st.newGrants[grant] && (previous == nil || !slices.Contains(previous.Remembered, grant)) {
+					p.problem("%s: remove the unverified saved permission for %s and approve a fresh request", k, capability)
+				}
+			}
+		}
 		if a.Memory == "" {
 			// An older or partial definition keeps the live level.
 			a.Memory = before.Memory
@@ -177,7 +203,8 @@ func (s *Server) planCandidate(ctx context.Context, pid string, uid int64, st *s
 		fields := systemKeysChanged(before, a)
 		newModel := systemAgentModel(target, a)
 		modelChange := newModel != systemAgentModel(old, before) || a.Model != before.Model
-		update.ReplaceBindings = !reflect.DeepEqual(before.Permissions, a.Permissions) || !reflect.DeepEqual(systemAgentBindings(old, before), systemAgentBindings(target, a)) || !slices.Equal(before.Capabilities, a.Capabilities)
+		bindingChange := !reflect.DeepEqual(systemAgentBindings(old, k, before), systemAgentBindings(target, k, a))
+		update.ReplaceBindings = !reflect.DeepEqual(before.Permissions, a.Permissions) || bindingChange || !slices.Equal(before.Capabilities, a.Capabilities)
 		action := "create"
 		if agent == nil {
 			added++
@@ -186,7 +213,7 @@ func (s *Server) planCandidate(ctx context.Context, pid string, uid int64, st *s
 			if modelChange && !slices.Contains(fields, "model") {
 				fields = append(fields, "model binding")
 			}
-			if update.ReplaceBindings && !slices.Contains(fields, "capabilities") {
+			if bindingChange && !slices.Contains(fields, "capabilities") {
 				fields = append(fields, "capability bindings")
 			}
 			if len(fields) == 0 {
@@ -202,7 +229,16 @@ func (s *Server) planCandidate(ctx context.Context, pid string, uid int64, st *s
 				p.change(action, k, before, a, fields...)
 				continue
 			}
-			if agent.Status != "stopped" || s.agents != nil && s.agents.IsRunning(agent.ID) {
+			// Only tool attachments and their policies can be changed through
+			// Core's live MCP update. Mixed edits retain the stopped-agent guard.
+			update.LiveAccess = update.ReplaceBindings && !slices.ContainsFunc(fields, func(field string) bool {
+				switch field {
+				case "capabilities", "permissions", "capability bindings", "communication", "creation", "budget":
+					return false
+				}
+				return true
+			})
+			if !update.LiveAccess && (agent.Status != "stopped" || s.agents != nil && s.agents.IsRunning(agent.ID)) {
 				if draft {
 					p.Warnings = append(p.Warnings, k+": stop before deploying configuration changes")
 				} else {
@@ -319,9 +355,19 @@ func (s *Server) planCandidate(ctx context.Context, pid string, uid int64, st *s
 	} else if exceeded {
 		p.problem("project agent limit exceeded")
 	}
+	target.Settle()
 	s.planTriggers(uid, pid, st, p, &target)
-	if target.Bindings != nil && len(target.Bindings.Models)+len(target.Bindings.Capabilities) == 0 {
+	s.planPeople(pid, p, target)
+	if target.Bindings != nil && len(target.Bindings.Models)+len(target.Bindings.Capabilities)+len(target.Bindings.People) == 0 {
 		target.Bindings = nil
+	}
+	if parallelLimit(old) != parallelLimit(target) {
+		for _, row := range st.Rows {
+			if row.Status != "stopped" || s.agents != nil && s.agents.IsRunning(row.ID) {
+				p.problem("stop the project agents before changing the simultaneous turn limit")
+				break
+			}
+		}
 	}
 	p.Target = target
 	old.Agents = nil
@@ -369,7 +415,7 @@ func (s *Server) systemAttachments(uid int64, pid string, agent *Agent, d spec.S
 		if strings.Contains(k, ".") {
 			return fmt.Errorf("operation-specific grants require a supported adapter. Refusing to grant all of %s", k)
 		}
-		b, ok := systemAgentBindingMap(d)[k]
+		b, ok := d.Binding(u.Key, k)
 		if !ok {
 			return fmt.Errorf("missing binding for %s", k)
 		}

@@ -10,7 +10,14 @@ installing apps. Registration, interface preferences, and onboarding completion
 also do not install Conversations. Manual from-scratch setup remains app-free;
 a chosen preset installs only its declared dependencies.
 
-Selecting **Configure with AI** explicitly calls
+**Configure with AI** opens the built-in Helper. Project editors can use
+`POST /api/projects/{id}/setup/helper` with a goal and an optional previous
+draft. The model suggests a name and instructions. Review or edit them before
+choosing **Create and start agent**. Drafting has no tools and installs no apps.
+**Start simple** opens manual agent creation. **Set up later** lets you use
+standalone work before creating any agents.
+
+Choosing **Advanced setup with Conversations** explicitly calls
 `POST /api/auth/onboarding/prepare` with `{"mode":"ai"}` if Conversations is not
 already running. This prepares the shared Conversations dependency using the
 existing installer and shows its progress in the AI step before opening Helper.
@@ -21,7 +28,7 @@ are rejected. Failed AI preparation stays retryable and does not activate Helper
 `/onboarding/setup` offers **Configure with AI** or **Explore presets** inside a
 standalone onboarding shell. The preset explorer starts with all categories;
 Personal, Business, Work, and Development are filters. Preset preview, editing,
-and the from-scratch wizard remain inside onboarding. AI opens Helper's saved
+and the from-scratch wizard remain inside onboarding. Advanced setup opens Helper's saved
 conversation and offers **Review setup** to inspect agents, apps, and the selected
 interface. `/setup` redirects to the same flow for later access.
 

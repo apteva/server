@@ -90,12 +90,16 @@ func validateRuntimePackageDelivery(c *runtimePackageDeliveryCaps, b runtimeBack
 	}
 	return nil
 }
+func runtimeMacPlatform(p string) bool {
+	return p == "darwin-arm64" || p == "darwin-amd64"
+}
+
 func runtimePackagePlatform(p string) (string, string, error) {
-	parts := strings.Split(p, "-")
-	if len(parts) != 2 || parts[0] != "linux" || (parts[1] != "amd64" && parts[1] != "arm64") {
-		return "", "", fmt.Errorf("binary package platform must be linux-amd64 or linux-arm64")
+	if !runtimeMacPlatform(p) && p != "linux-amd64" && p != "linux-arm64" {
+		return "", "", fmt.Errorf("binary package platform must be linux-amd64, linux-arm64, darwin-arm64 or darwin-amd64")
 	}
-	return parts[0], parts[1], nil
+	osName, arch, _ := strings.Cut(p, "-")
+	return osName, arch, nil
 }
 func runtimePackagePath(v string) bool {
 	if v == "" || len(v) > 240 || path.IsAbs(v) || path.Clean(v) != v || strings.Contains(v, "\\") {
@@ -120,14 +124,15 @@ func runtimeSystemLibraryName(lib string) bool {
 	return true
 }
 func validateRuntimePackageSpec(s runtimePackageSpec) error {
-	if _, _, err := runtimePackagePlatform(s.Platform); err != nil {
+	osName, _, err := runtimePackagePlatform(s.Platform)
+	if err != nil {
 		return err
 	}
 	if s.CGO {
 		return fmt.Errorf("cross-CGO builds need a target-native builder or a verified prebuilt package; setting GOOS is insufficient")
 	}
-	if s.ABI != "" && s.ABI != "gnu" && s.ABI != "musl" {
-		return fmt.Errorf("package ABI must be gnu or musl")
+	if s.ABI != "" && (osName != "linux" || s.ABI != "gnu" && s.ABI != "musl") {
+		return fmt.Errorf("package ABI must be gnu or musl on Linux and omitted on macOS")
 	}
 	if len(s.SystemLibraries) > 32 {
 		return fmt.Errorf("too many system libraries")

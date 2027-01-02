@@ -127,7 +127,7 @@ func TestAppAsksOwner(t *testing.T) {
 		t.Fatal(again)
 	}
 	o.want(409, wallet, "", map[string]any{"ask": map[string]any{"key": "transfer-1", "message": "Send $900 to Eve?"}})
-	// The Work page lists it, and only people who can answer get a notification.
+	// The Inbox lists it, and only people who can answer get a notification.
 	open, err := s.store.ownerRequests(t.Context(), pid, "", 0)
 	if err != nil || len(open) != 1 || open[0].ID != x.ID {
 		t.Fatal(open, err)
@@ -139,7 +139,7 @@ func TestAppAsksOwner(t *testing.T) {
 		}
 		return items
 	}
-	if got := bell(owner); len(got) != 1 || got[0].Read || got[0].Title != "The wallet asks" || got[0].Body != "Send $200 to Ada?" || got[0].URL != "/work?project="+pid {
+	if got := bell(owner); len(got) != 1 || got[0].Read || got[0].Title != "The wallet asks" || got[0].Body != "Send $200 to Ada?" || got[0].URL != "/inbox?project="+pid {
 		t.Fatal(got)
 	}
 	if got := bell(viewer); len(got) != 0 {
@@ -161,8 +161,8 @@ func TestAppAsksOwner(t *testing.T) {
 	if len(h.Interactions) != 2 || h.Interactions[0].Status != "completed" || h.Interactions[1].Choice != "Approve" || h.Interactions[1].UserID != owner || !strings.Contains(h.Interactions[1].Message, "main account") {
 		t.Fatal(h)
 	}
-	if got := bell(owner); !got[0].Read {
-		t.Fatal("an answered question stays unread")
+	if got := bell(owner); len(got) != 0 {
+		t.Fatal("an answered question reappeared as a notification", got)
 	}
 	if len(wire.calls) != 0 {
 		t.Fatal("an app question reached an agent", wire.calls)
@@ -205,7 +205,7 @@ func TestAppAsksOwner(t *testing.T) {
 	if _, err = s.answerOwner(t.Context(), pid, interactionActor{user: owner}, spec.Answer{ID: y.ID, Message: "ok"}, false); err == nil {
 		t.Fatal("answered a withdrawn question")
 	}
-	if open, _ = s.store.ownerRequests(t.Context(), pid, "", 0); len(open) != 0 || !bell(owner)[0].Read {
+	if open, _ = s.store.ownerRequests(t.Context(), pid, "", 0); len(open) != 0 || len(bell(owner)) != 0 {
 		t.Fatal(open)
 	}
 	o.want(409, wallet, "", map[string]any{"withdraw": map[string]string{"id": x.ID, "reason": "late"}})

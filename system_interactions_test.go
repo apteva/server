@@ -20,14 +20,18 @@ type scriptedDelivery struct {
 	mu    sync.Mutex
 	calls []string
 	fail  bool
+	err   error
 }
 
-func (m *scriptedDelivery) Deliver(ctx context.Context, a *Agent, id, thread, msg string) (*sdk.AgentEventReceipt, error) {
+func (m *scriptedDelivery) Deliver(ctx context.Context, a *Agent, id, thread string, msg any) (*sdk.AgentEventReceipt, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.calls = append(m.calls, fmt.Sprintf("%d:%s:%s:%s", a.ID, thread, id, msg))
 	if m.fail {
 		return nil, errors.New("ambiguous response containing private details")
+	}
+	if m.err != nil {
+		return nil, m.err
 	}
 	return &sdk.AgentEventReceipt{SourceEventID: id, Accepted: true, ExecutionID: "exe_" + id, ThreadID: thread}, nil
 }
@@ -91,7 +95,7 @@ func TestInteractionOffice(t *testing.T) {
 	delegation := spec.Input{Action: "delegate", To: "files", Parent: start.ID, Key: "task", Message: "List Storage privately"}
 	managerActor := interactionActor{agent: manager, thread: "chat-original"}
 	job := oneInteraction(t, s, pid, managerActor, delegation)
-	if job.TraceID != start.TraceID || job.Status != "pending" {
+	if job.TraceID != start.TraceID || job.Status != "delivered" {
 		t.Fatal(job)
 	}
 	dup := oneInteraction(t, s, pid, managerActor, delegation)
@@ -127,22 +131,36 @@ func TestInteractionOffice(t *testing.T) {
 		t.Fatal(rep, fake.calls)
 	}
 	final := oneInteraction(t, s, pid, managerActor, spec.Input{Action: "reply", Parent: start.ID, Key: "answer", Message: "Found three files"})
-	if final.To != "@operator" || len(fake.calls) != 3 {
+	if final.To != spec.User || len(fake.calls) != 3 {
 		t.Fatal(final)
 	}
 	h, e := c.Interactions(ctx, pid, start.TraceID, "")
-	if e != nil || len(h.Interactions) != 4 || h.Interactions[3].Status != "completed" || h.Interactions[2].Status != "completed" || len(h.Interactions[2].Steps) != 1 || h.Interactions[2].Steps[0].Name != "storage_list" || strings.Contains(systemJSON(h), "PRIVATE") {
+	if e != nil || len(h.Interactions) != 4 || h.Interactions[3].Status != "completed" || h.Interactions[2].Status != "delivered" || h.Interactions[2].WorkID != job.ID || len(h.Interactions[2].Steps) != 1 || h.Interactions[2].Steps[0].Name != "storage_list" || strings.Contains(systemJSON(h), "PRIVATE") {
 		t.Fatal(e, h)
 	}
-	for i := 0; i < 4; i++ {
-		select {
-		case ev := <-lane:
-			if ev.Topic != "system.interaction" || strings.Contains(string(ev.Data), "message") || strings.Contains(string(ev.Data), "privately") {
-				t.Fatal(ev)
-			}
-		default:
-			t.Fatalf("missing AppBus event %d", i)
+	// Both feeds carry metadata only. The handoff and result change work too.
+	messages, opened, finished := 0, false, false
+	for len(lane) > 0 {
+		ev := <-lane
+		if strings.Contains(string(ev.Data), "privately") || strings.Contains(string(ev.Data), listing.Files) || strings.Contains(string(ev.Data), `"message"`) {
+			t.Fatal(ev)
 		}
+		switch ev.Topic {
+		case "system.interaction":
+			messages++
+		case spec.WorkTopic:
+			var item spec.WorkItem
+			if err := json.Unmarshal(ev.Data, &item); err != nil || item.ID != job.ID || item.TraceID != start.TraceID {
+				t.Fatal(ev, err)
+			}
+			opened = opened || item.Status == spec.WorkOpen
+			finished = finished || item.Status == spec.WorkDone
+		default:
+			t.Fatal(ev)
+		}
+	}
+	if messages != 4 || !opened || !finished {
+		t.Fatalf("messages=%d open=%t done=%t", messages, opened, finished)
 	}
 	var count int
 	if e = s.store.db.QueryRow("SELECT COUNT(*) FROM project_activity WHERE project_id=? AND json_extract(data,'$.trace_id')=? AND data NOT LIKE '%privately%'", pid, start.TraceID).Scan(&count); e != nil || count != 4 {
@@ -217,13 +235,29 @@ func TestInteractionTrackedCoreLifecycle(t *testing.T) {
 	if first.Status != "delivering" || first.Problem != waitsForAgent {
 		t.Fatal(first)
 	}
+	assigned, err := s.store.work(pid, first.ID)
+	if err != nil || !isWorkThread(assigned.workerThread) {
+		t.Fatal(err, assigned.workerThread)
+	}
 	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/config":
+			writeJSON(w, map[string]any{})
+			return
+		case "/threads":
+			writeJSON(w, []string{})
+			return
+		case "/threads/" + assigned.workerThread:
+			writeJSON(w, map[string]string{"status": "created"})
+			return
+		}
 		var in struct {
+			Thread  string `json:"thread_id"`
 			Event   string `json:"event_id"`
 			Tracked bool   `json:"track_lifecycle"`
 			Message string `json:"message"`
 		}
-		if r.URL.Path != "/event" || r.Header.Get("Authorization") != "Bearer core-key" || json.NewDecoder(r.Body).Decode(&in) != nil || !in.Tracked || in.Event != agentEventCoreID(0, first.ID) || !strings.Contains(in.Message, "system_reply") {
+		if r.URL.Path != "/event" || r.Header.Get("Authorization") != "Bearer core-key" || json.NewDecoder(r.Body).Decode(&in) != nil || in.Thread != assigned.workerThread || !in.Tracked || in.Event != agentEventCoreID(0, first.ID) || !strings.Contains(in.Message, "system_reply") {
 			t.Error("wrong Core payload", in)
 		}
 		writeJSON(w, map[string]any{"events": map[string]any{"accepted": []string{in.Event}, "executions": map[string]string{in.Event: "exec_one"}}})
@@ -231,11 +265,11 @@ func TestInteractionTrackedCoreLifecycle(t *testing.T) {
 	defer core.Close()
 	attachTestCore(t, s, f, core)
 	job := oneInteraction(t, s, pid, interactionActor{agent: m}, send)
-	if job.ID != first.ID || job.Status != "pending" || job.ExecutionID != "exec_one" {
+	if job.ID != first.ID || job.Status != "delivered" || job.ExecutionID != "exec_one" {
 		t.Fatal(job)
 	}
 	for i, typ := range []string{sdk.AgentEventActive, sdk.AgentEventSettled, sdk.AgentEventError} {
-		tr := coreEventLifecycleTransition{ID: fmt.Sprintf("tr%d", i), Type: typ, EventID: agentEventCoreID(0, job.ID), ExecutionID: job.ExecutionID, Sequence: uint64(i + 1), ThreadID: "main", Timestamp: time.Now()}
+		tr := coreEventLifecycleTransition{ID: fmt.Sprintf("tr%d", i), Type: typ, EventID: agentEventCoreID(0, job.ID), ExecutionID: job.ExecutionID, Sequence: uint64(i + 1), ThreadID: assigned.workerThread, Timestamp: time.Now()}
 		for j := 0; j < 2; j++ {
 			if _, e := s.store.persistAgentLifecycleTransition(f.ID, tr); e != nil {
 				t.Fatal(e)
@@ -248,7 +282,7 @@ func TestInteractionTrackedCoreLifecycle(t *testing.T) {
 		if e != nil || len(h.Interactions) != 1 || h.Interactions[0].Lifecycle != typ || len(h.Interactions[0].Steps) != i+1 {
 			t.Fatal(e, h)
 		}
-		if (h.Interactions[0].Status == "failed") != (i == 2) || i == 1 && h.Interactions[0].Status != "pending" {
+		if (h.Interactions[0].Status == "failed") != (i == 2) || i == 1 && h.Interactions[0].Status != "settled" {
 			t.Fatal(h)
 		}
 	}
@@ -668,6 +702,32 @@ func TestInteractionMessageWidget(t *testing.T) {
 	}
 }
 
+func TestChatInputGuidance(t *testing.T) {
+	if strings.Contains(talkDirective, chatClarificationGuide) {
+		t.Fatal("owner instructions must be scoped to the current sender")
+	}
+	if strings.Count(talkDirective, chatReminderGuide) != 1 {
+		t.Fatal("conversation threads should get reminder guidance once")
+	}
+	s, pid, _, manager, _, transport := runtimeFixture(t)
+	for _, tc := range []struct {
+		key, title      string
+		user            int64
+		reminder, owner bool
+	}{
+		{"owner", "", 1, true, true},
+		{"other-user", "", 2, true, false},
+		{"work", "Timed work", 1, false, false},
+	} {
+		in := spec.Input{Agent: "manager", Action: "receive", Key: tc.key, Title: tc.title, Message: "Remind me in a minute"}
+		oneInteraction(t, s, pid, interactionActor{user: tc.user, expectedTarget: manager.ID}, in)
+		prompt := transport.calls[len(transport.calls)-1]
+		if strings.Contains(prompt, chatReadGuide) != tc.reminder || strings.Contains(prompt, chatReminderGuide) != tc.reminder || strings.Contains(prompt, chatConfirmationGuide) != tc.owner || strings.Contains(prompt, chatClarificationGuide) != tc.owner {
+			t.Errorf("%s: unexpected guidance: %s", tc.key, prompt)
+		}
+	}
+}
+
 func TestInteractionReplyGuidanceIsScopedToRequests(t *testing.T) {
 	s, pid, _, manager, files, transport := runtimeFixture(t)
 	for _, action := range []string{"receive", "request", "delegate", "send"} {
@@ -679,6 +739,12 @@ func TestInteractionReplyGuidanceIsScopedToRequests(t *testing.T) {
 		}
 		x := oneInteraction(t, s, pid, actor, in)
 		prompt := transport.calls[len(transport.calls)-1]
+		if strings.Contains(prompt, workAssignmentGuide(x.ID)) != (action == "delegate") {
+			t.Fatalf("wrong work guidance for %s: %s", action, prompt)
+		}
+		if action != "receive" && (strings.Contains(prompt, chatReadGuide) || strings.Contains(prompt, chatReminderGuide) || strings.Contains(prompt, chatClarificationGuide)) {
+			t.Fatal("chat guidance leaked into an agent handoff")
+		}
 		if action == "send" {
 			if strings.Contains(prompt, systemReplyTool) || strings.Contains(prompt, "no approval") {
 				t.Fatal("one-way message advertised a reply exception")
@@ -697,7 +763,8 @@ func TestInteractionReplyGuidanceIsScopedToRequests(t *testing.T) {
 			// Reading the project, saving a draft, answering and handoffs that the
 			// role itself calls for are pre-approved.
 			handoff := def.Name == "system_request" || def.Name == "system_delegate"
-			exempt := handoff || def.Annotations["readOnlyHint"] == true || def.Name == "system_reply" || def.Name == "system_propose" || def.Name == "system_work_update" && !helper
+			added := def.Name == addAgentTool || def.Name == removeAgentTool // Offered only where the definition allows them.
+			exempt := handoff || added || def.Annotations["readOnlyHint"] == true || def.Name == "system_reply" || def.Name == "system_propose" || def.Name == "system_work_update" && !helper
 			if handoff && !strings.Contains(def.Description, noApprovalNeeded+" when your role instructions call for this handoff") {
 				t.Fatal("handoffs must stay limited to the role")
 			}

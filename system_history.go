@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -83,7 +84,13 @@ func (st *systemState) runtime() spec.Runtime {
 }
 
 func decodeInteraction(w http.ResponseWriter, r *http.Request, v any) bool {
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10))
+	return decodeSystemBody(w, r, v, maxSystemCall)
+}
+func decodeSystemUpload(w http.ResponseWriter, r *http.Request, v any) bool {
+	return decodeSystemBody(w, r, v, maxFilesCall)
+}
+func decodeSystemBody(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	d.DisallowUnknownFields()
 	if d.Decode(v) != nil || d.Decode(&struct{}{}) != io.EOF {
 		http.Error(w, "invalid interaction input", 400)
@@ -99,10 +106,21 @@ func (s *Server) handleSystemRuntime(w http.ResponseWriter, r *http.Request, pid
 			writeRouteError(w, e)
 			return
 		}
-		writeJSON(w, struct {
-			spec.Runtime
-			AgentIDs map[string]int64 `json:"agent_ids"`
-		}{st.runtime(), st.agentIDs()})
+		runtime := st.runtime()
+		runtime.AgentIDs = st.agentIDs()
+		runtime.Protocol = spec.RuntimeProtocol
+		runtime.ServerVersion = Version
+		runtime.ProjectID = pid
+		runtime.Features = []string{"work", "approvals", "event_checks", "conversation_names", "budget_cost", "budget_tokens", "effort", "connection_tool_filter"}
+		if st.Doc.Policies != nil && st.Doc.Policies.Parallel != nil {
+			runtime.Parallel = *st.Doc.Policies.Parallel
+		}
+		if s.agents != nil {
+			info := s.agents.systemCapabilities()
+			runtime.CoreVersion = info.Version
+			runtime.Features = append(runtime.Features, info.Features...)
+		}
+		writeJSON(w, runtime)
 		return
 	}
 	if id, ok := strings.CutPrefix(op, filesPath); ok {
@@ -110,8 +128,20 @@ func (s *Server) handleSystemRuntime(w http.ResponseWriter, r *http.Request, pid
 		return
 	}
 	switch op {
+	case "system/conversations":
+		s.handleConversations(w, r, pid, uid)
+		return
 	case "system/news":
-		v, e := s.store.ownerNews(r.Context(), pid)
+		own, e := s.ownAddresses(pid, uid)
+		if e != nil {
+			writeRouteError(w, e)
+			return
+		}
+		if r.Method == http.MethodPost || r.URL.Query().Get("inbox") == "1" {
+			s.handleInboxNews(w, r, pid, uid, own)
+			return
+		}
+		v, e := s.store.ownerNews(r.Context(), pid, own, uid)
 		if e != nil {
 			writeRouteError(w, e)
 			return
@@ -120,6 +150,9 @@ func (s *Server) handleSystemRuntime(w http.ResponseWriter, r *http.Request, pid
 		return
 	case "system/work":
 		s.handleSystemWork(w, r, pid, uid)
+		return
+	case "system/approvals":
+		s.handleApprovals(w, r, pid, uid)
 		return
 	case "system/requests":
 		s.handleOwnerRequests(w, r, pid, uid)
@@ -152,7 +185,14 @@ func (s *Server) handleSystemRuntime(w http.ResponseWriter, r *http.Request, pid
 				}
 				operator = uid
 			}
-			h, e := s.store.filteredInteractionHistory(r.Context(), pid, q.Get("trace_id"), q.Get("before"), agent, operator)
+			h, e := s.store.filteredInteractionHistory(r.Context(), pid, q.Get("trace_id"), q.Get("before"), agent, operator, q.Get("conversation"), uid)
+			if e != nil {
+				writeRouteError(w, e)
+				return
+			}
+			if e = s.decisionAccess(pid, uid, h.Interactions); e == nil {
+				e = s.store.linkWork(r.Context(), pid, h.Interactions)
+			}
 			if e != nil {
 				writeRouteError(w, e)
 				return
@@ -160,11 +200,24 @@ func (s *Server) handleSystemRuntime(w http.ResponseWriter, r *http.Request, pid
 			writeJSON(w, h)
 			return
 		case "POST":
-			var in spec.Input
-			if !decodeInteraction(w, r, &in) {
+			var in struct {
+				spec.Input
+				Uploads []spec.Upload `json:"uploads"`
+			}
+			if !decodeSystemUpload(w, r, &in) {
 				return
 			}
-			rows, e := s.interact(r.Context(), pid, interactionActor{user: uid, expectedTarget: agent}, in)
+			files, e := operatorUploads(pid, in.Uploads)
+			if e != nil {
+				writeRouteError(w, e)
+				return
+			}
+			if len(in.Files) > 0 {
+				writeRouteError(w, invalidRoute("attach file content instead of a handle"))
+				return
+			}
+			in.Files = fileRefs(files)
+			rows, e := s.interact(r.Context(), pid, interactionActor{user: uid, expectedTarget: agent, files: files}, in.Input)
 			if e != nil {
 				writeRouteError(w, e)
 				return
@@ -176,13 +229,13 @@ func (s *Server) handleSystemRuntime(w http.ResponseWriter, r *http.Request, pid
 	http.Error(w, "unsupported runtime operation", 405)
 }
 
-// ownerNews is what agents told the owner while nobody waited for
-// it: messages, and answers to scheduled messages.
-func (s *Store) ownerNews(ctx context.Context, pid string) (spec.History, error) {
+// ownerNews is what agents told people while nobody waited for it: messages,
+// answers to schedules and events, and results of work that was agreed on in a
+// chat. With addresses it is only for these.
+func (s *Store) ownerNews(ctx context.Context, pid string, addresses []string, viewer ...int64) (spec.History, error) {
 	out := spec.History{Interactions: []spec.Interaction{}}
-	rows, err := s.dbQueryContext(ctx, `SELECT `+interactionColumns+` FROM system_interactions WHERE project_id=? AND recipient_id=0
- AND (action='send' AND json_extract(envelope,'$.to')='`+spec.Owner+`' OR action='reply' AND json_extract(envelope,'$.to')='`+spec.Scheduler+`')
- AND json_extract(envelope,'$.simulation_id') IS NULL ORDER BY seq DESC LIMIT 20`, pid)
+	scope, args := newsScope(pid, addresses, helperViewer(viewer), false)
+	rows, err := s.dbQueryContext(ctx, "SELECT "+interactionColumns+scope+" ORDER BY seq DESC LIMIT 20", args...)
 	if err != nil {
 		return out, err
 	}
@@ -198,32 +251,84 @@ func (s *Store) ownerNews(ctx context.Context, pid string) (spec.History, error)
 }
 
 func (s *Store) interactionHistory(ctx context.Context, pid, trace, before string, agent int64) (spec.History, error) {
-	return s.filteredInteractionHistory(ctx, pid, trace, before, agent, 0)
+	return s.filteredInteractionHistory(ctx, pid, trace, before, agent, 0, "")
 }
 
-func (s *Store) filteredInteractionHistory(ctx context.Context, pid, trace, before string, agent, operator int64) (spec.History, error) {
-	out := spec.History{Interactions: []spec.Interaction{}}
-	query := "SELECT " + interactionColumns + " FROM system_interactions WHERE project_id=? AND json_extract(envelope,'$.simulation_id') IS NULL"
-	args := []any{pid}
-	if trace != "" {
-		query += " AND trace_id=?"
-		args = append(args, trace)
+func newsScope(pid string, addresses []string, uid int64, inbox bool) (string, []any) {
+	extra := ""
+	args := []any{pid, addresses == nil, systemJSON(append([]string{}, addresses...)), addresses == nil}
+	if inbox && addresses == nil {
+		extra = " OR (action='reply' AND " + inboxCardSQL + operatorScope("system_interactions.sender_id") + ")"
+		args = append(args, uid, uid)
 	}
+	return ` FROM system_interactions WHERE project_id=? AND recipient_id=0
+ AND (action='send' AND (? OR json_extract(envelope,'$.from') LIKE 'helper:%' OR json_extract(envelope,'$.to') IN (SELECT value FROM json_each(?)))
+  OR action='reply' AND ? AND (json_extract(envelope,'$.to') IN ('` + spec.Scheduler + `','` + spec.Events + `') OR parent_id='')` + extra + `)
+ AND json_extract(envelope,'$.simulation_id') IS NULL` + helperVisibility, append(args, uid)
+}
+
+// formerUser is the sender of what a person entered, in older rows.
+const formerUser = "@operator"
+
+// Use exactly the same operator and agent visibility for the conversation list,
+// text search and message pages, including replies with an agent sender.
+func historyScope(pid string, agent, operator int64) (string, []any) {
+	query := " FROM system_interactions WHERE project_id=? AND json_extract(envelope,'$.simulation_id') IS NULL"
+	args := []any{pid}
 	if agent > 0 {
 		query += " AND (sender_id=? OR recipient_id=?)"
 		args = append(args, agent, agent)
 	}
 	// Scope the entire exchange to the authenticated operator's input, including
 	// replies and delegations whose sender is an agent. Never match by name.
-	// What the agent tells or asks the owner, and its scheduled work, belongs to
-	// the same conversation.
+	// What the agent tells or asks people, and the work of its triggers, belongs
+	// to the same conversation.
 	if operator > 0 {
-		query += ` AND (json_extract(envelope,'$.to') IN ('` + spec.Owner + `','` + spec.Scheduler + `')
-			OR json_extract(envelope,'$.from') IN ('` + spec.Owner + `','` + spec.Scheduler + `') OR EXISTS (SELECT 1 FROM system_interactions root
+		query += chatThreads("?") + operatorScope("?")
+		args = append(args, agent, agent)
+		args = append(args, agent, operator, agent, operator)
+	}
+	return query, args
+}
+
+// Only chat surfaces exclude dedicated work. Inbox, trace and work history
+// still use normal project and audience checks.
+func chatThreads(agent string) string {
+	// The requester can still see work delegated from a conversation. Its
+	// worker handles it in a separate context.
+	return " AND (sender_id<>" + agent + " OR sender_thread NOT LIKE '" + workPrefix + "%') AND (recipient_id<>" + agent + " OR recipient_thread NOT LIKE '" + workPrefix + "%')"
+}
+
+// agentExpr is either a bound agent ID or the incoming row's sender_id.
+func operatorScope(agentExpr string) string {
+	const others = "substr(%[1]s,1,1)='@' AND %[1]s NOT IN ('" + spec.User + "','" + formerUser + "','" + spec.App + "','" + systemSender + "')"
+	query := ` AND (` + fmt.Sprintf(others, "json_extract(envelope,'$.to')") + ` OR ` + fmt.Sprintf(others, "json_extract(envelope,'$.from')") + ` OR EXISTS (SELECT 1 FROM system_interactions root
 			WHERE root.project_id=system_interactions.project_id AND root.trace_id=system_interactions.trace_id
-			AND root.action='receive' AND root.recipient_id=? AND root.sender_id=0
-			AND json_extract(root.envelope,'$.from')='@operator' AND json_extract(root.envelope,'$.user_id')=?))`
-		args = append(args, agent, operator)
+			AND root.action='receive' AND root.recipient_id=` + agentExpr + ` AND root.sender_id=0
+			AND json_extract(root.envelope,'$.from') IN ('` + spec.User + `','` + formerUser + `') AND json_extract(root.envelope,'$.user_id')=?))`
+	query += ` AND NOT EXISTS(SELECT 1 FROM system_chat_retired retired WHERE
+ retired.project_id=system_interactions.project_id AND retired.agent_id=` + agentExpr + ` AND retired.user_id=?
+ AND retired.conversation=coalesce(json_extract(system_interactions.envelope,'$.conversation'),''))`
+	return query
+}
+
+func (s *Store) filteredInteractionHistory(ctx context.Context, pid, trace, before string, agent, operator int64, conversation string, viewer ...int64) (spec.History, error) {
+	out := spec.History{Interactions: []spec.Interaction{}}
+	scope, args := historyScope(pid, agent, operator)
+	if operator > 0 {
+		viewer = []int64{operator}
+	}
+	args = append(args, helperViewer(viewer))
+	query := "SELECT " + interactionColumns + scope + helperVisibility
+	if trace != "" {
+		query += " AND trace_id=?"
+		args = append(args, trace)
+	}
+	if conversation == "default" && operator > 0 {
+		query += " AND json_extract(envelope,'$.conversation') IS NULL"
+	} else if conversation != "" {
+		query += " AND json_extract(envelope,'$.conversation')=?"
+		args = append(args, conversation)
 	}
 	if before != "" {
 		n, e := strconv.ParseInt(before, 10, 64)
@@ -255,50 +360,209 @@ func (s *Store) filteredInteractionHistory(ctx context.Context, pid, trace, befo
 		return out, e
 	}
 	rs.Close()
-	// Expanding a trace joins only telemetry explicitly tagged with the Core
-	// execution. Never infer ownership from a thread, an agent or elapsed time.
-	if trace != "" {
-		for i := range out.Interactions {
-			x := &out.Interactions[i]
-			if x.ExecutionID == "" || x.RecipientID == 0 || (agent != 0 && x.RecipientID != agent) {
-				continue
+	if e = s.showApprovals(ctx, out.Interactions); e != nil {
+		return out, e
+	}
+	if operator > 0 {
+		if e = s.linkHelperCreations(ctx, pid, operator, out.Interactions); e != nil {
+			return out, e
+		}
+	}
+	// Operator chat includes compact activity on reload. Only expanded traces
+	// need the event lifecycle. Never attribute a call by name or proximity.
+	if trace != "" || operator > 0 {
+		// Include phase timing in a signed-in viewer's expanded work trace.
+		phasesFor := operator
+		if trace != "" && phasesFor == 0 {
+			for _, x := range out.Interactions {
+				if x.WorkID != "" {
+					phasesFor = helperViewer(viewer)
+					break
+				}
 			}
-			x.Steps, e = s.interactionSteps(ctx, pid, *x)
-			if e != nil {
-				return out, e
-			}
+		}
+		if e = s.attachInteractionSteps(ctx, pid, out.Interactions, agent, trace != "", phasesFor); e != nil {
+			return out, e
 		}
 	}
 	return out, nil
 }
-func (s *Store) interactionSteps(ctx context.Context, pid string, x spec.Interaction) ([]spec.Step, error) {
-	rows, e := s.dbQueryContext(ctx, `SELECT t.time,t.type,
- CASE WHEN t.type IN ('tool.call','tool.result') THEN substr(json_extract(t.data,'$.name'),1,160) END,
- CASE WHEN t.type='tool.result' THEN json_extract(t.data,'$.success') END
- FROM telemetry t JOIN agents a ON a.id=t.agent_id
- WHERE t.agent_id=? AND a.project_id=? AND t.time>=? AND t.type IN ('tool.call','tool.result','event.claimed','event.active','event.settled','event.error')
- AND CASE WHEN json_valid(t.data) THEN
- (json_extract(t.data,'$.execution_id')=? OR EXISTS(SELECT 1 FROM json_each(t.data,'$.execution_ids') i WHERE i.value=?)) ELSE 0 END
- ORDER BY t.time,t.rowid LIMIT 100`, x.RecipientID, pid, strings.Split(x.CreatedAt, ".")[0], x.ExecutionID, x.ExecutionID)
+
+// Only a confirmed gateway creation by this Helper can produce a shortcut.
+// Resolve the entire page together, independent of model-supplied result text.
+func (s *Store) linkHelperCreations(ctx context.Context, pid string, uid int64, items []spec.Interaction) error {
+	results := map[string]*spec.Interaction{}
+	var roots []string
+	for i := range items {
+		x := &items[i]
+		if x.Action == "reply" && x.SenderID > 0 && x.From == helperAddress(x.SenderID) && x.UserID == uid && x.Parent != "" {
+			results[x.Parent] = x
+			roots = append(roots, x.Parent)
+		}
+	}
+	if len(roots) == 0 {
+		return nil
+	}
+	rows, e := s.dbQueryContext(ctx, `SELECT q.parent_id,q.sender_id,a.id,a.name FROM system_interactions q
+    JOIN agent_creation_keys k ON k.project_id=q.project_id AND k.scope_user_id=0 AND k.idempotency_key='review-'||q.id
+    JOIN agents a ON a.id=k.agent_id AND a.project_id=k.project_id
+    JOIN agent_meta m ON m.agent_id=a.id AND m.created_via='helper' AND m.created_by_agent_id=q.sender_id
+    WHERE q.project_id=? AND q.parent_id IN (SELECT value FROM json_each(?)) AND json_extract(q.state,'$.review.claimed')=1
+    AND json_extract(q.envelope,'$.user_id')=?`, pid, systemJSON(roots), uid)
 	if e != nil {
-		return nil, e
+		return e
 	}
 	defer rows.Close()
-	var steps []spec.Step
 	for rows.Next() {
-		var step spec.Step
-		var name sql.NullString
-		var success sql.NullBool
-		if e = rows.Scan(&step.Time, &step.Type, &name, &success); e != nil {
-			return nil, e
+		var parent, name string
+		var sender, id int64
+		if e = rows.Scan(&parent, &sender, &id, &name); e != nil {
+			return e
 		}
-		step.Name = name.String
+		if x := results[parent]; x != nil && x.SenderID == sender {
+			if x.Data == nil {
+				x.Data = map[string]any{}
+			}
+			x.Data["created_agent"] = map[string]any{"id": id, "name": name}
+		}
+	}
+	return rows.Err()
+}
+func (s *Store) interactionSteps(ctx context.Context, pid string, x spec.Interaction) ([]spec.Step, error) {
+	items := []spec.Interaction{x}
+	err := s.attachInteractionSteps(ctx, pid, items, x.RecipientID, true, 0)
+	return items[0].Steps, err
+}
+
+// Batch one page per recipient. Only inspect the explicitly authorized
+// execution IDs, and never project tool arguments or raw results into Chat.
+func (s *Store) attachInteractionSteps(ctx context.Context, pid string, items []spec.Interaction, agent int64, expanded bool, operator int64) error {
+	groups := map[int64]map[string]*spec.Interaction{}
+	legacy := map[string]*spec.Interaction{}
+	for i := range items {
+		x := &items[i]
+		if x.Approval != nil && x.Approval.SpanID == "" {
+			legacy[x.ID] = x
+		}
+		if x.ExecutionID == "" || x.RecipientID == 0 || (agent != 0 && x.RecipientID != agent) {
+			continue
+		}
+		if groups[x.RecipientID] == nil {
+			groups[x.RecipientID] = map[string]*spec.Interaction{}
+		}
+		groups[x.RecipientID][x.ExecutionID] = x
+	}
+	for id, group := range groups {
+		if err := s.executionSteps(ctx, pid, id, group, expanded, operator, legacy); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) executionSteps(ctx context.Context, pid string, agent int64, group map[string]*spec.Interaction, expanded bool, operator int64, legacy map[string]*spec.Interaction) error {
+	var ids []string
+	var since string
+	for id, x := range group {
+		ids = append(ids, id)
+		if since == "" || x.CreatedAt < since {
+			since = x.CreatedAt
+		}
+	}
+	kinds := "'tool.call','tool.result'"
+	if expanded {
+		kinds += ",'event.claimed','event.active','event.settled','event.error'"
+	}
+	// Only the operator's own chat needs phase boundaries. Core attempts
+	// (including retries) have request IDs, tools have invocation span IDs.
+	// Keep them separate from the tool history budget.
+	const phases = "'llm.request.started','llm.request.finished','tool.execution.started','tool.execution.finished'"
+	if operator > 0 {
+		kinds += "," + phases
+	}
+	rows, e := s.dbQueryContext(ctx, `SELECT DISTINCT t.rowid,ex.value,t.time,t.type,t.thread_id,a.kind,
+ CASE WHEN t.type IN ('tool.call','tool.result') THEN substr(json_extract(t.data,'$.name'),1,160) END,
+ CASE WHEN t.type='tool.result' THEN json_extract(t.data,'$.success') END,
+ substr(CASE WHEN t.type IN ('llm.request.started','llm.request.finished') THEN json_extract(t.data,'$.request_id') ELSE json_extract(t.data,'$.tool_span_id') END,1,128),
+ CASE WHEN ? AND t.type='tool.call' THEN substr(json_extract(t.data,'$.reason'),1,160) END,
+ CASE WHEN ? AND t.type='tool.call' THEN json_extract(t.data,'$.reason_source') END,
+ CASE WHEN ? AND t.type='tool.result' AND json_extract(t.data,'$.success')=0
+ THEN substr(json_extract(t.data,'$.result'),1,512) END
+ FROM telemetry t JOIN agents a ON a.id=t.agent_id
+ CROSS JOIN json_each(CASE WHEN json_valid(t.data) THEN
+ json_insert(CASE WHEN json_type(t.data,'$.execution_ids')='array'
+ THEN json_extract(t.data,'$.execution_ids') ELSE '[]' END,'$[#]',json_extract(t.data,'$.execution_id')) ELSE '[]' END) ex
+ WHERE t.agent_id=? AND (a.project_id=? OR
+ (a.kind='platform_helper' AND a.user_id=? AND t.type IN (`+phases+`)))
+ AND t.time>=? AND t.type IN (`+kinds+`)
+ AND ex.value IN (SELECT value FROM json_each(?))
+ ORDER BY t.time,t.rowid`, operator > 0, operator > 0, len(legacy) > 0, agent, pid, operator, strings.Split(since, ".")[0], systemJSON(ids))
+	if e != nil {
+		return e
+	}
+	defer rows.Close()
+	timing := make(map[string][]spec.Step)
+	for rows.Next() {
+		var row int64
+		var id string
+		var thread, kind sql.NullString
+		var step spec.Step
+		var name, span, reason, source, failure sql.NullString
+		var success sql.NullBool
+		if e = rows.Scan(&row, &id, &step.Time, &step.Type, &thread, &kind, &name, &success, &span, &reason, &source, &failure); e != nil {
+			return e
+		}
+		x := group[id]
+		if x == nil || step.Time < strings.Split(x.CreatedAt, ".")[0] {
+			continue
+		}
+		if kind.String == "platform_helper" && (operator == 0 || thread.String != helperThread(pid, x.Conversation)) {
+			continue
+		}
+		if strings.HasPrefix(step.Type, "llm.request.") || strings.HasPrefix(step.Type, "tool.execution.") {
+			if span.String != "" {
+				step.SpanID = span.String
+				// Bound long-running traces without dropping the latest live span.
+				// Never present a partial total as the full processing time.
+				steps := timing[id]
+				if len(steps) == 200 {
+					steps = append([]spec.Step{{Type: "timing.truncated", Time: step.Time}}, steps[100:]...)
+				}
+				timing[id] = append(steps, step)
+			}
+			continue
+		}
+		if len(x.Steps) >= 100 {
+			continue
+		}
+		step.Name, step.SpanID = name.String, span.String
+		step.Reason, step.ReasonSource = activityLabel(reason.String), source.String
 		if success.Valid {
 			step.Success = &success.Bool
 		}
-		steps = append(steps, step)
+		// Before span metadata, the gateway returned the durable request ID
+		// in a fixed error. Only link an existing approval in this same
+		// execution's trace. Never expose the error or use it for permission.
+		if failure.Valid && step.SpanID != "" && strings.HasPrefix(failure.String, "this call needs the approval of ") {
+			_, rest, _ := strings.Cut(failure.String, "(request ")
+			request, _, matched := strings.Cut(rest, "). Nothing was changed.")
+			if q := legacy[request]; matched && q != nil && q.SenderID == agent && q.TraceID == x.TraceID {
+				q.Approval.SpanID = step.SpanID
+				for _, start := range x.Steps {
+					if start.SpanID == step.SpanID && start.ReasonSource == "model" {
+						q.Approval.Reason = start.Reason
+						q.Message = start.Reason
+					}
+				}
+			}
+		}
+		x.Steps = append(x.Steps, step)
 	}
-	return steps, rows.Err()
+	for id, steps := range timing {
+		x := group[id]
+		x.Steps = append(x.Steps, steps...)
+	}
+	return rows.Err()
 }
 
 // An app can address an attached agent directly or via an interface and

@@ -36,12 +36,44 @@ A backend advertising `target_inspection: true` implements protected POST
 contains no installation/deployment/generation identity, manifest, environment
 or artifact ID. Authenticate and validate the target/project before inspection;
 do not run the execution-envelope validator or require a sealed artifact.
-Return `{platform,host_key,abi,system_libraries,formats}`. Optional `checks` use
-bounded `{name,status}` pairs: names `ssh`, `systemd`, `gateway`, `capacity` and
-statuses `passed`, `blocked`, `unknown`. Non-passing diagnostics block preparation.
-Errors may include a safe top-level `code`: `ssh_unreachable`,
-`systemd_unavailable`, `gateway_unreachable`, `capacity_insufficient`,
-`invalid_target`. Arbitrary provider error text is not shown to operators.
+Return `platform`, `host_key`, `formats` and any applicable `abi`, `system_libraries`,
+`host_profiles` and `checks`. Each check is a unique `{name,status}` pair.
+Supported names are `connection`, `ssh`, `deployment`, `service_manager`, `systemd`
+(Linux), `launchd` (macOS), `gateway`, `capacity`, `disk`, `memory` and `dependencies`.
+Use `passed`, `blocked` or `unknown`. Only passing checks allow preparation.
+Safe error codes include `ssh_unreachable`, `systemd_unavailable`,
+`launchd_unavailable`, `deployment_disabled`, `gateway_unreachable`,
+`capacity_insufficient`, `disk_insufficient`, `memory_insufficient` and `invalid_target`.
+Server hides arbitrary provider error text.
+
+For managed macOS packages, advertise the exact supported platforms, binary
+delivery and target inspection. Verify service management (`launchd` or
+`service_manager`), gateway reachability, and capacity (both `disk` and
+`memory`, or a combined `capacity` check). Report actual checks on each
+inspection. An example inspection response for a backend with a video profile follows.
+
+```json
+{
+  "platform": "darwin-arm64",
+  "host_key": "machine-42",
+  "formats": ["binary"],
+  "checks": [
+    {"name": "connection", "status": "passed"},
+    {"name": "deployment", "status": "passed"},
+    {"name": "launchd", "status": "passed"},
+    {"name": "gateway", "status": "passed"},
+    {"name": "capacity", "status": "passed"}
+  ],
+  "host_profiles": {"video-codecs": "present"}
+}
+```
+
+Declare machine dependencies through `runtime.package.host_profiles` in the
+release. On macOS an unreported required profile blocks deployment. A profile
+reported as `installable` requires explicit consent through
+`placement.host_setup.approved_profiles`. Report `present` only after verifying
+availability in the service environment. The backend owns installation and
+supervision of the service, including startup after a reboot.
 
 Inspection never creates an execution or changes host configuration. Server
 persists host identity/platform before build and checks them again during
@@ -199,8 +231,14 @@ passed to build scripts or included in packages. Script output is not persisted;
 failed steps report their phase. Existing local source builds keep their original
 environment and startup behavior.
 
-The native builder supports Linux amd64/arm64 **CGO-disabled Go builds**. It
-validates ELF architecture, interpreter and linked library requirements. Dynamic
+The native builder supports **CGO-disabled Go builds** for `linux-amd64`,
+`linux-arm64`, `darwin-arm64` and `darwin-amd64`. Each macOS release needs a
+single-architecture Mach-O executable for the target CPU with a macOS platform
+declaration. Omit the Linux ABI. Use system libraries only. Universal binaries
+and non-system dynamic library paths are unsupported. The backend must enforce
+local operating system execution policy before activation.
+
+On Linux, Server validates ELF architecture, interpreter and linked library requirements. Dynamic
 executables require an explicit `abi` (`gnu` or `musl`) and approved
 `system_libraries`; actual requirements are stored in a sealed runtime descriptor
 and passed to the backend in the package reference. The chosen target must supply

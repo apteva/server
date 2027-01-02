@@ -399,7 +399,7 @@ func TestConversationsArtifactInstallThroughServer(t *testing.T) {
 		t.Fatalf("not prebuilt: %s %s", status, bin)
 	}
 	remote.Close()
-	if err := s.ensureInterfaceConversations(admin.ID); err != nil {
+	if err := s.registerAppMCP(id); err != nil {
 		t.Fatal(err)
 	}
 	var count int

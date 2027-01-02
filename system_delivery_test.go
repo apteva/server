@@ -15,7 +15,7 @@ import (
 // stoppedDelivery refuses agents that do not run, like the live transport.
 type stoppedDelivery struct{ h *handoffTest }
 
-func (w stoppedDelivery) Deliver(ctx context.Context, a *Agent, id, thread, message string) (*sdk.AgentEventReceipt, error) {
+func (w stoppedDelivery) Deliver(ctx context.Context, a *Agent, id, thread string, message any) (*sdk.AgentEventReceipt, error) {
 	if w.h.stopped[a.ID] {
 		return nil, errors.New("agent is not running")
 	}
@@ -164,7 +164,7 @@ func TestMessagesWaitForStoppedAgents(t *testing.T) {
 		if e := h.s.followDelivery(t.Context(), h.scope, st, openHandoff{h.pid, h.row(work.ID)}, time.Now()); e != nil {
 			t.Fatal(e)
 		}
-		h.want(0, 1, work, spec.StatusUnanswered)
+		h.want(0, 1, work, spec.WorkFailed)
 		if h.heard(work.ID) != 0 {
 			t.Fatal(h.wire.calls)
 		}
@@ -174,7 +174,7 @@ func TestMessagesWaitForStoppedAgents(t *testing.T) {
 		h.stopped[h.files.ID] = true
 		ask, work := h.delegate("work")
 		h.deliver(time.Now().Add(8 * 24 * time.Hour))
-		h.want(0, 1, work, spec.StatusUnanswered)
+		h.want(0, 1, work, spec.WorkFailed)
 		h.stopped[h.files.ID] = false
 		h.deliver(time.Now().Add(8 * 24 * time.Hour))
 		if h.heard(work.ID) != 0 || h.row(ask.ID).Status != "pending" {

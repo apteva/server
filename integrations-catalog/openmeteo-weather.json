@@ -21,6 +21,7 @@
   "tools": [
     {
       "name": "get_current_weather",
+      "public_read": true,
       "description": "Get current weather data using free OpenMeteo API - no API key required",
       "method": "GET",
       "path": "/forecast?current=temperature_2m,relative_humidity_2m,wind_speed_10m,pressure_msl",

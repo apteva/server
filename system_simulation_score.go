@@ -16,14 +16,20 @@ import (
 
 func (r *simulationRun) collect() error {
 	report := &r.report
-	trace, e := r.history(0, "")
+	trace, e := r.history(0, "", "")
 	if e != nil {
 		return e
 	}
+	if e = r.s.store.showApprovals(context.Background(), trace); e != nil {
+		return e
+	}
 	report.Trace = trace
+	if report.Work, e = r.work(); e != nil {
+		return e
+	}
 	report.Clock = r.env.clock.Now().UTC().Format(time.RFC3339Nano)
 	for i, x := range trace {
-		if x.Action == "reply" && (x.To == "@operator" || x.To == spec.Scheduler || slices.ContainsFunc(report.Inputs, func(in spec.InputReceipt) bool { return in.Kind == "agent_message" && in.Interaction == x.Parent })) {
+		if x.Action == "reply" && (x.To == spec.User || x.To == spec.Scheduler || slices.ContainsFunc(report.Inputs, func(in spec.InputReceipt) bool { return in.Kind == "agent_message" && in.Interaction == x.Parent })) {
 			report.Answer = x.Message
 		}
 		if x.ExecutionID != "" {
@@ -130,8 +136,18 @@ func (r *simulationRun) score() error {
 		if expectsSilence && x.Lifecycle != sdk.AgentEventError && (x.Action == "reply" && x.Status != "failed" || x.Status == "failed" && x.Problem == "") {
 			continue
 		}
-		if x.Status == "pending" && !paused || x.Status == "delivering" || x.Status == "unknown" || x.Status == "failed" || x.Outcome == "failed" || x.Lifecycle == sdk.AgentEventError {
+		if (x.Status == "pending" || x.Approval != nil && x.Approval.Status == spec.ApprovalWaiting) && !paused || x.Status == "delivering" || x.Status == "unknown" || x.Status == "failed" || x.Outcome == "failed" || x.Lifecycle == sdk.AgentEventError {
 			complete = false
+		}
+	}
+	for _, w := range out.Work {
+		if spec.WorkFinal(w.Status) {
+			continue
+		}
+		if w.Problem == "" {
+			complete = complete && paused
+		} else if !r.standIn(w.Owner) && !expectsSilence {
+			silent, complete = append(silent, w.Owner+" never answered "+w.Requester), false
 		}
 	}
 	if !complete {
@@ -267,8 +283,13 @@ func (r *simulationRun) evaluate(a spec.Expectation) (string, bool, string) {
 				label += " to " + p.To
 			}
 			passed, detail := false, "No matching interaction"
+			// A group stands for any of its agents.
+			is := func(want, address string) bool {
+				want = r.st.Doc.Addressee(want)
+				return want == address || slices.Contains(r.st.Doc.Groups[want].Agents, address)
+			}
 			for _, x := range r.report.Trace {
-				if (x.Action != test.action && !(test.action == "send" && x.Action == "publish")) || x.From != p.From || p.To != "" && p.To != x.To {
+				if (x.Action != test.action && !(test.action == "send" && x.Action == "publish")) || !is(p.From, x.From) || p.To != "" && !is(p.To, x.To) {
 					continue
 				}
 				// One forbidden message fails the check, whatever else was said.

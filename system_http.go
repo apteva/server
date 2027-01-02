@@ -27,6 +27,9 @@ func (s *Server) handleProjectSystem(w http.ResponseWriter, r *http.Request, pid
 	if route.owner {
 		need = ProjectOwner
 	}
+	if route.people {
+		need = ProjectViewer
+	}
 	uid, role, ok := s.requireProjectAccess(w, r, pid, need)
 	if !ok {
 		return
@@ -108,14 +111,38 @@ func (s *Server) handleProjectSystem(w http.ResponseWriter, r *http.Request, pid
 		http.Error(w, "unsupported system operation", 405)
 		return
 	}
-	var input spec.Request
+	var input struct {
+		spec.Request
+		Access []accessEdit `json:"access,omitempty"`
+	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 6*spec.MaxBytes+4096))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&input) != nil || dec.Decode(&struct{}{}) != io.EOF || (input.Document == "") == (input.Restore == 0) || input.Restore < 0 {
+	if dec.Decode(&input) != nil || dec.Decode(&struct{}{}) != io.EOF || input.Restore < 0 {
 		http.Error(w, "provide one definition or revision", 400)
 		return
 	}
 	reason := "Applied system definition"
+	if input.Access != nil {
+		if len(input.Access) == 0 || input.Document != "" || input.Restore != 0 || input.KeepProjectName || s.internalCallerAgent(r) != 0 {
+			http.Error(w, "provide only access changes", 400)
+			return
+		}
+		if input.Base != st.Revision {
+			fail(errSystemConflict)
+			return
+		}
+		for i := range input.Access {
+			input.Access[i].applyRemember = op == "system/apply"
+		}
+		if input.Document, e = s.accessDocument(pid, uid, st, input.Access); e != nil {
+			writeRouteError(w, e)
+			return
+		}
+		reason = "Updated agent access"
+	} else if (input.Document == "") == (input.Restore == 0) {
+		http.Error(w, "provide one definition or revision", 400)
+		return
+	}
 	if input.Restore > 0 {
 		v, e := s.store.systemVersion(pid, input.Restore)
 		if e != nil {
@@ -150,6 +177,7 @@ func (s *Server) handleProjectSystem(w http.ResponseWriter, r *http.Request, pid
 		http.Error(w, strings.Join(plan.Problems, "\n"), 422)
 		return
 	}
+	plan.rest = input.Restore == 0
 	v, e := s.applySystem(r.Context(), pid, uid, st, plan, reason)
 	if e != nil {
 		fail(e)

@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -75,8 +74,8 @@ func TestEnsureMetaAgentRunningSavesGatewayVersionAndDoesNotRestart(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if version, _ := helperConfigMap(stored)["helper_setup_gateway_version"].(float64); version != 2 {
-		t.Fatalf("saved helper_setup_gateway_version=%v, want 2 after a fresh start", helperConfigMap(stored)["helper_setup_gateway_version"])
+	if version, _ := helperConfigMap(stored)["helper_setup_gateway_version"].(float64); version != 3 {
+		t.Fatalf("saved helper_setup_gateway_version=%v, want 3 after a fresh start", helperConfigMap(stored)["helper_setup_gateway_version"])
 	}
 
 	s.agents.mu.RLock()
@@ -134,76 +133,17 @@ func ensureDefaultHelper(t *testing.T, s *Server, userID int64) {
 	}
 }
 
-func TestEnsureDefaultLinksConversationsToLegacyHelper(t *testing.T) {
-	s, userID, _ := activatedStoppedHelper(t)
-	helper := legacyHelper(t, s, userID)
-	installID, mcpServerID, ok := s.platformHelperConversationsInstall(userID)
-	if !ok || mcpServerID <= 0 {
-		t.Fatalf("Conversations install=%d mcp=%d ok=%v", installID, mcpServerID, ok)
-	}
-	if !platformHelperActivated(helper) || s.platformHelperConversationsLinked(userID) {
-		t.Fatal("fixture should be an activated Helper without a Conversations link")
-	}
-
-	for call := 1; call <= 2; call++ {
-		ensureDefaultHelper(t, s, userID)
-		var bindings int
-		if err := s.store.db.QueryRow(`SELECT COUNT(*) FROM app_agent_bindings WHERE install_id=? AND agent_id=? AND enabled=1`,
-			installID, helper.ID).Scan(&bindings); err != nil || bindings != 1 {
-			t.Fatalf("call %d: Conversations links=%d err=%v, want 1", call, bindings, err)
-		}
-		stored, err := s.store.GetPlatformHelper(userID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cfg := helperConfigMap(stored)
-		selected, _ := cfg[helperGlobalMCPServerIDsKey].([]any)
-		matches := 0
-		for _, id := range selected {
-			if value, _ := id.(float64); int64(value) == mcpServerID {
-				matches++
-			}
-		}
-		if matches != 1 {
-			t.Fatalf("call %d: Helper MCP selection=%v, want Conversations %d once", call, selected, mcpServerID)
-		}
-		if activated, present := cfg[helperActivatedKey].(bool); !present || !activated {
-			t.Fatalf("call %d: helper_activated=%v present=%v, want an explicit true", call, activated, present)
+func TestEnsureDefaultLeavesLegacyHelperIndependentOfApps(t *testing.T) {
+	s, uid, _ := activatedStoppedHelper(t)
+	a := legacyHelper(t, s, uid)
+	for range 2 {
+		ensureDefaultHelper(t, s, uid)
+		var n int
+		if e := s.store.db.QueryRow("SELECT COUNT(*) FROM app_agent_bindings WHERE agent_id=?", a.ID).Scan(&n); e != nil || n != 0 {
+			t.Fatal(n, e)
 		}
 	}
 }
-
-func TestEnsureDefaultGivesRunningLegacyHelperConversationsTools(t *testing.T) {
-	s, userID, _ := activatedStoppedHelper(t)
-	var requests string
-	s.agents.coreCmd, requests = fakeHelperCore(t)
-	helper, err := s.ensureMetaAgentRunning(userID)
-	if err != nil {
-		t.Fatalf("start Helper: %v", err)
-	}
-	t.Cleanup(func() { s.agents.Stop(helper.ID) })
-	legacyHelper(t, s, userID)
-	s.agents.mu.RLock()
-	before := s.agents.processes[helper.ID]
-	s.agents.mu.RUnlock()
-	_ = os.Remove(requests)
-
-	ensureDefaultHelper(t, s, userID)
-	if !s.platformHelperConversationsLinked(userID) {
-		t.Fatal("running legacy Helper was not linked to Conversations")
-	}
-	s.agents.mu.RLock()
-	after := s.agents.processes[helper.ID]
-	s.agents.mu.RUnlock()
-	if before == nil || after != before {
-		t.Fatal("linking Conversations restarted the running Helper")
-	}
-	seen, _ := os.ReadFile(requests)
-	if !strings.Contains(string(seen), "PUT /config") {
-		t.Fatalf("running core never received its new tools; core requests:\n%s", seen)
-	}
-}
-
 func TestEnsureDefaultDoesNotLinkDeactivatedHelper(t *testing.T) {
 	s, userID, _ := activatedStoppedHelper(t)
 	rec := httptest.NewRecorder()

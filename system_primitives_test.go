@@ -67,7 +67,7 @@ func TestWorkItemLifecycle(t *testing.T) {
 	h.check()
 	h.want(0, 0, x, "pending")
 	// Its own time wakes it, once.
-	h.exec("UPDATE system_interactions SET state=json_set(state,'$.until',?) WHERE id=?", past, x.ID)
+	h.exec("UPDATE system_work_items SET until_at=? WHERE id=?", past, x.ID)
 	h.follow()
 	h.follow()
 	if r := h.rows("remind"); len(r) != 1 || r[0].To != "files" || !strings.Contains(r[0].Message, "Figures from the bank") || h.work(x.ID).Status == spec.WorkWaiting {
@@ -110,22 +110,6 @@ func TestWorkItemLifecycle(t *testing.T) {
 	all, e2 := h.s.store.listWork(t.Context(), h.pid, workFilter{agent: h.files.ID, now: time.Now()})
 	if e != nil || e2 != nil || len(open.Items) != 0 || len(all.Items) != 2 {
 		t.Fatal(open, all, e, e2)
-	}
-}
-
-func TestWorkMigrationKeepsOldDelegations(t *testing.T) {
-	h := newHandoffTest(t)
-	_, x := h.delegate("old")
-	h.exec("DROP INDEX system_work")
-	h.exec("DROP INDEX system_owner_requests")
-	h.exec("ALTER TABLE system_interactions DROP COLUMN state")
-	for range 2 {
-		if e := h.s.store.migrateWork(); e != nil {
-			t.Fatal(e)
-		}
-	}
-	if w := h.work(x.ID); w.Title != "Read the file" || spec.WorkFinal(w.Status) {
-		t.Fatal(w)
 	}
 }
 
@@ -321,6 +305,24 @@ func budgetFixture(t *testing.T, budget string) (*handoffTest, spec.Client, func
 			}
 			return v[h.files.ID]
 		}
+}
+
+func TestCannotExtendAnUnpricedBudget(t *testing.T) {
+	h, _, use, check := budgetFixture(t, "{cost_usd: 1, period: day}")
+	use(h.files.ID, 10)
+	if v := check(); !v.Full || !v.Asked {
+		t.Fatal(v)
+	}
+	open, err := h.s.store.ownerRequests(t.Context(), h.pid, "", 0)
+	if err != nil || len(open) != 1 || !slices.Equal(open[0].Choices, []string{keepPaused}) {
+		t.Fatal(open, err)
+	}
+	if _, err := h.s.answerOwner(t.Context(), h.pid, interactionActor{user: 1}, spec.Answer{ID: open[0].ID, Message: continueBudget}, false); err == nil {
+		t.Fatal("extended an unpriced budget")
+	}
+	if v := check(); !v.Full || v.Extra != 0 {
+		t.Fatal(v)
+	}
 }
 
 func TestBudgetWarnsAsksPausesAndContinues(t *testing.T) {
@@ -574,5 +576,125 @@ func TestPrimitivesSimulated(t *testing.T) {
 				t.Fatalf("%s %s %s\nchecks %+v\ntools %+v\ntrace %+v", time.Since(start), run.Status, run.Error, run.Checks, run.Tools, run.Trace)
 			}
 		})
+	}
+}
+
+func TestCompletedWorkNeedsItsData(t *testing.T) {
+	schema := "{type: object, required: [meters], properties: {meters: {type: number, minimum: 1}}}"
+	s, pid, c := systemFixture(t)
+	applyOffice(t, c, pid, officeTest)
+	applyOffice(t, c, pid, strings.Replace(officeTest, "proactivity: 0", "proactivity: 0\n    result: "+schema, 1))
+	st, e := s.store.systemCheckpoint(pid, 1, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	wire := &scriptedDelivery{}
+	s.interactionDelivery = wire
+	h := &handoffTest{T: t, s: s, pid: pid, manager: st.Rows["manager"], files: st.Rows["files"], wire: wire}
+	_, work := h.delegate("work")
+	if last := wire.calls[len(wire.calls)-1]; !strings.Contains(last, `"minimum":1`) {
+		t.Fatal(last)
+	}
+	// The tool names the fields too, but only for the agent that promised them.
+	shown := func(a *Agent, sim *simulationRun) string {
+		doc, me := s.ownRole(a, sim)
+		list := showResult(slices.Clone(systemCatalogs[participantTools].list), doc, me)
+		return systemJSON(list[slices.IndexFunc(list, func(t toolDef) bool { return t.Name == "system_reply" })].InputSchema.Properties["data"])
+	}
+	run := &simulationRun{st: &systemState{Doc: st.Doc}}
+	run.callers.Store(int64(901), "files")
+	for name, x := range map[string]string{"live": shown(h.files, nil), "simulated": shown(&Agent{ID: 901}, run)} {
+		if !strings.Contains(x, `"properties":{"meters":{"minimum":1,"type":"number"}},"required":["meters"]`) {
+			t.Fatal(name, x)
+		}
+	}
+	if x := shown(h.manager, nil); strings.Contains(x, "meters") {
+		t.Fatal(x)
+	}
+	reply := func(key, outcome, data string) (spec.Interaction, error) {
+		in := spec.Input{Action: "reply", Parent: work.ID, Key: key, Message: "Measured", Outcome: outcome}
+		if data != "" {
+			if e := json.Unmarshal([]byte(data), &in.Data); e != nil {
+				t.Fatal(e)
+			}
+		}
+		out, e := s.interact(t.Context(), pid, interactionActor{agent: h.files}, in)
+		if e != nil {
+			return spec.Interaction{}, e
+		}
+		return out[0], nil
+	}
+	calls := len(wire.calls)
+	for data, want := range map[string]string{"": "needs data", `{}`: "data.meters is required", `{"meters":"long"}`: "data.meters does not match", `{"meters":0}`: "data.meters does not match"} {
+		if _, e := reply("no", "completed", data); e == nil || !strings.Contains(e.Error(), want) || !strings.Contains(e.Error(), `"minimum":1`) {
+			t.Fatal(data, e)
+		}
+	}
+	if len(wire.calls) != calls || h.work(work.ID).Status != spec.WorkOpen {
+		t.Fatal("a refused answer left a trace", wire.calls)
+	}
+	x, e := reply("yes", "", `{"meters":12.5}`)
+	if e != nil || x.Data["meters"] != 12.5 {
+		t.Fatal(x, e)
+	}
+	if last := wire.calls[len(wire.calls)-1]; !strings.Contains(last, `"data":{"meters":12.5}`) {
+		t.Fatal("the requester did not get the data", last)
+	}
+	if w := h.work(work.ID); w.Status != spec.WorkDone || w.Data["meters"] != 12.5 {
+		t.Fatal(w)
+	}
+	if string(interactionEvent(pid, x).Data) == "" || strings.Contains(string(interactionEvent(pid, x).Data), "12.5") {
+		t.Fatal("the event shows the data")
+	}
+	// Failed work and answers to plain messages need none.
+	_, work = h.delegate("second")
+	if _, e = reply("failed", "failed", ""); e != nil {
+		t.Fatal(e)
+	}
+	work = oneInteraction(t, s, pid, interactionActor{user: 1}, spec.Input{Action: "receive", Agent: "files", Key: "plain", Message: "Hello"})
+	if _, e = reply("plain", "completed", ""); e != nil {
+		t.Fatal(e)
+	}
+}
+
+func TestNewWorkWaitsOnceTheBudgetIsFull(t *testing.T) {
+	h, _, use, check := budgetFixture(t, "{tokens: 1000, period: day}")
+	ask := func(key string) spec.Interaction {
+		return oneInteraction(t, h.s, h.pid, interactionActor{user: 1}, spec.Input{Action: "receive", Agent: "files", Key: key, Message: "Read " + key})
+	}
+	first := ask("before")
+	question := oneInteraction(t, h.s, h.pid, interactionActor{user: 1}, spec.Input{Action: "receive", Agent: "manager", Key: "other", Message: "Total?"})
+	use(h.files.ID, 1050)
+	// The agent still finishes its turn, so it is not paused yet.
+	if v := check(); !v.Full || !v.Asked || len(v.Held) != 0 {
+		t.Fatal(v)
+	}
+	calls := len(h.wire.calls)
+	late := ask("after")
+	if late.Status != "delivering" || late.Problem != waitsForAgent || len(h.wire.calls) != calls {
+		t.Fatal("new work got through", late)
+	}
+	// It can end its open work, and other agents go on.
+	if x := oneInteraction(t, h.s, h.pid, interactionActor{agent: h.files}, spec.Input{Action: "reply", Parent: first.ID, Key: "done", Message: "Read"}); x.Outcome != "completed" {
+		t.Fatal(x)
+	}
+	if x := oneInteraction(t, h.s, h.pid, interactionActor{agent: h.manager}, spec.Input{Action: "reply", Parent: question.ID, Key: "total", Message: "42"}); x.Outcome != "completed" {
+		t.Fatal(x)
+	}
+	open, e := h.s.store.ownerRequests(t.Context(), h.pid, "", 0)
+	if e != nil || len(open) != 1 {
+		t.Fatal(open, e)
+	}
+	if _, e = h.s.answerOwner(t.Context(), h.pid, interactionActor{user: 1}, spec.Answer{ID: open[0].ID, Message: continueBudget}, false); e != nil {
+		t.Fatal(e)
+	}
+	if v := check(); v.Full || v.Extra != 1 {
+		t.Fatal(v)
+	}
+	if e = h.s.followDeliveries(t.Context(), h.scope, time.Now()); e != nil {
+		t.Fatal(e)
+	}
+	if !strings.Contains(h.wire.calls[len(h.wire.calls)-1], "Read after") {
+		t.Fatal("the work did not arrive", h.wire.calls)
 	}
 }

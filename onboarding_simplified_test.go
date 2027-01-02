@@ -29,7 +29,7 @@ func TestOnboardingPreparationDoesNotChooseInterfaceOrComplete(t *testing.T) {
 	}
 	var count int
 	s.store.db.QueryRow("SELECT COUNT(*) FROM app_installs").Scan(&count)
-	if count != 1 {
+	if count != 0 {
 		t.Fatalf("repeated preparation created %d installs", count)
 	}
 }
@@ -232,8 +232,8 @@ func TestManualOnboardingDoesNotProvisionConversations(t *testing.T) {
 	if err != nil || user.OnboardedAt == nil {
 		t.Fatalf("manual onboarding incomplete: %v", err)
 	}
-	if s.interfacePreparationStatus()["status"] != "not_installed" {
-		t.Fatal("absent app reported as preparing")
+	if systemJSON(onboardingStatus(t, s, account.ID)["workspace_preparation"]) != `{"status":"ready"}` {
+		t.Fatal("native workspace unavailable")
 	}
 }
 

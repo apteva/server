@@ -42,11 +42,12 @@ var agentControlRegistry = []agentControlDefinition{
 			case "cautious":
 				rule = "Cautious: you may inspect and perform read-only work within your assigned scope. Before an action that changes state or has external effects, explain the action, request approval through an available user communication channel, and wait for approval. If you cannot obtain approval, leave that action pending."
 			case "learn":
-				rule = "Learn: before using an unfamiliar combination of tool and scope, including read-only actions, explain what you intend to do and request approval through an available user communication channel. Wait for approval. You may reuse approval only for the same tool and approved scope when that approval is still available in your context; ask again if uncertain. This instruction does not provide a dedicated safety-profile memory store."
+				rule = "Learn: for tools outside managed access, ask before unfamiliar uses, including read-only actions. Wait for approval. Never infer lasting authorization from a one-time decision."
 			default:
 				rule = "Autonomous: proceed independently within the assigned scope and available permissions. Clarify material uncertainty and respect explicit approval requirements and user constraints."
 			}
 			if values.Mode == "learn" || values.Mode == "cautious" {
+				rule += "\nFor managed apps and integrations with a server approval policy, use the tool directly within your assigned scope. The server will hold the call and ask if required. Do not send an extra confirmation or infer authorization from a chat reply. Respect refusals. Use system_relationships to inspect current permissions."
 				rule += "\nTools whose description says \"" + noApprovalNeeded + "\" are pre-approved. Use them without asking, even the first time."
 			}
 			return "Server-managed behavior instructions (" + values.Mode + "). These are instructions, not enforced approval gates.\n" + rule

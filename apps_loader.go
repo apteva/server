@@ -775,6 +775,7 @@ func (s *Server) handleAppProxy(w http.ResponseWriter, r *http.Request) {
 		if signedAgentID > 0 && activityTool != "" {
 			rules := appToolRules(entry.InstallID, appName, &entry.Manifest)
 			if rerouted {
+				rules.crossProject = true
 				rules.id, rules.name = s.toolPolicyInstall(signedAgentID, appName, entry.InstallID), appName+" in project "+effectiveProjectID
 			}
 			if body, err := s.gateRequest(r, signedAgentID, rules); err != nil {

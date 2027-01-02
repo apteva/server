@@ -152,6 +152,9 @@ func (r *runningAgent) procSnapshot() string {
 }
 
 type AgentManager struct {
+	systemProbeOnce      sync.Once
+	systemProbe          coreSystemInfo
+	ProjectParallel      func(string) (int, error)
 	memoryLevelCores     memoryLevelCores // Core versions seen reporting memory levels
 	LoadProcessResources func(int64) (runtimeResourceRecord, error)
 	internalMCPSecret    string
@@ -365,6 +368,25 @@ func managementGatewayConfig(inst *Agent, serverBin, serverPort string) map[stri
 	}
 }
 
+const (
+	firstWait     = "main_pace"
+	firstWaitTime = 24 * time.Hour
+)
+
+// restoreFirstWait hands Core how a new agent waits before it has decided that
+// itself. Core owns the timing from then on, so a saved one always wins. The
+// timer stays while messages come in. Without one, Core would wake the agent
+// 30 minutes after its first message to ask for a decision.
+func restoreFirstWait(config map[string]any, instConfig string, now time.Time) {
+	if _, ok := config[firstWait]; ok || instConfig == "" {
+		return
+	}
+	var saved map[string]any
+	if json.Unmarshal([]byte(instConfig), &saved) == nil && saved[firstWait] != nil {
+		config[firstWait] = map[string]any{"sleep": "24h", "next_wake_at": now.Add(firstWaitTime).UTC().Format(time.RFC3339)}
+	}
+}
+
 // mergeServerOwnedMCPs is the single attachment path for fresh and adopted
 // cores. Replacing system entries by name keeps one current gateway URL even
 // when a saved config contains an older or duplicate entry.
@@ -474,12 +496,8 @@ func (im *AgentManager) gatewayCommand() string {
 // Windows, BSD — every OS's TCP stack exposes port 0 allocation.
 //
 // Residual race: between our Close() and the child's subsequent
-// net.Listen (~10ms window), another process could in theory grab the
-// same high-numbered port. In practice this never happens — ephemeral
-// ranges are thousands of ports wide and kernels spread allocations
-// across them. If it ever does, the child's Listen fails and our
-// spawn-health-check catches it; the next Start call gets a different
-// port.
+// net.Listen, another process can claim that port. startManagedAgent
+// retries when this child exits with the matching bind failure.
 func (im *AgentManager) allocPort() int {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -655,6 +673,7 @@ func (im *AgentManager) Start(inst *Agent, providerEnv map[string]string, server
 	}
 
 	restoreAutomaticToolLoading(inst.ID, config, inst.Config)
+	restoreFirstWait(config, inst.Config, time.Now())
 
 	// Core owns directive evolution; the server stores only the authored base
 	// and compiles private controls at this Core boundary.
@@ -837,6 +856,22 @@ func (im *AgentManager) Start(inst *Agent, providerEnv map[string]string, server
 		"INSTANCE_SECRET="+instanceSecret,
 		"AGENT_SECRET="+instanceSecret,
 	)
+	if im.ProjectParallel != nil && inst.ProjectID != "" {
+		n, err := im.ProjectParallel(inst.ProjectID)
+		if err != nil {
+			return fmt.Errorf("load project turn limit: %w", err)
+		}
+		if n > 0 {
+			if !slices.Contains(im.systemCapabilities().Features, "parallel") {
+				return errors.New("this Core cannot enforce project parallelism")
+			}
+			dir := filepath.Join(im.dataDir, "turns", systemDigest(inst.ProjectID))
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				return err
+			}
+			env = append(env, "APTEVA_TURN_DIR="+dir, "APTEVA_TURN_LIMIT="+strconv.Itoa(n))
+		}
+	}
 	// The platform Helper discovers project-scoped app MCPs through the
 	// authenticated apteva-server gateway and connects to them only when a
 	// dashboard conversation authorizes project work. Those server-minted URLs
@@ -1333,23 +1368,27 @@ func coreHealthOK(port int, coreAPIKey string, timeout time.Duration) bool {
 	return resp.StatusCode >= 200 && resp.StatusCode < 300
 }
 
-func terminateRuntimePID(pid, port int, coreAPIKey string, graceful time.Duration) {
-	if pid <= 0 {
+// stopSurvivor ends the core that a crashed server left behind, before a new
+// one starts for the same agent. Two would work on the same files and messages.
+// The recorded pid may belong to another program by now, so it must answer as
+// this agent's core or run the core binary.
+func (im *AgentManager) stopSurvivor(inst *Agent) {
+	if !processAlive(inst.Pid) || !coreHealthOK(inst.Port, inst.CoreAPIKey, 2*time.Second) && !runtimeProcessMatches(inst.Pid, im.coreCmd) {
 		return
 	}
-	p, err := os.FindProcess(pid)
+	p, err := os.FindProcess(inst.Pid)
 	if err != nil {
 		return
 	}
-	_ = p.Signal(syscall.SIGTERM)
-	deadline := time.Now().Add(graceful)
-	for time.Now().Before(deadline) {
-		if port <= 0 || !coreHealthOK(port, coreAPIKey, 100*time.Millisecond) {
-			return
+	log.Printf("[RESUME] instance %d (%s): stopping the core pid=%d of the earlier server", inst.ID, inst.Name, inst.Pid)
+	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL} {
+		_ = p.Signal(sig)
+		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+			if !processAlive(inst.Pid) {
+				return
+			}
 		}
-		time.Sleep(100 * time.Millisecond)
 	}
-	_ = p.Kill()
 }
 
 func (im *AgentManager) Reattach(inst *Agent, serverPort string, channelConfigs ...ChannelConfig) error {
@@ -1985,6 +2024,10 @@ func (s *Server) handleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body.IdempotencyKey = strings.TrimSpace(body.IdempotencyKey)
+	if strings.HasPrefix(body.IdempotencyKey, "helper-chat-") {
+		http.Error(w, "reserved key", 400)
+		return
+	}
 	if len(body.IdempotencyKey) > 256 || strings.ContainsAny(body.IdempotencyKey, "\r\n\x00") {
 		http.Error(w, "idempotency_key must be at most 256 bytes and contain no control separators", http.StatusBadRequest)
 		return
@@ -2433,48 +2476,11 @@ func (s *Server) handleInstance(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[LIFECYCLE] DELETE %s agent=%d remote=%s ua=%q referer=%q",
 			r.URL.Path, inst.ID, r.RemoteAddr, r.UserAgent(), r.Referer())
 
-		// 1. Capture the InstanceInfo snapshot BEFORE we tear anything
-		// down — the apps registry needs it to clean up its per-
-		// instance state (channelchat chats, future helpdesk tickets,
-		// etc.) and we won't be able to rebuild it once the row is
-		// gone. nil-safe: if the apps registry hasn't booted, skip.
-		var detachInfo *framework.InstanceInfo
-		if s.apps != nil {
-			detachInfo = s.buildInstanceInfo(inst.ID)
-		}
-
-		// 2. Stop the running core process (kills child + per-instance
-		// channels MCP + Slack/email/telegram listeners).
-		s.stopAgentWithConfigLock(inst.ID)
-
-		// 3. Notify apps so each one drops its instance-scoped rows
-		// (channelchat: chats + messages). Done AFTER Stop so the apps
-		// don't race with a still-running core writing more data into
-		// the tables they're about to drop.
-		if s.apps != nil && detachInfo != nil {
-			s.apps.NotifyInstanceDetach(*detachInfo)
-		}
-
-		// 4. Cascade-delete server DB rows
-		// (instances + telemetry + channels + subscriptions +
-		// app_agent_bindings).
-		if err := s.store.DeleteAgent(userID, instanceID); err != nil {
-			log.Printf("[LIFECYCLE] DB cascade delete failed agent=%d err=%v", inst.ID, err)
+		if err := s.removeAgentFamily(inst, userID); err != nil {
 			http.Error(w, "delete failed", http.StatusInternalServerError)
 			return
 		}
-
 		s.agentActivity(r, inst, "deleted", "", 0)
-		// 5. Remove on-disk state: config.json, apteva-core.log,
-		// history/*.jsonl, workspace/. Done last so the DB row is
-		// already gone — if RemoveAll fails we have an orphan dir
-		// but the user-visible state matches "deleted". Logged so
-		// operators can scrub manually.
-		dir := s.agents.instanceDir(inst.ID)
-		if err := os.RemoveAll(dir); err != nil {
-			log.Printf("[LIFECYCLE] dir cleanup failed agent=%d dir=%s err=%v", inst.ID, dir, err)
-		}
-
 		writeJSON(w, map[string]string{"status": "deleted"})
 
 	default:
@@ -2563,6 +2569,7 @@ func (s *Server) ResumeRunningInstances() {
 		// here so restart recovery only wakes real user agents.
 		if inst.Kind != "" && inst.Kind != "user" {
 			log.Printf("[RESUME] instance %d (%s): kind=%s is platform-managed, skipping", inst.ID, inst.Name, inst.Kind)
+			s.agents.stopSurvivor(inst)
 			inst.Status = "stopped"
 			inst.Port = 0
 			inst.Pid = 0
@@ -2582,9 +2589,9 @@ func (s *Server) ResumeRunningInstances() {
 				continue
 			} else {
 				log.Printf("[RESUME] instance %d (%s): reattach failed: %v — falling back to fresh spawn", inst.ID, inst.Name, err)
-				terminateRuntimePID(inst.Pid, inst.Port, inst.CoreAPIKey, 2*time.Second)
 			}
 		}
+		s.agents.stopSurvivor(inst)
 		providerEnv, err := s.GetAllProviderEnvVars(inst.UserID, inst.ProjectID)
 		if err != nil {
 			log.Printf("[RESUME] instance %d (%s): provider env failed: %v — leaving stopped", inst.ID, inst.Name, err)
@@ -4688,5 +4695,16 @@ func setBackgroundMemoryConfig(cfg map[string]any, enabled bool) {
 		delete(cfg, "threads")
 	} else {
 		cfg["threads"] = kept
+	}
+}
+
+// removeAgentFiles deletes config.json, apteva-core.log, history/*.jsonl and
+// workspace/. It comes last, when the row is gone. If it fails, an orphan
+// directory stays, but the agent counts as deleted. Logged so that operators
+// can clean up by hand.
+func (s *Server) removeAgentFiles(id int64) {
+	dir := s.agents.instanceDir(id)
+	if err := os.RemoveAll(dir); err != nil {
+		log.Printf("[LIFECYCLE] dir cleanup failed agent=%d dir=%s err=%v", id, dir, err)
 	}
 }

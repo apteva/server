@@ -133,7 +133,7 @@ func (r *simulationRun) createEnvironment() error {
 			if r.subs[key] != nil {
 				continue
 			}
-			for _, binding := range systemAgentBindings(r.st.Doc, a) {
+			for _, binding := range systemAgentBindings(r.st.Doc, key, a) {
 				if binding.Type != "app" {
 					// Served from the scenario's mocks, see prepareTools.
 					continue
@@ -222,7 +222,7 @@ func (r *simulationRun) standIn(alias string) bool {
 	_, ok := r.c.Scope.Substitutes[alias]
 	return ok
 }
-func (r *simulationRun) Deliver(ctx context.Context, a *Agent, id, thread, message string) (*sdk.AgentEventReceipt, error) {
+func (r *simulationRun) Deliver(ctx context.Context, a *Agent, id, thread string, message any) (*sdk.AgentEventReceipt, error) {
 	if a.ProjectID != r.env.ID || a.Kind != "environment_agent" {
 		return nil, deniedRoute()
 	}
@@ -321,7 +321,7 @@ func (r *simulationRun) execute() error {
 	r.ready.Store(true)
 	return r.playInputs()
 }
-func (r *simulationRun) history(agent int64, trace string) ([]spec.Interaction, error) {
+func (r *simulationRun) history(agent int64, trace, conversation string) ([]spec.Interaction, error) {
 	rows, e := r.s.store.dbQuery("SELECT "+interactionColumns+" FROM system_interactions WHERE project_id=? AND json_extract(envelope,'$.simulation_id')=? ORDER BY seq LIMIT 1001", r.pid, r.id)
 	if e != nil {
 		return nil, e
@@ -332,6 +332,9 @@ func (r *simulationRun) history(agent int64, trace string) ([]spec.Interaction, 
 		x, e := scanInteraction(rows)
 		if e != nil {
 			return nil, e
+		}
+		if conversation != "" && x.Conversation != conversation {
+			continue
 		}
 		if (agent == 0 || x.SenderID == agent || x.RecipientID == agent) && (trace == "" || x.TraceID == trace) {
 			out = append(out, x.Interaction)
@@ -350,18 +353,44 @@ func (r *simulationRun) substitute(x spec.Interaction) (*spec.Interaction, error
  WHERE id=? AND lifecycle='' AND status IN ('pending','delivered')`, sdk.AgentEventSettled, systemNow(), x.ID)
 		return nil, e
 	}
-	if !ok || x.Status != "pending" {
+	if !ok || x.Status != "pending" && !r.awaitsResult(x) {
 		return nil, nil
 	}
 	if len(replies) == 0 {
 		return nil, invalidRoute("missing substitute reply for " + x.To)
 	}
 	r.subs[x.To] = replies[1:]
-	data, e := r.s.interact(r.ctx, r.pid, interactionActor{sim: r, agent: r.st.Rows[x.To]}, spec.Input{Action: "reply", Parent: x.ID, Message: replies[0], Key: "sub-" + x.ID})
+	data, e := r.s.interact(r.ctx, r.pid, interactionActor{sim: r, agent: r.st.Rows[x.To]}, spec.Input{Action: "reply", Parent: x.ID, Message: replies[0], Data: r.c.Scope.Substitutes[x.To].Data, Key: "sub-" + x.ID})
 	if e != nil {
 		return nil, e
 	}
 	return &data[0], nil
+}
+
+// work lists the items of this run, oldest first.
+func (r *simulationRun) work() ([]spec.WorkItem, error) {
+	var out []spec.WorkItem
+	f := workFilter{run: r.id, now: r.env.clock.Now()}
+	for {
+		page, e := r.s.store.listWork(context.Background(), r.pid, f)
+		if e != nil {
+			return nil, e
+		}
+		out = append(out, page.Items...)
+		if f.before = page.Next; f.before == "" {
+			slices.Reverse(out)
+			return out, nil
+		}
+	}
+}
+
+// awaitsResult reports whether a message handed over work that is still open.
+func (r *simulationRun) awaitsResult(x spec.Interaction) bool {
+	if x.WorkID == "" || x.Status != "delivered" && x.Status != "settled" || !(interactionRow{Interaction: x}).handsOver() {
+		return false
+	}
+	w, e := r.s.store.work(r.pid, x.WorkID)
+	return e == nil && w.message == x.ID && !spec.WorkFinal(w.Status)
 }
 func (r *simulationRun) script(n int, ids, latest map[string]spec.Interaction) error {
 	for i, step := range r.c.Script {
@@ -416,7 +445,7 @@ func (r *simulationRun) script(n int, ids, latest map[string]spec.Interaction) e
 			}
 		default:
 			files := r.scenarioFiles(step.Files)
-			data, e := r.s.interact(r.ctx, r.pid, interactionActor{sim: r, agent: r.st.Rows[step.Agent], files: files}, spec.Input{Files: fileRefs(files), Action: step.Action, Parent: parent.ID, To: step.To, Group: step.Group, Message: step.Message, Outcome: step.Outcome, Title: step.Title, Due: step.Due, Key: fmt.Sprintf("step-%d", i)})
+			data, e := r.s.interact(r.ctx, r.pid, interactionActor{sim: r, agent: r.st.Rows[step.Agent], files: files}, spec.Input{Files: fileRefs(files), Action: step.Action, Parent: parent.ID, To: step.To, Group: step.Group, Message: step.Message, Outcome: step.Outcome, Data: step.Data, Title: step.Title, Due: step.Due, Key: fmt.Sprintf("step-%d", i)})
 			if e != nil {
 				// In a saved suite a denied handoff is a reproducible failure.
 				// Keep it as a critical check so a repair can be compared with
@@ -494,6 +523,14 @@ func (r *simulationRun) wait(next *spec.ScenarioInput) error {
 			if x.Status == "delivering" || x.Status == "pending" {
 				done = false
 			}
+		}
+		for _, w := range r.report.Work {
+			done = done && (spec.WorkFinal(w.Status) || w.Problem != "")
+		}
+		if open, e := r.s.store.ownerRequests(r.ctx, r.pid, r.id, 0); e != nil {
+			return e
+		} else if len(open) > 0 {
+			done = false
 		}
 		if done || next != nil && next.Kind == "approval" && r.pendingApproval(*next, false) {
 			return nil

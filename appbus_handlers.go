@@ -223,6 +223,12 @@ func (s *Server) handleAppEventStream(w http.ResponseWriter, r *http.Request) {
 		return sourceInstallID == 0 || ev.InstallID == sourceInstallID
 	}
 
+	var previews <-chan struct{}
+	if uid := getUserID(r); uid > 0 && app == allAppsLaneKey && projectID != "" && sourceInstallID == 0 && r.Header.Get("X-Apteva-App-Install-ID") == "" {
+		var closeWatch func()
+		previews, closeWatch = s.chatStreams.watch(previewOwner{projectID, uid})
+		defer closeWatch()
+	}
 	ch, replay, cancel := s.appBus.Subscribe(app, projectID, since)
 	defer cancel()
 
@@ -240,6 +246,11 @@ func (s *Server) handleAppEventStream(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-previews:
+			if _, err := io.WriteString(w, "event: chat\ndata: {}\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
 		case <-ping.C:
 			if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
 				return

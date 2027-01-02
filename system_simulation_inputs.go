@@ -89,11 +89,18 @@ func (r *simulationRun) deliverInput(n int, in spec.ScenarioInput) (spec.Interac
 		request.Agent, request.Interface = "", ""
 		request.To = to
 	case "app_event", "integration_event", "webhook":
-		msg, err := r.subscriptionInput(to, in)
+		msg, t, err := r.subscriptionInput(to, in)
 		if err != nil {
 			return spec.Interaction{}, err
 		}
-		request.Message = msg
+		request.Message = strings.TrimSpace(t.Message + "\n\n" + msg)
+		request.Title, request.Urgent = t.Title, t.Urgent
+		if request.Conversation, err = spec.Conversation(t.Conversation, in.Payload); err != nil {
+			return spec.Interaction{}, invalidRoute(err.Error())
+		}
+		if _, group := r.st.Doc.Groups[to]; group && t.Title == "" {
+			actor.trigger, actor.source = in.Topic, spec.User // Everyone in the group gets it.
+		}
 	default:
 		// Inject at the agent boundary. No HTTP, cron registration, approval
 		// grant or live provider action is performed by a fixture.
@@ -105,12 +112,13 @@ func (r *simulationRun) deliverInput(n int, in spec.ScenarioInput) (spec.Interac
 	if err != nil {
 		return spec.Interaction{}, err
 	}
-	if len(data) != 1 {
-		return spec.Interaction{}, invalidRoute("expected one scenario input delivery")
+	if len(data) == 0 {
+		return spec.Interaction{}, invalidRoute("expected a scenario input delivery")
 	}
-	x := data[0]
-	r.received(n, to, in, x.ID)
-	return x, nil
+	for _, x := range data {
+		r.received(n, x.To, in, x.ID)
+	}
+	return data[0], nil
 }
 func (r *simulationRun) received(n int, to string, in spec.ScenarioInput, id string) {
 	r.report.Inputs = append(r.report.Inputs, spec.InputReceipt{Number: n, Kind: in.Kind, Agent: to, Source: in.Source, Topic: in.Topic, Time: r.env.clock.Now().UTC().Format(time.RFC3339Nano), Interaction: id})
@@ -131,6 +139,9 @@ func (r *simulationRun) playInputs() error {
 				at = at.Add(delay)
 			} else {
 				at = trigger.Schedule.Next(at)
+				if at.IsZero() {
+					return invalidRoute("this schedule has no later run")
+				}
 			}
 			if _, err := r.env.clock.Advance(at); err != nil {
 				return err
@@ -191,18 +202,20 @@ func (r *simulationRun) playInputs() error {
 
 // Use an isolated bus and the project's existing subscription rules. The
 // live dispatcher, durable outbox, cursors and one-shot rows stay untouched.
-func (r *simulationRun) subscriptionInput(to string, in spec.ScenarioInput) (string, error) {
+func (r *simulationRun) subscriptionInput(to string, in spec.ScenarioInput) (string, spec.Trigger, error) {
+	var none spec.Trigger
 	state, err := r.s.store.routingState(r.pid)
 	if err != nil {
-		return "", err
+		return "", none, err
 	}
 	target := state.Rows[to]
-	if target == nil {
-		return "", invalidRoute("event target has no project subscriptions")
-	}
-	subs, err := r.s.store.ListSubscriptionsForAgent(r.uid, target.ID)
-	if err != nil {
-		return "", err
+	var subs []Subscription
+	if target != nil {
+		if subs, err = r.s.store.ListSubscriptionsForAgent(r.uid, target.ID); err != nil {
+			return "", none, err
+		}
+	} else if len(r.st.Doc.Groups[to].Agents) == 0 {
+		return "", none, invalidRoute("event target has no project subscriptions")
 	}
 	payload := []byte("{}")
 	if in.Payload != nil {
@@ -221,17 +234,18 @@ func (r *simulationRun) subscriptionInput(to string, in spec.ScenarioInput) (str
 			}
 		}
 		if err != nil {
-			return "", invalidRoute("event source is unavailable in this project")
+			return "", none, invalidRoute("event source is unavailable in this project")
 		}
 		event = r.bus.Publish(in.Source, r.pid, install, in.Topic, payload)
 	}
 	if r.st.Doc.Triggers != nil {
 		for _, sub := range r.triggerSubscriptions(to) {
+			t := r.st.Doc.Triggers[sub.Name]
 			if in.Kind == "app_event" && sub.Source == "app_event" && appSubscriptionMatches(sub, event) {
-				return appSubscriptionMessage(event), nil
+				return appSubscriptionMessage(event), t, nil
 			}
 			if in.Kind != "app_event" && sub.Source != "app_event" && sub.Slug == in.Source && appEventSubscriptionTopicMatches(sub, "*", in.Topic) && subscriptionPayloadMatches(sub, payload) {
-				return fmt.Sprintf("[%s:%s:%s] %s", in.Kind, in.Source, in.Topic, payload), nil
+				return fmt.Sprintf("[%s:%s:%s] %s", in.Kind, in.Source, in.Topic, payload), t, nil
 			}
 		}
 	}
@@ -244,7 +258,7 @@ func (r *simulationRun) subscriptionInput(to string, in spec.ScenarioInput) (str
 		}
 		sub, err := r.s.store.GetSubscription(r.uid, row.ID)
 		if err != nil {
-			return "", err
+			return "", none, err
 		}
 		if sub == nil || !sub.Enabled || sub.ProjectID != r.pid || sub.AgentID != target.ID || subscriptionExpired(sub) {
 			continue
@@ -263,11 +277,11 @@ func (r *simulationRun) subscriptionInput(to string, in spec.ScenarioInput) (str
 			r.consumed[sub.ID] = true
 		}
 		if in.Kind == "app_event" {
-			return appSubscriptionMessage(event), nil
+			return appSubscriptionMessage(event), none, nil
 		}
-		return fmt.Sprintf("[%s:%s:%s] %s", in.Kind, in.Source, in.Topic, payload), nil
+		return fmt.Sprintf("[%s:%s:%s] %s", in.Kind, in.Source, in.Topic, payload), none, nil
 	}
-	return "", invalidRoute(fmt.Sprintf("no enabled subscription for %s matching %s / %s and its payload", to, in.Source, in.Topic))
+	return "", none, invalidRoute(fmt.Sprintf("no enabled subscription for %s matching %s / %s and its payload", to, in.Source, in.Topic))
 }
 
 func (r *simulationRun) observed(o spec.Observation) (string, bool, string) {

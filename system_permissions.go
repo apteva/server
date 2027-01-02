@@ -74,6 +74,8 @@ func systemPermissions(tx *sql.Tx, agent, install int64) (*spec.PermissionSet, e
 		if own.Default != "" {
 			p.Default = own.Default
 		}
+		p.Approver = own.Approver
+		p.Review = own.Review
 	}
 	if p.Default == "" {
 		if len(p.Rules) == 0 && inherited == "allow" {
@@ -94,6 +96,15 @@ func (s *Server) checkSystemGrants(u *systemUpdate, id int64, permission spec.Pe
 	}
 	if err := s.validateAgentGrants(id, permission.Default, grantRows(permission)); err != nil {
 		return err
+	}
+	if permission.Review != nil {
+		m, err := s.loadInstallManifest(id)
+		if err != nil {
+			return err
+		}
+		if err := appToolRules(id, "", m).validateReview(permission.Review); err != nil {
+			return err
+		}
 	}
 	if u.Permissions == nil {
 		u.Permissions = map[int64]spec.PermissionSet{}
@@ -119,7 +130,31 @@ func setSystemGrants(tx *sql.Tx, id int64, u systemUpdate) error {
 	if err := writeAllGrants(tx, id, systemGrants(u)); err != nil {
 		return err
 	}
+	if err := u.writeApprovers(tx, id); err != nil {
+		return err
+	}
 	return u.writeConnectionPolicies(tx, id)
+}
+
+// writeApprovers stores who decides about the calls to an app that ask.
+func (u systemUpdate) writeApprovers(tx *sql.Tx, id int64) error {
+	for install, p := range u.Permissions {
+		own, err := readToolPolicy(tx.QueryRow(selectToolPolicy, id, policyApp, install))
+		if err != nil {
+			return err
+		}
+		if own == nil {
+			own = &spec.PermissionSet{}
+		}
+		if own.Approver != p.Approver || own.Review != nil || p.Review != nil {
+			own.Review = p.Review
+			own.Approver = p.Approver
+			if err = writeToolPolicy(tx, id, policyApp, install, *own); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // writeConnectionPolicies replaces the rules for every connection, so that a
@@ -138,7 +173,7 @@ func (u systemUpdate) writeConnectionPolicies(tx *sql.Tx, id int64) error {
 
 // keepRuleOrder avoids a new revision when only the stored order differs.
 func keepRuleOrder(prior, next spec.PermissionSet) spec.PermissionSet {
-	if prior.Default != next.Default || len(prior.Rules) != len(next.Rules) {
+	if systemJSON(prior.Review) != systemJSON(next.Review) || prior.Approver != next.Approver || prior.Default != next.Default || len(prior.Rules) != len(next.Rules) {
 		return next
 	}
 	for _, r := range prior.Rules {
@@ -164,5 +199,5 @@ func checkConnectionRules(t toolRules, p spec.PermissionSet) error {
 			return fmt.Errorf("%s has no tool %s", t.name, r.Resource)
 		}
 	}
-	return nil
+	return t.validateReview(p.Review)
 }

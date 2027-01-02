@@ -93,7 +93,7 @@ func (r *simulationRun) configure(a *Agent, alias string, cfg map[string]any) er
 			return deniedRoute()
 		}
 		add(app, r.s.environmentAgentAppMCPURL(r.env.ID, a.ID, app))
-		for key, b := range systemAgentBindings(r.st.Doc, def) {
+		for key, b := range systemAgentBindings(r.st.Doc, alias, def) {
 			if b.Name == app {
 				if p, ok := def.Permissions[key]; ok {
 					grants.Permissions[inst.InstallID] = p
